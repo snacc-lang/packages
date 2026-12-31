@@ -40,7 +40,7 @@ pub PrivateKey := priv (
     // The same signature each time, for where nothing random is to be had. A fault in the computer
     // while it signs can then give the key away.
     pub sign_deterministic := (&self, message: &List(u8)) -> Signature {
-        self.signed(message, &Secret.of(List.repeat(u8(0), size)))
+        self.signed(message, &Secret.from(List.repeat(u8(0), size)))
     }
     signed := (&self, message: &List(u8), drawn: &Secret(List(u8))) -> Signature {
         order := &order.order
@@ -124,7 +124,7 @@ hashed := (name: &str, parts: List(&List(u8))) -> Secret(List(u8)) {
     hasher.push!(&mark)
     hasher.push!(&mark)
     for part in &parts { hasher.push!(part) }
-    out := Secret.of(hasher.finish().bytes())
+    out := Secret.from(hasher.finish().bytes())
     hasher.wipe!()
     out
 }

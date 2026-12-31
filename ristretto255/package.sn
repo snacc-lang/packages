@@ -40,7 +40,7 @@ pub Scalar := priv (number: scalar.Scalar) {
     pub str := (&self) -> str { "Scalar" }
     // Constant time.
     pub == := (&self, other: &Self) -> bool {
-        Secret.of(self.reveal()) == Secret.of(other.reveal())
+        Secret.from(self.reveal()) == Secret.from(other.reveal())
     }
     // The same for all, or a place in a table would show something of it.
     pub hash := (&self) -> int { 0 }
@@ -52,7 +52,7 @@ pub Scalar := priv (number: scalar.Scalar) {
     pub * := (&self, other: &Self) -> Scalar { Scalar(self.number * other.number) }
     // 1 divided by it. None for 0.
     pub inverse := (&self) -> Option(Scalar) {
-        constant.zero_bytes(Secret.of(self.reveal()).reveal()).reveal() => None
+        constant.zero_bytes(Secret.from(self.reveal()).reveal()).reveal() => None
         Some(Scalar(self.number.inverse()))
     }
 }
@@ -127,7 +127,7 @@ pub Element := priv (place: point.Point) {
 
 // 64 random bytes, exactly: with fewer a number would be easy to guess, and nobody would notice.
 drawn := (source: &random.Source) -> Secret(List(u8)) {
-    out := Secret.of(source.bytes(64))
+    out := Secret.from(source.bytes(64))
     if out.reveal().len() != 64 {
         panic("64 random bytes are asked for, and {out.reveal().len()} came")
     }
@@ -166,7 +166,7 @@ expanded := (message: &List(u8), domain: &List(u8)) -> Secret(List(u8)) {
 digest := (parts: List(&List(u8))) -> Secret(List(u8)) {
     mut hasher := sha2.Sha512.new()
     for part in &parts { hasher.push!(part) }
-    out := Secret.of(hasher.finish().bytes())
+    out := Secret.from(hasher.finish().bytes())
     hasher.wipe!()
     out
 }

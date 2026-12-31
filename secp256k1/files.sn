@@ -50,7 +50,7 @@ pub private := (bytes: &List(u8)) -> Option((Secret(List(u8)), List(List(u8)))) 
         public.push!(one.bits!()?.rest())
         if not one.is_done() { return None }
     }
-    all.is_done() and key.is_done() => Some((filled(&Secret.of(number.rest()))?, public))
+    all.is_done() and key.is_done() => Some((filled(&Secret.from(number.rest()))?, public))
     None
 }
 // The content of PKCS #8, and the public key that may stand next to it, RFC 5958.
@@ -85,5 +85,5 @@ filled := (number: &Secret(List(u8))) -> Option(Secret(List(u8))) {
     out.reserve!(size)
     for _ in 0..size - count { out.push!(0) }
     out.extend_slice!(given, numbers.max(count - size, 0), count)
-    Some(Secret.of(out))
+    Some(Secret.from(out))
 }

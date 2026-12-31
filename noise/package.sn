@@ -133,7 +133,7 @@ Keyed := (cipher: Cipher, with: Aead, key: keys.Key(32), count: int) {
     }
     // 11.3: what the largest number makes of 32 zeros.
     rekey! := (&mut self) {
-        all := Secret.of(self.with.seal(&self.nonce(-1), &List.repeat(0, 32), &[]))
+        all := Secret.from(self.with.seal(&self.nonce(-1), &List.repeat(0, 32), &[]))
         next := Keyed.new(self.cipher.copy(), part(all.reveal(), 0))
         count := self.count
         self = next
@@ -177,7 +177,7 @@ piece := (bytes: &List(u8), from: int, count: int) -> Result(List(u8), Error) {
 }
 // The key in the 32 bytes from `from`.
 part := (bytes: &List(u8), from: int) -> keys.Key(32) {
-    keys.Key.from(Secret.of(bytes.slice(from, from + 32)).reveal()).expect("32 bytes")
+    keys.Key.from(Secret.from(bytes.slice(from, from + 32)).reveal()).expect("32 bytes")
 }
 halves := (both: &keys.Key(64)) -> (keys.Key(32), keys.Key(32)) {
     (

@@ -28,7 +28,7 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
     // Panics for other than 6 to 8 digits.
     pub new := (secret: &List(u8), digits: int = 6, algorithm: Algorithm = Sha1) -> Key {
         if digits < 6 or digits > 8 { panic("a password has 6 to 8 digits, not {digits}") }
-        Key(Secret.of(secret.copy()), digits, algorithm)
+        Key(Secret.from(secret.copy()), digits, algorithm)
     }
     // The password of a counter.
     pub hotp := (&self, counter: u64) -> str {
@@ -166,7 +166,7 @@ pub parse := (text: &str) -> Option(Address) {
         }
         _ => return None
     }
-    Some(Address(Key(Secret.of(bytes), digits, algorithm), account, issuer, kind))
+    Some(Address(Key(Secret.from(bytes), digits, algorithm), account, issuer, kind))
 }
 
 test "the second factor of a login" {

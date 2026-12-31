@@ -23,7 +23,7 @@ pub Private := (number: Array(u64, 5), content: Secret(List(u8))) {
         bytes.len() != size => None
         number := modulus.rising(bytes)
         order.order.holds(&number) == 0 or modulus.is_zero(&number) => None
-        Some(Private(number, Secret.of(bytes.copy())))
+        Some(Private(number, Secret.from(bytes.copy())))
     }
     // PKCS #8 or RFC 5915. None also for another curve, and when a public key stands next to it
     // that is not its own.
@@ -49,7 +49,7 @@ pub multiple := (number: &Array(u64, 5)) -> (field.Field, field.Field) {
 }
 // 32 random bytes, exactly: with fewer a key would be weak, and nobody would notice.
 pub drawn := (source: &random.Source) -> Secret(List(u8)) {
-    out := Secret.of(source.bytes(size))
+    out := Secret.from(source.bytes(size))
     if out.reveal().len() != size {
         panic("{size} random bytes are asked for, and {out.reveal().len()} came")
     }

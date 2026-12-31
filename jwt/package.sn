@@ -24,7 +24,7 @@ pub Secret := priv (content: secret.Secret(List(u8))) {
     // None for fewer than 32 bytes.
     pub from := (bytes: &List(u8)) -> Option(Secret) {
         bytes.len() < 32 => None
-        Some(Secret(secret.Secret.of(bytes.copy())))
+        Some(Secret(secret.Secret.from(bytes.copy())))
     }
     // Never the secret.
     pub str := (&self) -> str { "Secret" }

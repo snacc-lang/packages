@@ -19,7 +19,7 @@ pub Point := (x: field.Field, y: field.Field, z: field.Field) {
         right := x.square() * x + field.Field.of(7)
         root := right.root()
         not root.square().same(&right).reveal() => None
-        y := root.chosen(&-root, &root.odd().xor(&constant.Choice.of(odd)))
+        y := root.chosen(&-root, &root.odd().xor(&constant.Choice.from(odd)))
         Some(Point(x.copy(), y, one))
     }
     // None when it is not on the curve or a coordinate is too large.
