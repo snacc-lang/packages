@@ -99,6 +99,15 @@ pub Ready := (more: field.Field, less: field.Field, z: field.Field, t: field.Fie
         self.z.wipe!()
         self.t.wipe!()
     }
+    // The second one when it holds.
+    chosen := (&self, other: &Ready, when: &constant.Choice) -> Ready {
+        Ready(
+            self.more.chosen(&other.more, when)
+            self.less.chosen(&other.less, when)
+            self.z.chosen(&other.z, when)
+            self.t.chosen(&other.t, when)
+        )
+    }
 }
 // Eight rows of the table: 16^8 times the row before.
 table := {
@@ -115,17 +124,8 @@ table := {
 // them.
 picked := (rows: &List(Ready), from: int, digit: int) -> Ready {
     below := constant.less(digit, 0)
-    size := constant.select(&below, 0 -% digit, digit)
+    size := below.select(0 -% digit, digit)
     mut out := Ready(one, one, one + one, none)
-    for i in 0..8 { out = chosen(&out, &rows[from + i], &constant.equal(size, i + 1)) }
-    chosen(&out, &out.turned(), &below)
-}
-// The second one when it holds.
-chosen := (a: &Ready, b: &Ready, when: &constant.Choice) -> Ready {
-    Ready(
-        a.more.chosen(&b.more, when)
-        a.less.chosen(&b.less, when)
-        a.z.chosen(&b.z, when)
-        a.t.chosen(&b.t, when)
-    )
+    for i in 0..8 { out = out.chosen(&rows[from + i], &constant.equal(size, i + 1)) }
+    out.chosen(&out.turned(), &below)
 }

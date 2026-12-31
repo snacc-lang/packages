@@ -26,6 +26,41 @@ pub Pattern := NK | XX | IK {
             IK => [[E, ES, S, SS], [E, EE, SE]]
         }
     }
+    handshake := (
+        &self
+        cipher: Cipher
+        begins: bool
+        own: Option(x25519.PrivateKey)
+        their: Option(x25519.PublicKey)
+        source: &random.Source
+        prologue: &List(u8)
+    ) -> Handshake {
+        name := "Noise_{self.name()}_25519_{cipher.name()}_SHA256".bytes()
+        // 5.2, and none of these names is longer.
+        mut hash := name
+        while hash.len() < 32 { hash.push!(0) }
+        mut state := State(cipher, keys.Key.from(&hash).expect("32 bytes"), hash, None)
+        state.mix!(prologue)
+        // What was known before.
+        if self != XX {
+            known := {
+                begins => their.copy().expect("a key").bytes()
+                &own is { Some(key) => key.public().bytes(), None => [] }
+            }
+            state.mix!(&known)
+        }
+        Handshake(
+            state
+            self.steps()
+            begins
+            begins
+            False
+            x25519.PrivateKey.random(source)
+            own
+            None
+            their
+        )
+    }
 }
 // E and S send a key, and the others agree on a secret. The first letter is the key of the
 // initiator.
@@ -172,7 +207,7 @@ pub Handshake := priv (
         prologue: &List(u8) = &none
         cipher: Cipher = ChaCha20
     ) -> Option(Handshake) {
-        out := begun(NK, cipher, True, None, Some(their), source, prologue)
+        out := NK.handshake(cipher, True, None, Some(their), source, prologue)
         out.secret(&ES) is None => None
         Some(out)
     }
@@ -182,7 +217,7 @@ pub Handshake := priv (
         source: &random.Source
         prologue: &List(u8) = &none
         cipher: Cipher = ChaCha20
-    ) -> Handshake { begun(XX, cipher, True, Some(own), None, source, prologue) }
+    ) -> Handshake { XX.handshake(cipher, True, Some(own), None, source, prologue) }
     // An initiator who knows the key of the responder. None as above.
     pub ik := (
         own: x25519.PrivateKey
@@ -191,7 +226,7 @@ pub Handshake := priv (
         prologue: &List(u8) = &none
         cipher: Cipher = ChaCha20
     ) -> Option(Handshake) {
-        out := begun(IK, cipher, True, Some(own), Some(their), source, prologue)
+        out := IK.handshake(cipher, True, Some(own), Some(their), source, prologue)
         out.secret(&ES) is None => None
         Some(out)
     }
@@ -202,7 +237,7 @@ pub Handshake := priv (
         source: &random.Source
         prologue: &List(u8) = &none
         cipher: Cipher = ChaCha20
-    ) -> Handshake { begun(pattern, cipher, False, Some(own), None, source, prologue) }
+    ) -> Handshake { pattern.handshake(cipher, False, Some(own), None, source, prologue) }
 
     // Whether both have the same key for this connection and heard the same. Constant time.
     pub == := (&self, other: &Self) -> bool {
@@ -315,41 +350,6 @@ pub Handshake := priv (
             self.known.copy()
         ))
     }
-}
-begun := (
-    pattern: Pattern
-    cipher: Cipher
-    begins: bool
-    own: Option(x25519.PrivateKey)
-    their: Option(x25519.PublicKey)
-    source: &random.Source
-    prologue: &List(u8)
-) -> Handshake {
-    name := "Noise_{pattern.name()}_25519_{cipher.name()}_SHA256".bytes()
-    // 5.2, and none of these names is longer.
-    mut hash := name
-    while hash.len() < 32 { hash.push!(0) }
-    mut state := State(cipher, keys.Key.from(&hash).expect("32 bytes"), hash, None)
-    state.mix!(prologue)
-    // What was known before.
-    if pattern != XX {
-        known := {
-            begins => their.copy().expect("a key").bytes()
-            &own is { Some(key) => key.public().bytes(), None => [] }
-        }
-        state.mix!(&known)
-    }
-    Handshake(
-        state
-        pattern.steps()
-        begins
-        begins
-        False
-        x25519.PrivateKey.random(source)
-        own
-        None
-        their
-    )
 }
 // How large a message can be.
 most := 65_535

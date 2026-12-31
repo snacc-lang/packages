@@ -35,7 +35,7 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
         mut message: List(u8) = []
         binary.push(&mut message, counter, binary.Big)
         digest := self.algorithm is {
-            Sha1 => hmac.of(sha1.Sha1.new, self.secret.reveal(), &message).bytes()
+            Sha1 => hmac.of(sha1.Hasher.new, self.secret.reveal(), &message).bytes()
             Sha256 => hmac.of(sha2.Sha256.new, self.secret.reveal(), &message).bytes()
             Sha512 => hmac.of(sha2.Sha512.new, self.secret.reveal(), &message).bytes()
         }
@@ -44,7 +44,7 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
         mut cut: u32 = 0
         for i in 0..16 {
             word: u32 = binary.read(&digest, i, binary.Big)
-            cut = constant.select(&constant.equal(u8(i), at), word, cut)
+            cut = constant.equal(u8(i), at).select(word, cut)
         }
         // Digit by digit: a division whose time depends on the number would show it.
         mut number := bits.and(cut, 0x7FFF_FFFF)
@@ -66,7 +66,7 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
         for i in 0..window + 1 {
             next := counter + u64(i)
             same := constant.equal_bytes(&code.bytes(), &self.hotp(next).bytes())
-            found = constant.select(&same, next + 1, found)
+            found = same.select(next + 1, found)
         }
         found == 0 => None
         Some(found)

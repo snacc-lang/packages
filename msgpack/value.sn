@@ -2,17 +2,34 @@
 
 // What stands in front of an item, with all of it where it holds no other ones.
 pub Head :=
-    Nil |
-    Flag(bool) |
-    Signed(int) |
-    Unsigned(u64) |
-    Double(f64) |
-    Single(f32) |
-    Chars(str) |
-    Octets(List(u8)) |
-    Items(int) |
-    Entries(int) |
-    Ext(i8, List(u8))
+        Nil |
+        Flag(bool) |
+        Signed(int) |
+        Unsigned(u64) |
+        Double(f64) |
+        Single(f32) |
+        Chars(str) |
+        Octets(List(u8)) |
+        Items(int) |
+        Entries(int) |
+        Ext(i8, List(u8)) {
+    // What a head is, for a message.
+    pub name := (&self) -> str {
+        self is {
+            Nil => "null"
+            Flag(_) => "a bool"
+            Signed(_) => "an integer"
+            Unsigned(_) => "an integer"
+            Double(_) => "a float"
+            Single(_) => "a float"
+            Chars(_) => "a text"
+            Octets(_) => "bytes"
+            Items(_) => "a list"
+            Entries(_) => "a map"
+            Ext(_, _) => "an extension"
+        }
+    }
+}
 // Any item, also what no type says.
 pub Value :=
         Null |
@@ -42,21 +59,5 @@ pub Value :=
     pub at := (&self, place: int) -> Option(&Value) {
         self is Array(all) => all.get(place)
         None
-    }
-}
-// What a head is, for a message.
-pub name := (head: &Head) -> str {
-    head is {
-        Nil => "null"
-        Flag(_) => "a bool"
-        Signed(_) => "an integer"
-        Unsigned(_) => "an integer"
-        Double(_) => "a float"
-        Single(_) => "a float"
-        Chars(_) => "a text"
-        Octets(_) => "bytes"
-        Items(_) => "a list"
-        Entries(_) => "a map"
-        Ext(_, _) => "an extension"
     }
 }

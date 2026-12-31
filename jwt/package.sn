@@ -41,10 +41,25 @@ pub Signer :=
     Rs256(rsa.PrivateKey)
 // What checks: the caller says with it which algorithm it expects.
 pub Verifier :=
-    Hs256(Secret) |
-    Es256(ecdsa.PublicKey256) |
-    EdDsa(ed25519.PublicKey) |
-    Rs256(rsa.PublicKey)
+        Hs256(Secret) |
+        Es256(ecdsa.PublicKey256) |
+        EdDsa(ed25519.PublicKey) |
+        Rs256(rsa.PublicKey) {
+    verifies := (&self, bytes: &List(u8), signature: &List(u8)) -> bool {
+        self is {
+            Hs256(held) => {
+                sum := hmac.of(sha2.Sha256.new, held.content.reveal(), bytes).bytes()
+                constant.equal_bytes(&sum, signature).reveal()
+            }
+            Es256(public) =>
+                ecdsa.Signature256.from(signature) is Some(it) and public.verifies(bytes, &it)
+            EdDsa(public) =>
+                ed25519.Signature.from(signature) is Some(it) and public.verifies(bytes, &it)
+            Rs256(public) => rsa.Signature.from(signature) is Some(it)
+                and public.verifies_pkcs1(bytes, &it, rsa.Hash.Sha256)
+        }
+    }
+}
 // What a token says about itself before it is checked: nothing to trust, but `kid` says which key
 // to try.
 pub Header := (alg: str, kid: Option(str), typ: Option(str))
@@ -136,7 +151,7 @@ pub open := (token: &str, key: &Verifier, kind: Option(str) = None) -> Result(Li
     }
     Some(signature) := base64.parse(&parts[2], url = True) else => return Err(Malformed)
     bytes := token.slice(0, parts[0].len() + 1 + parts[1].len()).bytes()
-    not signed(key, &bytes, &signature) => Err(Forged)
+    not key.verifies(&bytes, &signature) => Err(Forged)
     Some(payload) := base64.parse(&parts[1], url = True) else => return Err(Malformed)
     Ok(payload)
 }
@@ -217,20 +232,6 @@ short := (kind: &str) -> str {
     lower := kind.lower()
     lower.strip_prefix("application/").or(lower.copy())
 }
-signed := (key: &Verifier, bytes: &List(u8), signature: &List(u8)) -> bool {
-    key is {
-        Hs256(held) => {
-            sum := hmac.of(sha2.Sha256.new, held.content.reveal(), bytes).bytes()
-            constant.equal_bytes(&sum, signature).reveal()
-        }
-        Es256(public) =>
-            ecdsa.Signature256.from(signature) is Some(it) and public.verifies(bytes, &it)
-        EdDsa(public) =>
-            ed25519.Signature.from(signature) is Some(it) and public.verifies(bytes, &it)
-        Rs256(public) => rsa.Signature.from(signature) is Some(it)
-            and public.verifies_pkcs1(bytes, &it, rsa.Hash.Sha256)
-    }
-}
 
 @json.Ignored
 Seen := (sub: str)
@@ -309,6 +310,6 @@ test "a secret that does not show" {
     token.split(".").len() == 3
     not testing.secret(32, (secret) {
         key := Secret.from(secret).expect("32 bytes")
-        signed(&Verifier.Hs256(key), &[1, 2, 3], &List.repeat(u8(1), 32))
+        Verifier.Hs256(key).verifies(&[1, 2, 3], &List.repeat(u8(1), 32))
     })
 }

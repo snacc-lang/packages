@@ -4,7 +4,6 @@ use std.encoding.problem
 use std.encoding.record
 use std.maps
 use std.strings
-use value
 use value.(Head, Value)
 use wire
 
@@ -19,7 +18,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
     }
     // The fault that says what was wanted and what came.
     pub expected := (&self, at: int, what: str, found: &Head) -> problem.Fault {
-        self.fault(at, problem.Expected(what, value.name(found)))
+        self.fault(at, problem.Expected(what, found.name()))
     }
     // The next head as it stands.
     pub head! := (&mut self) -> Result(Head, problem.Fault) {
@@ -111,6 +110,268 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
         while self.more!(&mut left) { for _ in 0..each { self.skip!()? } }
         Ok(())
     }
+    read!(T) := (&mut self) -> Result(T, problem.Fault) {
+        T is Value => self.item!()
+        if T is &I { @panic("a borrow cannot be read") }
+        T is Rc(I) => Ok(Rc(self.read!()?))
+        if T is Option(Option(_)) { @panic(nulls) }
+        if T is Option(I) {
+            if self.src.get(self.at) == Some(wire.null) {
+                self.at += 1
+                return Ok(None)
+            }
+            return Ok(Some(self.read!()?))
+        }
+        start := self.at
+        if T is bool {
+            head := self.next!()?
+            if head is Flag(b) { return Ok(b) }
+            return Err(self.expected(start, "true or false", &head))
+        }
+        if T is Integer {
+            head := self.next!()?
+            if head is Signed(n) {
+                if T.from(n) is Some(out) { return Ok(out) }
+                return Err(self.fault(start, problem.OutOfRange(n.str(), T.name)))
+            }
+            if head is Unsigned(n) {
+                if T.from(n) is Some(out) { return Ok(out) }
+                return Err(self.fault(start, problem.OutOfRange(n.str(), T.name)))
+            }
+            return Err(self.expected(start, "an integer", &head))
+        }
+        if T is Float {
+            head := self.next!()?
+            if head is Double(x) { return Ok(T(x)) }
+            if head is Single(x) { return Ok(T(x)) }
+            if head is Unsigned(n) { return Ok(T(f64(n))) }
+            if head is Signed(n) { return Ok(T(f64(n))) }
+            return Err(self.expected(start, "a number", &head))
+        }
+        if T is str {
+            head := self.next!()?
+            if not (head is Chars(_)) { return Err(self.expected(start, "a text", &head)) }
+            Chars(text) := head else => panic("a text")
+            return Ok(text)
+        }
+        if T is List(u8) {
+            head := self.next!()?
+            if not (head is Octets(_)) { return Err(self.expected(start, "bytes", &head)) }
+            Octets(bytes) := head else => panic("bytes")
+            return Ok(bytes)
+        }
+        if T is date.Date {
+            text: str = self.read!()?
+            Some(found) := date.parse(&text) else => return Err(
+                self.fault(start, problem.Expected("a date of RFC 3339", "`{text}`"))
+            )
+            return Ok(found)
+        }
+        if T is List(I) {
+            head := self.next!()?
+            Items(count) := head else => return Err(self.expected(start, "a list", &head))
+            self.open!()?
+            mut left := count
+            mut out: List(I) = []
+            while self.more!(&mut left) {
+                self.read!() is {
+                    Ok(one) => out.push!(one)
+                    Err(fault) => return Err(fault.in_item(out.len()))
+                }
+            }
+            return Ok(out)
+        }
+        if T is maps.Map(str, V) {
+            out: maps.Map(str, V) = self.entries!()?
+            return Ok(out)
+        }
+        if T is maps.Map(int, V) {
+            out: maps.Map(int, V) = self.entries!()?
+            return Ok(out)
+        }
+        if @(T.variants.len() == 0) { @panic("{T.name} has no form in CBOR") }
+        several := @(T.variants.len() > 1)
+        mut tag := ""
+        mut inside := False
+        // Of a map whose length is open, the break is still to come.
+        mut open := False
+        if several {
+            head := self.next!()?
+            if head is Chars(text) {
+                tag = text
+            } else if head is Entries(n) and (n == 1 or n == -1) {
+                open = n == -1
+                self.open!()?
+                at := self.at
+                key := self.next!()?
+                Chars(text) := key else => return Err(self.expected(at, "a name", &key))
+                tag = text
+                inside = True
+            } else {
+                return Err(self.expected(start, "a name, or a map of one", &head))
+            }
+        }
+        for v in @T.variants {
+            written := @record.name(v.attr(), v.name)
+            if several and tag != written { continue }
+            bare := @(v.fields.len() == 0)
+            if several and inside == bare {
+                what := { bare => "a name alone", "the fields of {written}" }
+                return Err(self.fault(start, problem.Expected(what, "the other")))
+            }
+            if bare and not several {
+                head := self.next!()?
+                if not (head is Nil) { return Err(self.expected(start, "null", &head)) }
+            }
+            got: Result(T, problem.Fault) = self.payload!(@v.name)
+            got is Err(fault) and several => return Err(fault.in_field(&written))
+            out := got?
+            if open {
+                if self.src.get(self.at) != Some(0xFF) {
+                    return Err(self.fault(start, problem.Expected("a map of one", "more")))
+                }
+                self.at += 1
+            }
+            if inside { self.left += 1 }
+            return Ok(out)
+        }
+        tags: &record.Tags(T) = &@record.Tags.new()
+        Err(self.fault(start, problem.Unknown(tag, tag.nearest(&tags.names))))
+    }
+    entries!(K: Eq, V) := (
+        &mut self
+    ) -> Result(maps.Map(K, V), problem.Fault) {
+        start := self.at
+        head := self.next!()?
+        Entries(count) := head else => return Err(self.expected(start, "a map", &head))
+        self.open!()?
+        mut left := count
+        mut out: maps.Map(K, V) = maps.Map.new()
+        while self.more!(&mut left) {
+            at := self.at
+            key: K = self.read!()?
+            if out.has(&key) { return Err(self.fault(at, problem.Duplicate("{out.len()}"))) }
+            self.read!() is {
+                Ok(one) => { out.set!(key, one) }
+                Err(fault) => return Err(fault.in_item(out.len()))
+            }
+        }
+        Ok(out)
+    }
+    // The fields of the variant of this name.
+    payload!(T) := (&mut self, tag: str) -> Result(T, problem.Fault) {
+        for v in @T.variants {
+            if @v.name != tag { continue }
+            shape: &record.Shape(T) = &@record.Shape.of(v.name)
+            form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
+            bare := @(v.fields.len() == 0)
+            start := self.at
+            mut left := 0
+            if form.named {
+                head := self.next!()?
+                Entries(count) := head else => return Err(self.expected(start, "a map", &head))
+                self.open!()?
+                left = count
+            } else if not form.alone and not bare {
+                head := self.next!()?
+                Items(count) := head else => return Err(self.expected(start, "a list", &head))
+                self.open!()?
+                left = count
+            }
+            mut members := members.Members(left, form.named, [], [], -1)
+            mut number := 0
+            value := v.new(for f in @v.fields {
+                @(f.name == "") => {
+                    if not form.alone and not self.more!(&mut members.left) {
+                        return Err(self.fault(start, problem.Expected("more items", number.str())))
+                    }
+                    number += 1
+                    got := self.read!()
+                    got is Err(fault) and not form.alone => return Err(fault.in_item(number - 1))
+                    got?
+                }
+                key := @record.name(f.attr(), f.name)
+                members.find!(self, key)? => {
+                    self.member!(&mut members, key)?
+                }
+                record.default(f.default()) is {
+                    Some(other) => other
+                    None => return Err(members.lacks!(self, key, start, &shape.names, form.skips))
+                }
+            })
+            if form.named {
+                members.finish!(self, form.skips)?
+            } else if not form.alone and not bare and self.more!(&mut members.left) {
+                return Err(self.fault(start, problem.Expected("{number} items", "more")))
+            }
+            return Ok(value)
+        }
+        panic("a tag names one of the variants")
+    }
+    member!(T) := (
+        &mut self
+        members: &mut members.Members
+        name: &str
+    ) -> Result(T, problem.Fault) {
+        got: Result(T, problem.Fault) = self.read!()
+        got is Err(fault) => Err(fault.in_field(name))
+        members.behind!(self)
+        got
+    }
+    item! := (&mut self) -> Result(Value, problem.Fault) {
+        start := self.at
+        head := self.head!()?
+        head is {
+            Nil => Ok(Null)
+            Flag(b) => Ok(Bool(b))
+            Signed(n) => Ok(Int(n))
+            Unsigned(n) => Ok(Uint(n))
+            Double(x) => Ok(Float(x))
+            Single(x) => Ok(Float(f64(x)))
+            Chars(text) => Ok(Text(text))
+            Octets(bytes) => Ok(Bytes(bytes.copy()))
+            End => Err(self.expected(start, "an item", &head))
+            Label(tag) => {
+                self.open!()?
+                inner := self.item!()?
+                self.left += 1
+                Ok(Tagged(tag, Rc(inner)))
+            }
+            Items(count) => {
+                self.open!()?
+                mut left := count
+                mut out: List(Value) = []
+                while self.more!(&mut left) {
+                    self.item!() is {
+                        Ok(one) => out.push!(one)
+                        Err(fault) => return Err(fault.in_item(out.len()))
+                    }
+                }
+                Ok(Array(out))
+            }
+            Entries(count) => {
+                self.open!()?
+                mut left := count
+                mut out: List((Value, Value)) = []
+                mut seen: maps.Set(str) = maps.Set.new()
+                while self.more!(&mut left) {
+                    at := self.at
+                    key := self.item!()?
+                    if key is Text(text) {
+                        if seen.has(text) {
+                            return Err(self.fault(at, problem.Duplicate(text.copy())))
+                        }
+                        _ = seen.push!(text.copy())
+                    }
+                    self.item!() is {
+                        Ok(one) => out.push!((key, one))
+                        Err(fault) => return Err(fault.in_item(out.len()))
+                    }
+                }
+                Ok(Object(out))
+            }
+        }
+    }
 }
 nulls := "Option(Option(T)) has one null for two cases"
 
@@ -120,7 +381,7 @@ pub all(T) := (
     depth: int
 ) -> Result(T, problem.BinaryError) {
     mut from: Reader = Reader(src, 0, depth, depth)
-    got: Result(T, problem.Fault) = read(&mut from)
+    got: Result(T, problem.Fault) = from.read!()
     wrong := got is {
         Ok(_) => {
             from.at < src.len() => Some(from.fault(from.at, problem.Expected("the end", "more")))
@@ -131,265 +392,4 @@ pub all(T) := (
     wrong is Some(fault) => Err(fault.binary())
     Ok(value) := got else => panic("what is not right has a fault")
     Ok(value)
-}
-
-read(T) := (from: &mut Reader) -> Result(T, problem.Fault) {
-    T is Value => item(from)
-    if T is &I { @panic("a borrow cannot be read") }
-    T is Rc(I) => Ok(Rc(read(from)?))
-    if T is Option(Option(_)) { @panic(nulls) }
-    if T is Option(I) {
-        if from.src.get(from.at) == Some(wire.null) {
-            from.at += 1
-            return Ok(None)
-        }
-        return Ok(Some(read(from)?))
-    }
-    start := from.at
-    if T is bool {
-        head := from.next!()?
-        if head is Flag(b) { return Ok(b) }
-        return Err(from.expected(start, "true or false", &head))
-    }
-    if T is Integer {
-        head := from.next!()?
-        if head is Signed(n) {
-            if T.from(n) is Some(out) { return Ok(out) }
-            return Err(from.fault(start, problem.OutOfRange(n.str(), T.name)))
-        }
-        if head is Unsigned(n) {
-            if T.from(n) is Some(out) { return Ok(out) }
-            return Err(from.fault(start, problem.OutOfRange(n.str(), T.name)))
-        }
-        return Err(from.expected(start, "an integer", &head))
-    }
-    if T is Float {
-        head := from.next!()?
-        if head is Double(x) { return Ok(T(x)) }
-        if head is Single(x) { return Ok(T(x)) }
-        if head is Unsigned(n) { return Ok(T(f64(n))) }
-        if head is Signed(n) { return Ok(T(f64(n))) }
-        return Err(from.expected(start, "a number", &head))
-    }
-    if T is str {
-        head := from.next!()?
-        if not (head is Chars(_)) { return Err(from.expected(start, "a text", &head)) }
-        Chars(text) := head else => panic("a text")
-        return Ok(text)
-    }
-    if T is List(u8) {
-        head := from.next!()?
-        if not (head is Octets(_)) { return Err(from.expected(start, "bytes", &head)) }
-        Octets(bytes) := head else => panic("bytes")
-        return Ok(bytes)
-    }
-    if T is date.Date {
-        text: str = read(from)?
-        Some(found) := date.parse(&text) else => return Err(
-            from.fault(start, problem.Expected("a date of RFC 3339", "`{text}`"))
-        )
-        return Ok(found)
-    }
-    if T is List(I) {
-        head := from.next!()?
-        Items(count) := head else => return Err(from.expected(start, "a list", &head))
-        from.open!()?
-        mut left := count
-        mut out: List(I) = []
-        while from.more!(&mut left) {
-            read(from) is {
-                Ok(one) => out.push!(one)
-                Err(fault) => return Err(fault.in_item(out.len()))
-            }
-        }
-        return Ok(out)
-    }
-    if T is maps.Map(str, V) {
-        out: maps.Map(str, V) = entries(from)?
-        return Ok(out)
-    }
-    if T is maps.Map(int, V) {
-        out: maps.Map(int, V) = entries(from)?
-        return Ok(out)
-    }
-    if @(T.variants.len() == 0) { @panic("{T.name} has no form in CBOR") }
-    several := @(T.variants.len() > 1)
-    mut tag := ""
-    mut inside := False
-    // Of a map whose length is open, the break is still to come.
-    mut open := False
-    if several {
-        head := from.next!()?
-        if head is Chars(text) {
-            tag = text
-        } else if head is Entries(n) and (n == 1 or n == -1) {
-            open = n == -1
-            from.open!()?
-            at := from.at
-            key := from.next!()?
-            Chars(text) := key else => return Err(from.expected(at, "a name", &key))
-            tag = text
-            inside = True
-        } else {
-            return Err(from.expected(start, "a name, or a map of one", &head))
-        }
-    }
-    for v in @T.variants {
-        written := @record.name(v.attr(), v.name)
-        if several and tag != written { continue }
-        bare := @(v.fields.len() == 0)
-        if several and inside == bare {
-            what := { bare => "a name alone", "the fields of {written}" }
-            return Err(from.fault(start, problem.Expected(what, "the other")))
-        }
-        if bare and not several {
-            head := from.next!()?
-            if not (head is Nil) { return Err(from.expected(start, "null", &head)) }
-        }
-        got: Result(T, problem.Fault) = payload(from, @v.name)
-        got is Err(fault) and several => return Err(fault.in_field(&written))
-        out := got?
-        if open {
-            if from.src.get(from.at) != Some(0xFF) {
-                return Err(from.fault(start, problem.Expected("a map of one", "more")))
-            }
-            from.at += 1
-        }
-        if inside { from.left += 1 }
-        return Ok(out)
-    }
-    tags: &record.Tags(T) = &@record.Tags.new()
-    Err(from.fault(start, problem.Unknown(tag, tag.nearest(&tags.names))))
-}
-entries(K: Eq, V) := (
-    from: &mut Reader
-) -> Result(maps.Map(K, V), problem.Fault) {
-    start := from.at
-    head := from.next!()?
-    Entries(count) := head else => return Err(from.expected(start, "a map", &head))
-    from.open!()?
-    mut left := count
-    mut out: maps.Map(K, V) = maps.Map.new()
-    while from.more!(&mut left) {
-        at := from.at
-        key: K = read(from)?
-        if out.has(&key) { return Err(from.fault(at, problem.Duplicate("{out.len()}"))) }
-        read(from) is {
-            Ok(one) => { out.set!(key, one) }
-            Err(fault) => return Err(fault.in_item(out.len()))
-        }
-    }
-    Ok(out)
-}
-// The fields of the variant of this name.
-payload(T) := (from: &mut Reader, tag: str) -> Result(T, problem.Fault) {
-    for v in @T.variants {
-        if @v.name != tag { continue }
-        shape: &record.Shape(T) = &@record.Shape.of(v.name)
-        form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
-        bare := @(v.fields.len() == 0)
-        start := from.at
-        mut left := 0
-        if form.named {
-            head := from.next!()?
-            Entries(count) := head else => return Err(from.expected(start, "a map", &head))
-            from.open!()?
-            left = count
-        } else if not form.alone and not bare {
-            head := from.next!()?
-            Items(count) := head else => return Err(from.expected(start, "a list", &head))
-            from.open!()?
-            left = count
-        }
-        mut members := members.Members(left, form.named, [], [], -1)
-        mut number := 0
-        value := v.new(for f in @v.fields {
-            @(f.name == "") => {
-                if not form.alone and not from.more!(&mut members.left) {
-                    return Err(from.fault(start, problem.Expected("more items", number.str())))
-                }
-                number += 1
-                got := read(from)
-                got is Err(fault) and not form.alone => return Err(fault.in_item(number - 1))
-                got?
-            }
-            key := @record.name(f.attr(), f.name)
-            members.find!(from, key)? => {
-                member(from, &mut members, key)?
-            }
-            record.default(f.default()) is {
-                Some(other) => other
-                None => return Err(members.lacks!(from, key, start, &shape.names, form.skips))
-            }
-        })
-        if form.named {
-            members.finish!(from, form.skips)?
-        } else if not form.alone and not bare and from.more!(&mut members.left) {
-            return Err(from.fault(start, problem.Expected("{number} items", "more")))
-        }
-        return Ok(value)
-    }
-    panic("a tag names one of the variants")
-}
-member(T) := (
-    from: &mut Reader
-    members: &mut members.Members
-    name: &str
-) -> Result(T, problem.Fault) {
-    got: Result(T, problem.Fault) = read(from)
-    got is Err(fault) => Err(fault.in_field(name))
-    members.behind!(from)
-    got
-}
-item := (from: &mut Reader) -> Result(Value, problem.Fault) {
-    start := from.at
-    head := from.head!()?
-    head is {
-        Nil => Ok(Null)
-        Flag(b) => Ok(Bool(b))
-        Signed(n) => Ok(Int(n))
-        Unsigned(n) => Ok(Uint(n))
-        Double(x) => Ok(Float(x))
-        Single(x) => Ok(Float(f64(x)))
-        Chars(text) => Ok(Text(text))
-        Octets(bytes) => Ok(Bytes(bytes.copy()))
-        End => Err(from.expected(start, "an item", &head))
-        Label(tag) => {
-            from.open!()?
-            inner := item(from)?
-            from.left += 1
-            Ok(Tagged(tag, Rc(inner)))
-        }
-        Items(count) => {
-            from.open!()?
-            mut left := count
-            mut out: List(Value) = []
-            while from.more!(&mut left) {
-                item(from) is {
-                    Ok(one) => out.push!(one)
-                    Err(fault) => return Err(fault.in_item(out.len()))
-                }
-            }
-            Ok(Array(out))
-        }
-        Entries(count) => {
-            from.open!()?
-            mut left := count
-            mut out: List((Value, Value)) = []
-            mut seen: maps.Set(str) = maps.Set.new()
-            while from.more!(&mut left) {
-                at := from.at
-                key := item(from)?
-                if key is Text(text) {
-                    if seen.has(text) { return Err(from.fault(at, problem.Duplicate(text.copy()))) }
-                    _ = seen.push!(text.copy())
-                }
-                item(from) is {
-                    Ok(one) => out.push!((key, one))
-                    Err(fault) => return Err(fault.in_item(out.len()))
-                }
-            }
-            Ok(Object(out))
-        }
-    }
 }

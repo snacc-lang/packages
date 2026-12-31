@@ -107,7 +107,7 @@ table := {
 // them.
 picked := (rows: &List(Point), from: int, digit: int) -> Point {
     below := constant.less(digit, 0)
-    size := constant.select(&below, 0 -% digit, digit)
+    size := below.select(0 -% digit, digit)
     mut out := Point.neutral()
     for i in 0..8 { out = out.chosen(&rows[from + i], &constant.equal(size, i + 1)) }
     out.y = out.y.chosen(&-out.y, &below)

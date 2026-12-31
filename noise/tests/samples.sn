@@ -14,7 +14,21 @@ Case := (
     hash: str
     // What is in each, and what goes over the wire.
     messages: List(List(str))
-)
+) {
+    started := (&self, prologue: &List(u8)) -> noise.Handshake {
+        cipher := { self.cipher == "ChaCha20" => noise.ChaCha20, noise.Aes256 }
+        source := Same(bytes(&self.initiator.ephemeral))
+        their := key(&self.responder.key).public()
+        self.pattern is {
+            "NK" => noise.Handshake.nk(their, &source, prologue, cipher).expect("a good key")
+            "XX" => noise.Handshake.xx(key(&self.initiator.key), &source, prologue, cipher)
+            _ => {
+                own := key(&self.initiator.key)
+                noise.Handshake.ik(own, their, &source, prologue, cipher).expect("a good key")
+            }
+        }
+    }
+}
 Side := (ephemeral: str, key: str, their: str = "")
 bytes := (src: &str) -> List(u8) {
     hex.parse(src) is { Some(it) => it, None => panic("{src} is no hex") }
@@ -28,19 +42,6 @@ Same := (all: List(u8)) {
     seed := (&self) -> u64 { 0 }
 }
 key := (src: &str) -> x25519.PrivateKey { x25519.PrivateKey.from(&bytes(src)).expect("a key") }
-started := (one: &Case, prologue: &List(u8)) -> noise.Handshake {
-    cipher := { one.cipher == "ChaCha20" => noise.ChaCha20, noise.Aes256 }
-    source := Same(bytes(&one.initiator.ephemeral))
-    their := key(&one.responder.key).public()
-    one.pattern is {
-        "NK" => noise.Handshake.nk(their, &source, prologue, cipher).expect("a good key")
-        "XX" => noise.Handshake.xx(key(&one.initiator.key), &source, prologue, cipher)
-        _ => {
-            own := key(&one.initiator.key)
-            noise.Handshake.ik(own, their, &source, prologue, cipher).expect("a good key")
-        }
-    }
-}
 test "samples of cacophony and snow" {
     all: List(Case) = json.parse(&use "noise.json")?
     all.len() == 12
@@ -49,7 +50,7 @@ test "samples of cacophony and snow" {
         pattern := one.pattern is { "NK" => noise.NK, "XX" => noise.XX, _ => noise.IK }
         cipher := { one.cipher == "ChaCha20" => noise.ChaCha20, noise.Aes256 }
         source := Same(bytes(&one.responder.ephemeral))
-        mut first := started(one, &prologue)
+        mut first := one.started(&prologue)
         mut second := noise.Handshake.answer(
             pattern
             key(&one.responder.key)
