@@ -31,23 +31,36 @@ pub print := (
     out: List(u8) = changed(&whole, 256, 58).map((item) { digits[int(item)] })
     str.from(&out)
 }
-// None for another character, for a check sum that is wrong, and beyond `limit` characters.
+// What a text may not have: the byte at a place is no digit, the last four bytes are not the check
+// sum, or it is longer than the limit.
+pub Problem := Digit(int) | Sum | Long(int) {
+    pub str := (&self) -> str {
+        self is {
+            Digit(at) => "byte {at} is no digit of this alphabet"
+            Sum => "the check sum does not fit, so something is mistyped"
+            Long(most) => "longer than {most} characters"
+        }
+    }
+}
 pub parse := (
     text: &str
     check: bool = False
     limit: int = 4096
     alphabet: Alphabet = Bitcoin
-) -> Option(List(u8)) {
-    text.len() > limit => None
+) -> Result(List(u8), Problem) {
+    text.len() > limit => Err(Long(limit))
     known := alphabet.digits()
     mut digits: List(u8) = []
-    for c in text.bytes() { digits.push!(u8(known.find(str.from(&[c]))?)) }
+    for (i, c) in text.bytes().enumerate() {
+        Some(digit) := known.find(str.from(&[c])) else => return Err(Digit(i))
+        digits.push!(u8(digit))
+    }
     out := changed(&digits, 58, 256)
-    not check => Some(out)
-    out.len() < 4 => None
+    not check => Ok(out)
+    out.len() < 4 => Err(Sum)
     body := out.slice(0, out.len() - 4)
-    sum(&body) == out.slice(out.len() - 4, out.len()) => Some(body)
-    None
+    sum(&body) == out.slice(out.len() - 4, out.len()) => Ok(body)
+    Err(Sum)
 }
 sum := (bytes: &List(u8)) -> List(u8) {
     sha2.sha256(&sha2.sha256(bytes).bytes()).bytes().slice(0, 4)
@@ -78,18 +91,19 @@ changed := (from: &List(u8), base: int, to: int) -> List(u8) {
 test "as Bitcoin has it" {
     print(&"Hello World!".bytes()) == "2NEpo7TZRRrLZSi2U"
     print(&[0, 0, 40, 127, 180, 205]) == "11233QC4"
-    parse("11233QC4") == Some([0, 0, 40, 127, 180, 205])
-    print(&[]) == "" and parse("") == Some([])
-    for text in ["0", "O", "I", "l", " 2", "2 "] { parse(text) == None }
-    parse("z".repeat(5000)) == None
+    parse("11233QC4") == Ok([0, 0, 40, 127, 180, 205])
+    print(&[]) == "" and parse("") == Ok([])
+    for text in ["0", "O", "I", "l", " 2", "2 "] { parse(text) is Err(_) }
+    parse("2 ") == Err(Digit(1))
+    parse("z".repeat(5000)) == Err(Long(4096))
 }
 test "with a check sum" {
     address := "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"
-    parse(address, check = True) is Some(bytes)
+    parse(address, check = True) is Ok(bytes)
         and bytes.len() == 21
         and print(&bytes, check = True) == address
-    parse("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3", check = True) == None
-    parse("11", check = True) == None
+    parse("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3", check = True) == Err(Sum)
+    parse("11", check = True) == Err(Sum)
 }
 test "other alphabets" {
     bytes := "Hello World!".bytes()
@@ -98,7 +112,7 @@ test "other alphabets" {
     print(&List.repeat(0, 21), check = True, alphabet = Ripple) == "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
     for alphabet in [Alphabet.Bitcoin, Ripple, Flickr] {
         text := print(&[0, 0, 1, 2, 3], check = True, alphabet = alphabet.copy())
-        parse(&text, check = True, alphabet = alphabet) == Some([0, 0, 1, 2, 3])
+        parse(&text, check = True, alphabet = alphabet) == Ok([0, 0, 1, 2, 3])
     }
-    parse("rrr0", alphabet = Ripple) == None
+    parse("rrr0", alphabet = Ripple) == Err(Digit(3))
 }

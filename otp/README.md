@@ -19,7 +19,7 @@ right := (sys: &System, key: &otp.Key, code: str) -> Option(int) {
 |---|---|
 | `otp.Key.new(&secret, digits = 6, algorithm = Sha1)` | a key. Most apps know only 6 digits and SHA-1, which is sound inside HMAC |
 | `otp.Key.random(&sys.random)` | a new one, to show as an `Address`. Takes `digits` and `algorithm` too |
-| `otp.Key.parse(&text)` | `Option(Key)` of a secret in Base32, as sites show it for typing in |
+| `otp.Key.parse(&text)` | `Result(Key, Problem)` of a secret in Base32, as sites show it for typing in |
 | `key.totp(now)`, `key.hotp(counter)` | the password of a time, or of a counter |
 | `key.verify(&code, now, window = 1)` | `Option(int)`, the period whose code it is, of so many before and behind |
 | `key.verify_hotp(&code, counter, window = 0)` | `Option(u64)`, the counter to store for the next time |
@@ -40,10 +40,10 @@ test "otp" {
     now := 1000 * time.second
     key.verify(&key.totp(now), now) == Some(33)
     key.verify_hotp(&key.hotp(5), 5) == Some(6)
-    otp.Key.parse("MZXW 6YTB") == Some(otp.Key.new(&"fooba".bytes()))
+    otp.Key.parse("MZXW 6YTB") == Ok(otp.Key.new(&"fooba".bytes()))
     kind := otp.Kind.Period(30 * time.second)
     address := otp.Address(key, "ada", Some("shop"), kind)
-    otp.parse(&address.str()) is Some(read) and read.key == address.key and read.account == "ada"
+    otp.parse(&address.str()) is Ok(read) and read.key == address.key and read.account == "ada"
 }
 ```
 

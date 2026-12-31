@@ -15,7 +15,7 @@ address := (bytes: &List(u8)) -> str { base58.print(bytes, check = True) }
 | | |
 |---|---|
 | `base58.print(&bytes, check = False)` | the text. Each zero byte in front is a `1` |
-| `base58.parse(&text, check = False, limit = 4096)` | `Option(List(u8))`, `None` for another character, a wrong check sum and a longer text |
+| `base58.parse(&text, check = False, limit = 4096)` | `Result(List(u8), Problem)`: another character, a wrong check sum or a longer text |
 
 Both take `alphabet`: `base58.Alphabet.Bitcoin`, which it is when nothing is said, `Ripple` or `Flickr`.
 
@@ -28,8 +28,8 @@ use base58
 
 test "base58" {
     text := base58.print(&[0, 1, 2], check = True, alphabet = base58.Alphabet.Ripple)
-    base58.parse(&text, check = True, alphabet = base58.Alphabet.Ripple) == Some([0, 1, 2])
-    base58.parse("0") == None
+    base58.parse(&text, check = True, alphabet = base58.Alphabet.Ripple) == Ok([0, 1, 2])
+    base58.parse("0") == Err(base58.Digit(0))
 }
 ```
 

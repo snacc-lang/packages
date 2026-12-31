@@ -24,6 +24,19 @@ pub Algorithm := Sha1 | Sha256 | Sha512 {
         self is { Sha1 => "SHA1", Sha256 => "SHA256", Sha512 => "SHA512" }
     }
 }
+// Why a text is no key or no address. It never shows the secret.
+pub Problem := Base32 | Digits | Other | Missing(str) | Wrong(str) | Colon {
+    pub str := (&self) -> str {
+        self is {
+            Base32 => "the secret is no Base32"
+            Digits => "a password has 6 to 8 digits"
+            Other => "this is no `otpauth://` address"
+            Missing(name) => "`{name}` is missing"
+            Wrong(name) => "the value of `{name}` does not fit"
+            Colon => "neither the account nor the issuer can have a `:`"
+        }
+    }
+}
 // A shared secret and how passwords are made of it.
 pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
     // Panics for other than 6 to 8 digits.
@@ -45,13 +58,19 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
         Key.new(secret.reveal(), digits, algorithm)
     }
     // Of a secret in Base32, as sites show it for typing it in: blanks, small letters and `=` at
-    // the end are fine. None for what is no Base32, for an empty one, and for other than 6 to 8
-    // digits.
-    pub parse := (text: &str, digits: int = 6, algorithm: Algorithm = Sha1) -> Option(Key) {
+    // the end are fine.
+    pub parse := (
+        text: &str
+        digits: int = 6
+        algorithm: Algorithm = Sha1
+    ) -> Result(Key, Problem) {
         plain := text.replace(" ", "").upper()
-        bytes := Secret.from(base32.parse(plain.trim_end("="), padded = False).ok()?)
-        bytes.reveal().len() == 0 or digits < 6 or digits > 8 => None
-        Some(Key.new(bytes.reveal(), digits, algorithm))
+        Ok(read) := base32.parse(plain.trim_end("="), padded = False) else =>
+            return Err(Problem.Base32)
+        bytes := Secret.from(read)
+        bytes.reveal().len() == 0 => Err(Problem.Base32)
+        digits < 6 or digits > 8 => Err(Digits)
+        Ok(Key.new(bytes.reveal(), digits, algorithm))
     }
     // The password of a counter.
     pub hotp := (&self, counter: u64) -> str {
@@ -141,12 +160,12 @@ pub Address := (key: Key, account: str, issuer: Option(str), kind: Kind) {
         "otpauth://{host}/{label}?secret={secret}{named}{rest}"
     }
 }
-// None for another address, a secret that is no Base32, numbers that are out of range, and a name
-// with a `:`, which `str` could not write back.
-pub parse := (text: &str) -> Option(Address) {
-    url := urls.parse(text).ok()?
-    url.scheme() != "otpauth" => None
-    label := urls.unescape(&url.path().strip_prefix("/")?)?
+// The name before a `:` is the issuer, unless the address says another one.
+pub parse := (text: &str) -> Result(Address, Problem) {
+    Ok(url) := urls.parse(text) else => return Err(Other)
+    url.scheme() != "otpauth" => Err(Other)
+    shown := url.path().strip_prefix("/").ok_or(Problem.Wrong("account"))?
+    label := urls.unescape(&shown).ok_or(Problem.Wrong("account"))?
     mut account := label.copy()
     mut issuer: Option(str) = None
     if label.cut(":") is Some((before, behind)) {
@@ -159,40 +178,41 @@ pub parse := (text: &str) -> Option(Address) {
     mut counter: Option(int) = None
     mut period := 30
     // `+` is no blank here.
-    for part in url.query()?.split("&") {
-        (name, escaped) := part.cut("=")?
-        value := urls.unescape(&escaped)?
+    for part in url.query().ok_or(Problem.Missing("secret"))?.split("&") {
+        (name, escaped) := part.cut("=").ok_or(Problem.Wrong(part))?
+        value := urls.unescape(&escaped).ok_or(Problem.Wrong(name))?
+        number := int.parse(value).ok_or(Problem.Wrong(name))
         name is {
             "secret" => { secret = Some(value) }
             "issuer" => { issuer = Some(value) }
-            "digits" => { digits = int.parse(value)? }
-            "counter" => { counter = Some(int.parse(value)?) }
-            "period" => { period = int.parse(value)? }
+            "digits" => { digits = number? }
+            "counter" => { counter = Some(number?) }
+            "period" => { period = number? }
             "algorithm" => {
                 algorithm = value.upper() is {
                     "SHA1" => Algorithm.Sha1
                     "SHA256" => Algorithm.Sha256
                     "SHA512" => Algorithm.Sha512
-                    _ => return None
+                    _ => return Err(Wrong(name))
                 }
             }
             _ => { }
         }
     }
-    key := Key.parse(&secret?, digits, algorithm)?
-    period < 1 or period > 86_400 => None
+    key := Key.parse(&secret.ok_or(Problem.Missing("secret"))?, digits, algorithm)?
+    period < 1 or period > 86_400 => Err(Wrong("period"))
     name := account.trim_start(" ")
-    name.has(":") or (issuer is Some(from) and from.has(":")) => None
-    kind := url.host()? is {
-        "totp" => Kind.Period(period * time.second)
-        "hotp" => {
-            from := counter?
-            from < 0 => return None
+    name.has(":") or (issuer is Some(from) and from.has(":")) => Err(Colon)
+    kind := url.host() is {
+        Some("totp") => Kind.Period(period * time.second)
+        Some("hotp") => {
+            from := counter.ok_or(Problem.Missing("counter"))?
+            from < 0 => return Err(Wrong("counter"))
             Kind.Counter(u64(from))
         }
-        _ => return None
+        _ => return Err(Other)
     }
-    Some(Address(key, name, issuer, kind))
+    Ok(Address(key, name, issuer, kind))
 }
 
 test "the second factor of a login" {
@@ -200,7 +220,7 @@ test "the second factor of a login" {
     now := 59 * time.second
     key.verify("287082", now) == Some(1) and "{key}" == "Key"
     address := Address(key, "ada", Some("shop"), Kind.Period(30 * time.second))
-    parse(&address.str()) is Some(read) and read.account == "ada"
+    parse(&address.str()) is Ok(read) and read.account == "ada"
 }
 test "the values of RFC 4226" {
     key := Key.new(&"12345678901234567890".bytes())
@@ -249,29 +269,34 @@ test "a window around now" {
 test "the address" {
     text :=
         "otpauth://totp/ACME%20Co:john@example.com?secret=HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ&issuer=ACME%20Co&algorithm=SHA1&digits=6&period=30"
-    parse(text) is Some(one)
+    parse(text) is Ok(one)
         and one.account == "john@example.com"
         and one.issuer == Some("ACME Co")
         and one.str() == text.replace("john@", "john%40")
-        and parse(&one.str()) is Some(two)
+        and parse(&one.str()) is Ok(two)
         and two.key.hotp(7) == one.key.hotp(7)
-    for bad in [
-        "https://totp/a?secret=MY"
-        "otpauth://totp/a"
-        "otpauth://totp/a?secret=1"
-        "otpauth://totp/a?secret="
-        "otpauth://hotp/a?secret=MY"
-        "otpauth://totp/a?secret=MY&digits=99"
-        "otpauth://totp/a?secret=MY&period=0"
-        "otpauth://totp/a:b:c?secret=MY"
-        "otpauth://totp/a?secret=MY&issuer=b%3Ac"
+    for (bad, why) in [
+        ("https://totp/a?secret=MY", Problem.Other)
+        ("otpauth://totp/a", Missing("secret"))
+        ("otpauth://totp/a?digits=6", Missing("secret"))
+        ("otpauth://totp/a?secret=1", Base32)
+        ("otpauth://totp/a?secret=", Base32)
+        ("otpauth://hotp/a?secret=MY", Missing("counter"))
+        ("otpauth://hotp/a?secret=MY&counter=-1", Wrong("counter"))
+        ("otpauth://totp/a?secret=MY&digits=99", Digits)
+        ("otpauth://totp/a?secret=MY&period=0", Wrong("period"))
+        ("otpauth://totp/a?secret=MY&period=x", Wrong("period"))
+        ("otpauth://totp/a?secret=MY&algorithm=MD5", Wrong("algorithm"))
+        ("otpauth://totp/a:b:c?secret=MY", Colon)
+        ("otpauth://totp/a?secret=MY&issuer=b%3Ac", Colon)
+        ("otpauth://else/a?secret=MY", Other)
     ] {
-        parse(bad) is None
+        parse(bad) is Err(said) and said == why
     }
 }
 test "an account keeps no blanks in front, so that it comes back" {
     one := parse("otpauth://totp/%20a?secret=MY&issuer=b")?
-    one.account == "a" and parse(&one.str()) is Some(two) and two.str() == one.str()
+    one.account == "a" and parse(&one.str()) is Ok(two) and two.str() == one.str()
 }
 test "a secret that does not show" {
     code := testing.secret(20, (secret) {
@@ -290,7 +315,7 @@ test "a new key, and one that was typed in" {
     }
     typed := Key.parse("gezd gnbv gy3t qojq gezd gnbv gy3t qojq")?
     typed == Key.new(&"12345678901234567890".bytes())
-    Key.parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====") is Some(_)
-    for bad in ["", " ", "1", "ge!"] { Key.parse(bad) is None }
-    Key.parse("MY", digits = 9) is None
+    Key.parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====") is Ok(_)
+    for bad in ["", " ", "1", "ge!"] { Key.parse(bad) is Err(Base32) }
+    Key.parse("MY", digits = 9) is Err(Digits)
 }
