@@ -168,14 +168,14 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         }
         if T is date.Date {
             text: str = self.read!()?
-            Some(found) := date.parse(&text) else => return Err(
+            Ok(found) := date.parse(&text) else => return Err(
                 self.fault(start, problem.Expected("a date of RFC 3339", "`{text}`"))
             )
             return Ok(found)
         }
         if @(T.attr() is Some(record.Text(_))) {
             text: str = self.read!()?
-            Some(found) := record.parse(&text) else =>
+            Ok(found) := record.parse(&text) else =>
                 return Err(self.fault(start, record.unread(@T.attr(), &text)))
             return Ok(found)
         }

@@ -149,16 +149,16 @@ pub open := (token: &str, key: &Verifier, kind: Option(str) = None) -> Result(Li
         same := found.typ is Some(typ) and short(&typ) == short(&wanted)
         if not same { return Err(Kind) }
     }
-    Some(signature) := base64.parse(&parts[2], url = True) else => return Err(Malformed)
+    Ok(signature) := base64.parse(&parts[2], url = True) else => return Err(Malformed)
     bytes := token.slice(0, parts[0].len() + 1 + parts[1].len()).bytes()
     not key.verifies(&bytes, &signature) => Err(Forged)
-    Some(payload) := base64.parse(&parts[1], url = True) else => return Err(Malformed)
+    Ok(payload) := base64.parse(&parts[1], url = True) else => return Err(Malformed)
     Ok(payload)
 }
 // The header, unchecked.
 pub header := (token: &str) -> Option(Header) {
     (first, _) := token.cut(".")?
-    text := str.from(&base64.parse(&first, url = True)?)
+    text := str.from(&base64.parse(&first, url = True).ok()?)
     value: json.Value = json.parse(&text).ok()?
     Some(Header(member(&value, "alg")?, member(&value, "kid"), member(&value, "typ")))
 }
@@ -201,7 +201,7 @@ Keys := (keys: List(json.Value))
 imported := (jwk: &json.Value) -> Option(Verifier) {
     member(jwk, "use") is Some(purpose) and purpose != "sig" => None
     decoded := (name: str) -> Option(List(u8)) {
-        base64.parse(&member(jwk, name)?, url = True)
+        base64.parse(&member(jwk, name)?, url = True).ok()
     }
     (algorithm, key) := member(jwk, "kty")? is {
         "RSA" => {
@@ -272,7 +272,7 @@ member := (value: &json.Value, name: &str) -> Option(str) {
     }
 }
 critical := (first: &str) -> bool {
-    Some(bytes) := base64.parse(first, url = True) else => return True
+    Ok(bytes) := base64.parse(first, url = True) else => return True
     got: Result(json.Value, json.Error) = json.parse(&str.from(&bytes))
     got is Ok(value) and value.get("crit") is Some(_)
 }
@@ -291,7 +291,7 @@ test "the token of RFC 7515, A.1" {
         "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
     key := "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
     bytes := base64.parse(key, url = True)
-    bytes is Some(it)
+    bytes is Ok(it)
         and Secret.from(&it) is Some(secret)
         and open(token, &Verifier.Hs256(secret)) is Ok(payload)
         and str.from(&payload).has("\"joe\"")

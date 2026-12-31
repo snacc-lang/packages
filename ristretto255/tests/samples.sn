@@ -15,7 +15,7 @@ vectors: Vectors = json.parse(use "ristretto255.json") is {
     Err(e) => panic("{e}")
 }
 bytes := (src: &str) -> List(u8) {
-    hex.parse(src) is { Some(it) => it, None => panic("{src} is no hex") }
+    hex.parse(src) is { Ok(it) => it, Err(why) => panic("{why}") }
 }
 scalar := (src: &str) -> ristretto255.Scalar {
     ristretto255.Scalar.from(&bytes(src)) is { Some(it) => it, None => panic("{src} is no scalar") }

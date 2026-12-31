@@ -49,7 +49,7 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
     // digits.
     pub parse := (text: &str, digits: int = 6, algorithm: Algorithm = Sha1) -> Option(Key) {
         plain := text.replace(" ", "").upper()
-        bytes := Secret.from(base32.parse(plain.trim_end("="), padded = False)?)
+        bytes := Secret.from(base32.parse(plain.trim_end("="), padded = False).ok()?)
         bytes.reveal().len() == 0 or digits < 6 or digits > 8 => None
         Some(Key.new(bytes.reveal(), digits, algorithm))
     }
