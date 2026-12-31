@@ -180,6 +180,55 @@ pub verify(T) := (token: &str, key: &Verifier, checks: &Checks) -> Result(T, Pro
     json.parse(&text).map_err((error) { Problem.Claims(error.copy()) })
 }
 
+// A key that others publish, with the `kid` that a token names it by.
+pub Jwk := (id: Option(str), key: Verifier)
+// The keys of a JWK Set, RFC 7517, as an issuer publishes it: `{"keys": [..]}`. Left out is what
+// checks no token here: secrets (`oct`), keys that are not for signatures, other algorithms and
+// curves, and what is no key. Fetch the set from an address that you trust, never from one that a
+// token names.
+pub keys := (set: &str) -> Result(List(Jwk), json.Error) {
+    got: Keys = json.parse(set)?
+    mut out: List(Jwk) = []
+    for one in &got.keys {
+        if imported(one) is Some(key) { out.push!(Jwk(member(one, "kid"), key)) }
+    }
+    Ok(out)
+}
+
+@json.Ignored
+Keys := (keys: List(json.Value))
+// The key of one JWK, RFC 7518 and RFC 8037.
+imported := (jwk: &json.Value) -> Option(Verifier) {
+    member(jwk, "use") is Some(purpose) and purpose != "sig" => None
+    decoded := (name: str) -> Option(List(u8)) {
+        base64.parse(&member(jwk, name)?, url = True)
+    }
+    (algorithm, key) := member(jwk, "kty")? is {
+        "RSA" => {
+            power := decoded("e")?
+            if power.len() > 4 { return None }
+            e := power.fold(0, (sum, byte) { sum * 256 + int(byte) })
+            ("RS256", Verifier.Rs256(rsa.PublicKey.from(&decoded("n")?, e)?))
+        }
+        "EC" => {
+            if member(jwk, "crv")? != "P-256" { return None }
+            (x, y) := (decoded("x")?, decoded("y")?)
+            if x.len() != 32 or y.len() != 32 { return None }
+            mut point: List(u8) = [4]
+            point.extend!(&x)
+            point.extend!(&y)
+            ("ES256", Verifier.Es256(ecdsa.PublicKey256.from(&point)?))
+        }
+        "OKP" => {
+            if member(jwk, "crv")? != "Ed25519" { return None }
+            ("EdDSA", Verifier.EdDsa(ed25519.PublicKey.from(&decoded("x")?)?))
+        }
+        _ => return None
+    }
+    member(jwk, "alg") is Some(named) and named != algorithm => None
+    Some(key)
+}
+
 @json.Omitted
 Written := (alg: str, kid: Option(str), typ: Option(str))
 // The claims that are checked, whatever else there is.
@@ -312,4 +361,40 @@ test "a secret that does not show" {
         key := Secret.from(secret).expect("32 bytes")
         Verifier.Hs256(key).verifies(&[1, 2, 3], &List.repeat(u8(1), 32))
     })
+}
+test "the keys of a set" {
+    set :=
+        "\{\"keys\": [\{\"kty\": \"EC\", \"crv\": \"P-256\", \"kid\": \"a\", \"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\", \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"\}, \{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}, \{\"kty\": \"RSA\", \"kid\": \"one\", \"alg\": \"RS256\", \"e\": \"AQAB\", \"n\": \"zWHL0vOCio1EATJXzO6qZoxu3pkbIWywZBeM2wrPK8C07Ebia6bCbMcWj23hWKq3uRI3Jhb3Vv4vmrJ6VO7uPLDULIS0vR2omRXgQQhUnocc_E-MX1hd2hX6rpKT3sePdYhH-s3C008ZMfDTsn9Ifd65qmt0Z6ejsorxwE0BIE5uKrMmn6j1eQSuzF6A6oRYKK5bLebm2sIiBUrwmA_mcFQwK_oluoj_gwCHBl021CddJ0_3zkDzKBizGU4FCamv_PAVrFJA-_KvBJxinH9cLu0-cN978H1BLYEA4wdHbuoeVJxdEqIHtqs835HR9Fn4ZmnMpNmlRsaKuFXzNlqFow\"\}]\}"
+    found := keys(set)?
+    found.len() == 3
+    found.map((one) { one.id.copy() }) == [Some("a"), None, Some("one")]
+    // RFC 7515, A.3.
+    open(
+        "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q"
+        &found[0].key
+    ) is Ok(_)
+    // RFC 8037, A.4.
+    open(
+        "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+        &found[1].key
+    ) == Ok("Example of Ed25519 signing".bytes())
+    // Made with OpenSSL.
+    signed :=
+        "eyJhbGciOiJSUzI1NiIsImtpZCI6Im9uZSJ9.eyJzdWIiOiJhZGEiLCJleHAiOjQwMDAwMDAwMDB9.GAf7brQ5vOJVosBj1P6uTCxUOrBQh04a6HQMpR3ESOuTfMvXaDDT5iT-k1HkfUJk9QIPq-FEF0xgjmaSBS0ranF1pkaBPVYuLUNUr-wnJCQYNh-hxUsueAXeb52qXMc9RqKmXpkqgVJA86EAvhisJoawbzwwtr4iZJSFznL5ZPY2IHPRF8WOodQ8Srp9uOviJjC2cjcoUpBFahGlW-fCStmSIG5uLta4dx1qOPbcCBDNGGZNnjMmJh6_d6PbY0OS6uoU5wmGO4JSwaQfVCqQt2DiL69Mh65woRfV70wObDJ1un-pkMufSEPCfhe_jU3ImQhSRvRbKXoCGqFDah1-LQ"
+    got: Result(Seen, Problem) = verify(&signed, &found[2].key, &Checks(0, None, None))
+    got is Ok(seen) and seen.sub == "ada"
+}
+test "what checks no token is left out of a set" {
+    for one in [
+        "\{\"kty\": \"oct\", \"k\": \"AAAA\"\}"
+        "\{\"kty\": \"OKP\", \"crv\": \"X25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
+        "\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"use\": \"enc\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
+        "\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"alg\": \"ES256\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
+        "\{\"kty\": \"RSA\", \"e\": \"AQAB\", \"n\": \"AQAB\"\}"
+        "\{\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"AAAA\", \"y\": \"AAAA\"\}"
+        "3"
+    ] {
+        keys(&"\{\"keys\": [{one}]\}") is Ok(found) and found.len() == 0
+    }
+    keys("\{\}") is Err(_)
 }

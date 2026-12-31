@@ -7,6 +7,7 @@ use std.lists
 use std.maps
 use std.package
 use std.strings
+use std.uuid
 use value
 use write
 
@@ -37,6 +38,14 @@ pub print(T) := (value: &T) -> Result(List(u8), Error) {
 // One item and nothing behind it. Lengths may be open, and tags are passed over unless `T` is a
 // `Value`. `depth` is how far lists, maps and tags may stand in each other.
 pub parse(T) := (src: &List(u8), depth: int = 128) -> Result(T, Error) { read.all(src, depth) }
+// The first item of `src` as a `T`, and how many bytes it took: for items that stand one behind the
+// other. None when `src` ends inside of it, so that one reads more and asks again. How much is kept
+// until then is for the caller to limit.
+pub first(T) := (src: &List(u8), depth: int = 128) -> Result(Option((T, int)), Error) {
+    Some(end) := read.extent(src, depth)? else => return Ok(None)
+    value: T = parse(&src.slice(0, end), depth)?
+    Ok(Some((value, end)))
+}
 
 round(T) := (value: &T) -> Result(T, Error) {
     print(value) is {
@@ -167,4 +176,32 @@ test "input that nobody can trust" {
 test "a date is tag 0 and its text" {
     day := date.Date(2026, 1, 2)
     made(&day).starts_with("c0") and round(&day) == Ok(day)
+}
+test "one item behind the other" {
+    two := hex.parse("8201026568656c6c6f")?
+    one: Result(Option((List(int), int)), Error) = first(&two)
+    one == Ok(Some(([1, 2], 3)))
+    rest: Result(Option((str, int)), Error) = first(&two.slice(3, two.len()))
+    rest == Ok(Some(("hello", 6)))
+    // Cut anywhere it asks for more, and what is broken stays broken.
+    for text in [
+        "a26161016162820203"
+        "9f018202039f0405ffff"
+        "c11a514b67b0"
+        "fb3ff199999999999a"
+    ] {
+        whole := hex.parse(text)?
+        for len in 0..whole.len() {
+            got: Result(Option((Value, int)), Error) = first(&whole.slice(0, len))
+            got == Ok(None)
+        }
+    }
+    bad: Result(Option((Value, int)), Error) = first(&hex.parse("ff00")?)
+    bad is Err(_)
+}
+test "a type that is a text" {
+    id := uuid.Uuid.parse("0190163d-8694-739b-aea5-966c26f8ad91").expect("one")
+    parse(&print(&[id]).expect("bytes")) == Ok([id])
+    short: Result(uuid.Uuid, Error) = parse(&print(&"x").expect("bytes"))
+    short is Err(why) and why.str().has("expected a UUID, found `x`")
 }

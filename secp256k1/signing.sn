@@ -1,3 +1,4 @@
+use field
 use key
 use modulus
 use order
@@ -14,15 +15,21 @@ keyed := (with: &Secret(List(u8)), parts: List(&List(u8))) -> Secret(List(u8)) {
     for part in &parts { sum.push!(part) }
     Secret.from(sum.finish().bytes())
 }
+// A hash is what is signed: SHA-256 of the message, or one that the caller made.
+pub hashed := (message: &List(u8)) -> List(u8) { sha2.sha256(message).bytes() }
+checked := (hash: &List(u8)) -> Array(u64, 5) {
+    if hash.len() != key.size { panic("a hash has {key.size} bytes, not {hash.len()}") }
+    order.order.entered(&modulus.rising(hash))
+}
 // r and s. `drawn` can be empty: then the same message gives the same signature, as in RFC 6979,
 // 3.2. With random bytes it is 3.6.
 pub sign := (
     own: &key.Private
-    message: &List(u8)
+    hash: &List(u8)
     drawn: &List(u8)
 ) -> (Array(u64, 5), Array(u64, 5)) {
     order := &order.order
-    digest := order.entered(&modulus.rising(&sha2.sha256(message).bytes()))
+    digest := checked(hash)
     mut secret := order.entered(&own.number)
     mut draws := Draws.new(&own.content, &modulus.falling(&order.left(&digest), key.size), drawn)
     while {
@@ -62,25 +69,55 @@ Draws := (key: Secret(List(u8)), last: Secret(List(u8))) {
         out
     }
 }
-// Whether r and s are right for this message.
+// Whether r and s are right for this hash.
 pub verifies := (
     public: &key.Public
-    message: &List(u8)
+    hash: &List(u8)
     first: &Array(u64, 5)
     second: &Array(u64, 5)
 ) -> bool {
     order := &order.order
-    for one in [first, second] {
-        if order.holds(one) == 0 or modulus.is_zero(one) { return False }
-    }
-    order.halved(second) != second => False
+    digest := checked(hash)
+    not fits(first, second) => False
     below := order.inverse(&order.entered(second))
-    digest := order.entered(&modulus.rising(&sha2.sha256(message).bytes()))
     base := order.left(&order.product(&digest, &below))
     other := order.left(&order.product(&order.entered(first), &below))
     place := sum(&base, &public.point, &other)
     Some((x, _)) := place.coordinates() else => return False
     order.left(&order.entered(&modulus.rising(&x.bytes()))) == first
+}
+// Both from 1 to the order less 1, and the second one of the two that counts.
+fits := (first: &Array(u64, 5), second: &Array(u64, 5)) -> bool {
+    order := &order.order
+    for one in [first, second] {
+        if order.holds(one) == 0 or modulus.is_zero(one) { return False }
+    }
+    order.halved(second) == second
+}
+// The key for which `verifies` holds: (s R - z G) / r, SEC 1, 4.1.6, where R has the first number
+// as x. `id` says which R: bit 0 that y is odd, bit 1 that x is the number and the order.
+pub recovered := (
+    hash: &List(u8)
+    first: &Array(u64, 5)
+    second: &Array(u64, 5)
+    id: u8
+) -> Option(key.Public) {
+    order := &order.order
+    digest := checked(hash)
+    id > 3 or not fits(first, second) => None
+    mut x := field.Field.from(&modulus.falling(first, key.size))?
+    if id >= 2 {
+        // Past the modulus of the field there is no such point.
+        whole := field.Field.from(&modulus.falling(&order.at, key.size))?
+        x += whole
+        if order.holds(&modulus.rising(&x.bytes())) == 1 { return None }
+    }
+    place := point.Point.lifted(&x, id % 2 == 1)?
+    below := order.inverse(&order.entered(first))
+    base := order.difference(&modulus.zero, &order.left(&order.product(&digest, &below)))
+    other := order.left(&order.product(&order.entered(second), &below))
+    (own, high) := sum(&base, &place, &other).coordinates()?
+    Some(key.Public.at(&own, &high))
 }
 // The base point so many times, and another one so many times.
 pub sum := (base: &Array(u64, 5), place: &point.Point, times: &Array(u64, 5)) -> point.Point {

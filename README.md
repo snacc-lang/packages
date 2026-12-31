@@ -34,7 +34,7 @@ To try a change:
 ./check cbor
 ```
 
-This looks at the layout and the findings of `snacc check`, and runs the tests. Where a test has a secret, it also runs with `--secrets`, which shows that no secret changes how long something takes. That needs Linux and valgrind. Without a name it does this for all of them.
+This looks at the layout and the findings of `snacc check`, runs the tests, and checks every example of the README. One in a block marked `test` has to pass. Where a test has a secret, it also runs with `--secrets`, which shows that no secret changes how long something takes. That needs Linux and valgrind. Without a name it does this for all of them.
 
 ## License
 

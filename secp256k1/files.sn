@@ -11,7 +11,7 @@ size := 32
 
 // The bytes of a public key. None for another algorithm or curve.
 pub public := (bytes: &List(u8)) -> Option(List(u8)) {
-    mut all := der.Reader.of(bytes)
+    mut all := der.Reader.from(bytes)
     mut info := all.next!(der.sequence)?
     not named(&mut info) => None
     key := info.bits!()?.rest()
@@ -32,7 +32,7 @@ named := (info: &mut der.Reader) -> bool {
 pub private := (bytes: &List(u8)) -> Option((Secret(List(u8)), List(List(u8)))) {
     opened := outer(bytes)
     is_alone := opened is None
-    (content, outside) := opened.or((der.Reader.of(bytes), None))
+    (content, outside) := opened.or((der.Reader.from(bytes), None))
     mut all := content
     mut key := all.next!(der.sequence)?
     key.natural!()? != [1] => None
@@ -55,7 +55,7 @@ pub private := (bytes: &List(u8)) -> Option((Secret(List(u8)), List(List(u8)))) 
 }
 // The content of PKCS #8, and the public key that may stand next to it, RFC 5958.
 outer := (bytes: &List(u8)) -> Option((der.Reader, Option(List(u8)))) {
-    mut all := der.Reader.of(bytes)
+    mut all := der.Reader.from(bytes)
     mut info := all.next!(der.sequence)?
     version := info.natural!()?
     version != [0] and version != [1] => None

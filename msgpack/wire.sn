@@ -65,7 +65,7 @@ pub put := (out: &mut List(u8), head: &Head) {
 }
 // The head at `at`.
 pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
-    Some(first) := src.get(at) else => return Err(problem.Expected("an item", "the end"))
+    Some(first) := src.get(at) else => return Err(missing())
     at += 1
     c := int(first)
     c < 0x80 => Ok(Signed(c))
@@ -199,3 +199,6 @@ taken := (src: &List(u8), at: &mut int, count: int) -> Result(List(u8), problem.
 }
 // The input ended early.
 cut := () -> problem.Problem { problem.Expected("more bytes", "the end") }
+missing := () -> problem.Problem { problem.Expected("an item", "the end") }
+// Whether more bytes could put right what is wrong.
+pub is_cut := (what: &problem.Problem) -> bool { what == cut() or what == missing() }

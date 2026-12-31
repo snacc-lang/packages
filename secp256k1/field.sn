@@ -16,7 +16,7 @@ prime: Array(u64, 5) = [0xF_FFFE_FFFF_FC2F, low, low, low, top]
 
 pub Field := priv (parts: Array(u64, 5)) {
     // For a small `n`.
-    pub of := (n: u64) -> Field { Field([n, 0, 0, 0, 0]) }
+    pub from_int := (n: u64) -> Field { Field([n, 0, 0, 0, 0]) }
     // The high byte first. None for another length and from the modulus on.
     pub from := (bytes: &List(u8)) -> Option(Field) {
         bytes.len() != 32 => None
@@ -61,7 +61,7 @@ pub Field := priv (parts: Array(u64, 5)) {
             ]
         )
     }
-    pub - := (&self) -> Field { Field.of(0) - self }
+    pub - := (&self) -> Field { Field.from_int(0) - self }
     // So many times, for a number below 32.
     pub scaled := (&self, by: u64) -> Field {
         x := self.parts
@@ -229,16 +229,19 @@ down := (a: u64, b: u64) -> u64 { bits.shr(a *% b, 11) }
 high := modulus.high
 
 test "the borders of the modulus" {
-    last := Field.of(0) - Field.of(1)
+    last := Field.from_int(0) - Field.from_int(1)
     wanted := "fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2e"
     hex.print(&last.bytes()) == wanted
-    last.square().bytes() == Field.of(1).bytes() and (last * last).bytes() == Field.of(1).bytes()
-    (last + Field.of(1)).zero().reveal() and not last.zero().reveal() and last.zero().not().reveal()
+    last.square().bytes() == Field.from_int(1).bytes()
+        and (last * last).bytes() == Field.from_int(1).bytes()
+    (last + Field.from_int(1)).zero().reveal()
+        and not last.zero().reveal()
+        and last.zero().not().reveal()
     Field.from(&hex.parse(wanted)?) is Some(_)
     Field.from(&modulus.falling(&prime, 32)) is None and Field.from(&[1]) is None
     Field(prime).zero().reveal()
-    (last.inverse() * last).bytes() == Field.of(1).bytes()
-    Field.of(0).inverse().zero().reveal()
+    (last.inverse() * last).bytes() == Field.from_int(1).bytes()
+    Field.from_int(0).inverse().zero().reveal()
 }
 test "every part as large as it can be" {
     // More than any function gives, and what Python says of it.
@@ -249,7 +252,7 @@ test "every part as large as it can be" {
         == "000400000f450001400004c540002400008963000340001067201ec4003b2781"
     hex.print(&(full * full).bytes())
         == "000400000f450001400004c540002400008963000340001067201ec4003b2781"
-    hex.print(&(Field.of(0) - full).bytes())
+    hex.print(&(Field.from_int(0) - full).bytes())
         == "fffffffffffeffffffffffffeffffffffffffeffffffffffffeffffcfffff48e"
     hex.print(&full.scaled(21).bytes())
         == "0000000000150000000000015000000000001500000000000150002a0000a035"

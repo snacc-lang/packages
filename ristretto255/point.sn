@@ -6,11 +6,11 @@ use std.crypto.constant
 // so nothing asks which ones it adds.
 
 // The `d` of edwards25519, -121665/121666.
-pub factor := (-field.Field.of(0x1DB41)) * field.Field.of(0x1DB42).inverse()
+pub factor := (-field.Field.from_int(0x1DB41)) * field.Field.from_int(0x1DB42).inverse()
 twice := factor + factor
-none := field.Field.of(0)
+none := field.Field.from_int(0)
 // The number 1.
-pub one := field.Field.of(1)
+pub one := field.Field.from_int(1)
 
 // (x / z, y / z), and t is x y / z.
 pub Point := (x: field.Field, y: field.Field, z: field.Field, t: field.Field) {
@@ -111,7 +111,7 @@ pub Ready := (more: field.Field, less: field.Field, z: field.Field, t: field.Fie
 }
 // Eight rows of the table: 16^8 times the row before.
 table := {
-    y := field.Field.of(4) * field.Field.of(5).inverse()
+    y := field.Field.from_int(4) * field.Field.from_int(5).inverse()
     mut at := Point.from(&y.bytes()) is { Some(it) => it, None => panic("no base point") }
     mut out: List(Ready) = []
     for i in 0..8 {

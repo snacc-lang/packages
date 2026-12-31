@@ -1,3 +1,5 @@
+use stamps
+
 // Items of MessagePack that are not of a type of the program.
 
 // What stands in front of an item, with all of it where it holds no other ones.
@@ -51,6 +53,15 @@ pub Value :=
                 (Text(key), found) := pair else => continue
                 if key == name { return Some(found) }
             }
+            None
+        }
+        None
+    }
+    // Nanoseconds since 1970 of a timestamp. None for another item and for a time that `int` does
+    // not hold.
+    pub timestamp := (&self) -> Option(int) {
+        self is Extension(kind, bytes) => {
+            kind == -1 => stamps.nanos(bytes)
             None
         }
         None

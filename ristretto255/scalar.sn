@@ -6,7 +6,7 @@ use std.encoding.hex
 // Numbers modulo the order of the base point, 2^252 + 27742317777372353535851937790883648493, in
 // four words.
 
-order: modulus.Modulus = modulus.Modulus.of(
+order: modulus.Modulus = modulus.Modulus.from(
     parts(&[0x5812_631A_5CF5_D3ED, 0x14DE_F9DE_A2F7_9CD6, 0, 0x1000_0000_0000_0000])
 )
 parts := (words: &Array(u64, 4)) -> Array(u64, 5) { modulus.parts(words) }

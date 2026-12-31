@@ -3,7 +3,7 @@ use std.crypto.constant
 
 // Numbers modulo the order of the base point, and what multiplies a point with one.
 
-pub order: modulus.Modulus = modulus.Modulus.of(
+pub order: modulus.Modulus = modulus.Modulus.from(
     [
         0x2_5E8C_D036_4141, 0xE_6AF4_8A03_BBFD, 0xF_FFFF_FEBA_AEDC, 0xF_FFFF_FFFF_FFFF
         0xFFFF_FFFF_FFFF

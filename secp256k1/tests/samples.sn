@@ -1,5 +1,6 @@
 use secp256k1
 use std.compress
+use std.crypto.sha2
 use std.encoding.base64
 use std.encoding.hex
 use std.encoding.json
@@ -126,4 +127,40 @@ test "a secret key for BIP 340" {
         }
         only = keys.copy()
     )
+}
+// The example of EIP-155: the key is 32 bytes of 0x46, the hash is Keccak-256, and `v` is 37,
+// which is the id 0.
+test "a hash that somebody else made, and the key back out of it" {
+    key := secp256k1.PrivateKey.from(&List.repeat(u8(0x46), 32))?
+    hash := bytes("daf5a779ae972f972197303d7b574746c7ef83eadac0f2791ad23db92e4c8e53")
+    signature := key.sign_hash_deterministic(&hash)
+    hex.print(
+        &signature.bytes()
+    ) == "28ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa63627667cbe9d8997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83"
+    public := key.public()
+    public.verifies_hash(&hash, &signature)
+    public.recovery_id(&hash, &signature) == Some(0)
+    secp256k1.PublicKey.recover(&hash, &signature, 0) == Some(key.public())
+    for id in [u8(1), 2, 3, 4, 255] {
+        secp256k1.PublicKey.recover(&hash, &signature, id) != Some(key.public())
+    }
+}
+test "every signature gives its key back" {
+    source := testing.entropy(3)
+    mut seen: List(u8) = []
+    for i in 0..40 {
+        key := secp256k1.PrivateKey.random(&source)
+        message := "message {i}".bytes()
+        signature := key.sign(&message, &source)
+        hash := sha2.sha256(&message).bytes()
+        public := key.public()
+        public.verifies_hash(&hash, &signature)
+        id := public.recovery_id(&hash, &signature)?
+        secp256k1.PublicKey.recover(&hash, &signature, id) == Some(key.public())
+        seen.push!(id)
+    }
+    // Both kinds of y came up.
+    seen.has(0) and seen.has(1)
+    zero := secp256k1.Signature.from(&List.repeat(0, 64))?
+    secp256k1.PublicKey.recover(&List.repeat(0, 32), &zero, 0) == None
 }

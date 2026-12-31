@@ -1,9 +1,12 @@
 use read
+use stamps
 use std.encoding.hex
 use std.encoding.problem
 use std.encoding.record
+use std.lists
 use std.package
 use std.strings
+use std.uuid
 use value
 use write
 
@@ -19,6 +22,8 @@ pub Unknown := record.Unknown
 pub Absent := record.Absent
 // Any item.
 pub Value := value.Value
+// A point in time as other libraries write it, the extension -1.
+pub timestamp := stamps.stamp
 // What is wrong, with its byte and the way through the value.
 pub Error := problem.BinaryError
 
@@ -32,6 +37,14 @@ pub print(T) := (value: &T) -> Result(List(u8), Error) {
 }
 // One item and nothing behind it. `depth` is how far lists and maps may stand in each other.
 pub parse(T) := (src: &List(u8), depth: int = 128) -> Result(T, Error) { read.all(src, depth) }
+// The first item of `src` as a `T`, and how many bytes it took: for items that stand one behind the
+// other. None when `src` ends inside of it, so that one reads more and asks again. How much is kept
+// until then is for the caller to limit.
+pub first(T) := (src: &List(u8), depth: int = 128) -> Result(Option((T, int)), Error) {
+    Some(end) := read.extent(src, depth)? else => return Ok(None)
+    value: T = parse(&src.slice(0, end), depth)?
+    Ok(Some((value, end)))
+}
 
 round(T) := (value: &T) -> Result(T, Error) {
     print(value) is {
@@ -105,4 +118,47 @@ test "variants, what is left out, and what is wrong" {
     one("9181a2696401") == "byte 1: [0]: missing member title"
     one("9182a2696401a57469746c6501") == "byte 12: [0].title: expected a text, found an integer"
     one("9182a2696401a2696402") == "byte 6: [0]: duplicate member id"
+}
+test "one item behind the other" {
+    two := hex.parse("920102a568656c6c6f")?
+    one: Result(Option((List(int), int)), Error) = first(&two)
+    one == Ok(Some(([1, 2], 3)))
+    rest: Result(Option((str, int)), Error) = first(&two.slice(3, two.len()))
+    rest == Ok(Some(("hello", 6)))
+    // Cut anywhere it asks for more, and what is broken stays broken.
+    for text in ["82a161019302 0304", "cb3ff199999999999a", "c70301aabbcc", "dc000101"] {
+        whole := hex.parse(&text.replace(" ", ""))?
+        for len in 0..whole.len() {
+            got: Result(Option((Value, int)), Error) = first(&whole.slice(0, len))
+            got == Ok(None)
+        }
+    }
+    bad: Result(Option((Value, int)), Error) = first(&[0xC1])
+    bad is Err(_)
+}
+test "a timestamp" {
+    second := 1_000_000_000
+    for (at, size) in [
+        (0, 4)
+        (1_700_000_000 * second, 4)
+        (second + 5, 8)
+        // The most nanoseconds, which need all 64 bits of the middle form.
+        (second + second - 1, 8)
+        (-1, 12)
+    ] {
+        made := timestamp(at)
+        made is Extension(-1, bytes) and bytes.len() == size
+        round(&made) is Ok(back) and back.timestamp() == Some(at)
+    }
+    Value.Extension(-1, [1, 2, 3]).timestamp() == None
+    Value.Extension(2, [0, 0, 0, 0]).timestamp() == None
+    // More nanoseconds than a second has, and a time that `int` does not hold.
+    Value.Extension(-1, [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]).timestamp() == None
+    Value.Extension(-1, [0, 0, 0, 0, 0x7F, 0, 0, 0, 0, 0, 0, 0]).timestamp() == None
+}
+test "a type that is a text" {
+    id := uuid.Uuid.parse("0190163d-8694-739b-aea5-966c26f8ad91").expect("one")
+    parse(&print(&[id]).expect("bytes")) == Ok([id])
+    short: Result(uuid.Uuid, Error) = parse(&print(&"x").expect("bytes"))
+    short is Err(why) and why.str().has("expected a UUID, found `x`")
 }

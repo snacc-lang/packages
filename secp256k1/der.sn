@@ -12,7 +12,7 @@ pub sequence: u8 = 0x30
 // What is left to read of DER, from `at` to `end`.
 pub Reader := (bytes: &List(u8), at: int, end: int) {
     // Over all of the bytes.
-    pub of := (bytes: &List(u8)) -> Reader { Reader(bytes, 0, bytes.len()) }
+    pub from := (bytes: &List(u8)) -> Reader { Reader(bytes, 0, bytes.len()) }
     pub is_done := (&self) -> bool { self.at == self.end }
     // What is in the next value. None when it has another tag, is cut, or its length could be
     // written shorter.

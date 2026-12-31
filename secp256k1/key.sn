@@ -58,7 +58,7 @@ pub drawn := (source: &random.Source) -> Secret(List(u8)) {
 // A point on the curve, with its bytes.
 pub Public := (point: point.Point, content: List(u8)) {
     // Of one that is on the curve.
-    at := (x: &field.Field, y: &field.Field) -> Public {
+    pub at := (x: &field.Field, y: &field.Field) -> Public {
         mut content: List(u8) = [4]
         content.extend!(&x.bytes())
         content.extend!(&y.bytes())

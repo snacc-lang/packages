@@ -26,10 +26,40 @@ who := (sys: &System, token: str, key: &jwt.Verifier) -> Result(str) {
 | `jwt.verify(&token, &verifier, &checks)` | its claims, or a `Problem` |
 | `jwt.header(&token)` | `alg`, `kid` and `typ` before anything is checked, to find the key |
 | `jwt.seal(&bytes, &signer)`, `jwt.open(&token, &verifier)` | the same for a payload that is no claims |
+| `jwt.keys(&text)` | the keys of a JWK Set as an issuer publishes it, each a `Jwk` with `id` and `key`: take the one that `jwt.header` names |
 
 - A `Signer` or `Verifier` is a key of one algorithm: `Hs256`, `Es256`, `EdDsa` or `Rs256`. **The key says the algorithm.** A token that names another one is refused, and there is no `none`.
 - A key for `Hs256` is a `jwt.Secret` of at least 32 bytes, so no public key passes for one.
 - A token needs an `exp`, unless `expiry = False`. One with an `aud` needs that `audience`. `kind` asks for a `typ`, and `leeway` allows for clocks that differ.
-- Encrypted tokens (JWE) and JWK are not here.
+- Encrypted tokens (JWE), writing a JWK and other algorithms such as `PS256` are not here.
+
+Every name, in one test:
+
+```test
+use jwt
+use std.lists
+use std.testing
+
+Claims := (sub: str, exp: int)
+
+test "jwt" {
+    secret := jwt.Secret.from(&List.repeat(1, 32))?
+    signer := jwt.Signer.Hs256(secret)
+    other := jwt.Secret.from(&List.repeat(1, 32))?
+    verifier := jwt.Verifier.Hs256(other)
+    token := jwt.sign(&Claims("ada", 1000), &signer).or("")
+    head: jwt.Header = jwt.header(&token)?
+    head.alg == "HS256"
+    checks := jwt.Checks(at = 0, issuer = None, audience = None)
+    got: Result(Claims, jwt.Problem) = jwt.verify(&token, &verifier, &checks)
+    got is Ok(claims) and claims.sub == "ada"
+    raw := jwt.seal(&[1, 2], &signer)
+    jwt.open(&raw, &verifier) == Ok([1, 2])
+    jwt.open("x", &verifier) == Err(jwt.Problem.Malformed)
+    set := "\{\"keys\": []\}"
+    found: List(jwt.Jwk) = jwt.keys(set).or([])
+    found.len() == 0
+}
+```
 
 `snacc test` runs the tests, and `snacc test --secrets` shows that no secret changes how long it takes. It uses nothing but `std`, and no `raw`.

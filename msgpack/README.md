@@ -21,6 +21,8 @@ again := (bytes: &List(u8)) -> Result(List(u8)) {
 |---|---|
 | `parse(&bytes, depth = 128)` | `Result(T, msgpack.Error)`, where `T` is what is expected |
 | `print(&value)` | `Result(List(u8), msgpack.Error)` |
+| `first(&bytes, depth = 128)` | `Result(Option((T, int)), msgpack.Error)`, the first item and its length, `None` when the bytes end inside of it. For items on a socket: limit what you keep |
+| `timestamp(at)`, `value.timestamp()` | a time as other libraries write it, in nanoseconds since 1970 as `sys.clock.now()` gives them |
 
 An `Error` has `at`, the byte, `path`, the way through the value, and `problem`: `byte 12: [0].title: expected a text, found an integer`.
 
@@ -28,6 +30,36 @@ An `Error` has `at`, the byte, `path`, the way through the value, and `problem`:
 - A `List(u8)` is a byte string, integers go up to `u64`, and a map can have `int` keys as well as `str`.
 - Input is not trusted: a length that the bytes cannot hold is refused before room is made for it, nothing stands deeper than `depth`, and a key that comes twice is an error.
 - `print` gives the shortest form of each number and length, and keeps the order of the fields.
-- A `date.Date` is its text. `msgpack.Value` holds any item, with `get(name)` and `at(place)`. An `Extension` in it is what other libraries write timestamps as.
+- A `date.Date` is its text, and so is a type marked with `@record.Text`, such as `uuid.Uuid`. `msgpack.Value` holds any item, with `get(name)` and `at(place)`. An `Extension` in it is what other libraries write timestamps as.
+
+Every name, in one test:
+
+```test
+use msgpack
+use std.encoding.json
+
+// `msgpack.Unknown` and `msgpack.Absent` are what these two make.
+@msgpack.Ignored
+Loose := (id: int)
+@msgpack.Omitted
+Sparse := (@msgpack.Key("n") name: Option(str))
+
+test "msgpack" {
+    bytes := msgpack.print(&(id = 7, more = "x"))?
+    got: Result(Loose, msgpack.Error) = msgpack.parse(&bytes)
+    got == Ok(Loose(7))
+    msgpack.print(&Sparse(None)) == Ok([0x80])
+    item: msgpack.Value = msgpack.parse(&bytes)?
+    item.get("more") is Some(Text(text)) and text == "x"
+    list: msgpack.Value = msgpack.parse(&msgpack.print(&[1, 2])?)?
+    list.at(1) is Some(Int(2))
+    one: Result(Option((Loose, int)), msgpack.Error) = msgpack.first(&bytes)
+    one == Ok(Some((Loose(7), bytes.len())))
+    wrong: Result(int, msgpack.Error) = msgpack.parse(&bytes)
+    wrong is Err(error) and error.at == 0
+    stamp := msgpack.timestamp(1_000_000_000)
+    stamp.timestamp() == Some(1_000_000_000)
+}
+```
 
 `snacc test` runs the tests. It uses nothing but `std`, and no `raw`.

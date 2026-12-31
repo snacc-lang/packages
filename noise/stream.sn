@@ -1,0 +1,56 @@
+use std.io
+use std.testing
+
+// Messages of Noise on a stream, each behind its length in two bytes, the high one first, as the
+// specification advises in 13.
+
+// How large a message can be.
+pub most := 65_535
+
+// A message with its length in two bytes in front, high one first, which a stream such as TCP
+// needs: nothing in a message says where it ends. Panics for more than 65,535 bytes.
+pub send := (to: &io.Writer, message: &List(u8)) -> Result((), io.Error) {
+    size := message.len()
+    if size > most { panic("a message of Noise has at most {most} bytes, not {size}") }
+    mut out: List(u8) = [u8.truncate(bits.shr(size, 8)), u8.truncate(size)]
+    out.extend!(message)
+    to.write(&out)
+}
+// The next message that `send` wrote. None when the stream ends between two, and an error when it
+// ends inside of one.
+pub receive := (from: &io.Reader) -> Result(Option(List(u8)), io.Error) {
+    size := exactly(from, 2)?
+    size.len() == 0 => Ok(None)
+    size.len() == 2 => {
+        count := int(size[0]) * 256 + int(size[1])
+        message := exactly(from, count)?
+        message.len() == count => Ok(Some(message))
+        Err(io.Error("a message of Noise", io.Kind.Closed))
+    }
+    Err(io.Error("a length of Noise", io.Kind.Closed))
+}
+// So many bytes, or those that were there before the end.
+exactly := (from: &io.Reader, count: int) -> Result(List(u8), io.Error) {
+    mut out: List(u8) = []
+    while out.len() < count {
+        piece := from.read(count - out.len())?
+        if piece.len() == 0 { break }
+        out.extend!(&piece)
+    }
+    Ok(out)
+}
+test "messages on a stream" {
+    out := testing.output()
+    _ = send(&out, &[1, 2, 3])
+    _ = send(&out, &[])
+    out.str() == "\x00\x03\x01\x02\x03\x00\x00"
+    for chunk in [1, 2, 100] {
+        from := testing.input(out.str(), chunk = chunk)
+        receive(&from) == Ok(Some([1, 2, 3]))
+        receive(&from) == Ok(Some([]))
+        receive(&from) == Ok(None)
+    }
+    for cut in ["\x00", "\x00\x03\x01", "\x01\x00"] {
+        receive(&testing.input(cut)) is Err(error) and error.kind == io.Kind.Closed
+    }
+}

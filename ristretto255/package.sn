@@ -3,6 +3,8 @@ use point
 use scalar
 use std.crypto.constant
 use std.crypto.sha2
+use std.encoding.binary
+use std.lists
 use std.package
 use std.random
 use std.secret.Secret
@@ -33,6 +35,13 @@ pub Scalar := priv (number: scalar.Scalar) {
         bytes.len() == 64 => Some(Scalar(scalar.Scalar.from(bytes)))
         None
     }
+    // The number itself, such as the place of a share: 0, 1, 2 and so on.
+    pub from_int := (number: u64) -> Scalar {
+        mut bytes: List(u8) = []
+        binary.push(&mut bytes, number)
+        for _ in 0..56 { bytes.push!(0) }
+        Scalar(scalar.Scalar.from(&bytes))
+    }
     // Its 32 bytes, the low one first, to keep it or to send it. They are a secret there too, and
     // nobody wipes them.
     pub reveal := (&self) -> List(u8) { self.number.bytes() }
@@ -48,6 +57,8 @@ pub Scalar := priv (number: scalar.Scalar) {
     pub + := (&self, other: &Self) -> Scalar { Scalar(self.number + other.number) }
     // The difference, below the order of the group.
     pub - := (&self, other: &Self) -> Scalar { Scalar(self.number - other.number) }
+    // The number that adds up with this one to 0.
+    pub - := (&self) -> Scalar { Scalar.from_int(0) - self }
     // The product, below the order of the group.
     pub * := (&self, other: &Self) -> Scalar { Scalar(self.number * other.number) }
     // 1 divided by it. None for 0.
@@ -169,4 +180,12 @@ digest := (parts: List(&List(u8))) -> Secret(List(u8)) {
     out := Secret.from(hasher.finish().bytes())
     hasher.wipe!()
     out
+}
+test "small numbers and the other side of 0" {
+    (two, three) := (Scalar.from_int(2), Scalar.from_int(3))
+    two + three == Scalar.from_int(5) and two * three == Scalar.from_int(6)
+    -two + two == Scalar.from_int(0) and three - two == Scalar.from_int(1)
+    Element.base(&Scalar.from_int(0)) == Element.neutral()
+    Element.base(&two) == Element.base(&Scalar.from_int(1)) + Element.base(&Scalar.from_int(1))
+    Scalar.from_int(u64.max()).reveal().slice(0, 9) == [255, 255, 255, 255, 255, 255, 255, 255, 0]
 }

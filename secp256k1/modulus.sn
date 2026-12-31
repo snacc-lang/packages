@@ -18,7 +18,7 @@ pub Modulus := (
     again: Array(u64, 5)
 ) {
     // `at` is the odd modulus itself; prepares what Montgomery multiplication needs.
-    pub of := (at: Array(u64, 5)) -> Modulus {
+    pub from := (at: Array(u64, 5)) -> Modulus {
         mut undo: u64 = 1
         for _ in 0..6 { undo *%= (2 -% at[0] *% undo) }
         mut out := Modulus(at, bits.and(0 -% undo, low), zero, zero)

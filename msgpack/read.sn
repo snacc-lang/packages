@@ -11,7 +11,8 @@ use wire
 // anything is made, and nesting against `depth`: the input is not trusted.
 
 // Bytes, how far they were read, and how much deeper than now they may nest, of `depth`.
-pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
+// `short` is set when a fault is only that the bytes ended.
+pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = False) {
     // A fault at this byte.
     pub fault := (&self, at: int, what: problem.Problem) -> problem.Fault {
         problem.Fault.new(at, what)
@@ -31,11 +32,16 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
                     Entries(n) => { n > rest => n, n * 2 }
                     _ => 0
                 }
-                claimed > rest =>
-                    Err(self.fault(from, problem.Expected("{claimed} items", "the end")))
+                if claimed > rest {
+                    self.short = True
+                    return Err(self.fault(from, problem.Expected("{claimed} items", "the end")))
+                }
                 Ok(head)
             }
-            Err(what) => Err(self.fault(from, what))
+            Err(what) => {
+                self.short = wire.is_cut(&what)
+                Err(self.fault(from, what))
+            }
         }
     }
     // Whether the text at `at` is `name`, without a copy of it where it has its short form.
@@ -146,6 +152,12 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
             Some(found) := date.parse(&text) else => return Err(
                 self.fault(start, problem.Expected("a date of RFC 3339", "`{text}`"))
             )
+            return Ok(found)
+        }
+        if @(T.attr() is Some(record.Text(_))) {
+            text: str = self.read!()?
+            Some(found) := record.parse(&text) else =>
+                return Err(self.fault(start, record.unread(@T.attr(), &text)))
             return Ok(found)
         }
         if T is List(I) {
@@ -340,6 +352,17 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
 }
 nulls := "Option(Option(T)) has one null for two cases"
 
+// How many bytes the first item takes, or None when `src` ends inside of it.
+pub extent := (src: &List(u8), depth: int) -> Result(Option(int), problem.BinaryError) {
+    mut from: Reader = Reader(src, 0, depth, depth)
+    from.skip!() is {
+        Ok(_) => Ok(Some(from.at))
+        Err(fault) => {
+            from.short => Ok(None)
+            Err(fault.binary())
+        }
+    }
+}
 // The whole of `src` as a `T`.
 pub all(T) := (
     src: &List(u8)

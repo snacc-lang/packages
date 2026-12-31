@@ -4,6 +4,33 @@
 set -eu
 cd "$(dirname "$0")"
 snacc=${SNACC:-snacc}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The blocks of a README are examples: each has to check, and one marked `test` has to pass.
+examples() {
+    mkdir "$work/$1"
+    cp -r "$1" "$work/$1/package"
+    printf 'use std.package\n\nuses := [package.Dir("package")]\n' > "$work/$1/package.sn"
+    awk -v dir="$work/$1" '
+        /^```/ {
+            if (open) { open = 0; file = ""; next }
+            open = 1
+            kind = substr($0, 4)
+            if (kind == "") file = dir "/shown" ++n ".sn"
+            else if (kind == "test") file = dir "/tried" ++n ".sn"
+            next
+        }
+        file != "" { print > file }
+    ' "$1/README.md"
+    for file in "$work/$1"/shown*.sn "$work/$1"/tried*.sn; do
+        case $file in
+        *'*.sn') continue ;;
+        */shown*) "$snacc" check --errors "$file" ;;
+        */tried*) "$snacc" test "$file" ;;
+        esac
+    done
+}
 
 if [ $# -eq 0 ]; then
     for file in */package.sn; do set -- "$@" "${file%/package.sn}"; done
@@ -16,6 +43,7 @@ for name; do
     "$snacc" format --check "$name"
     "$snacc" check "$name"
     "$snacc" test "$name"
+    examples "$name"
     for file in "$name"/tests/*.sn; do
         case $file in
         *'*.sn' | */package.sn) continue ;;

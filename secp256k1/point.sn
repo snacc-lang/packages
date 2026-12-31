@@ -7,8 +7,8 @@ use std.encoding.hex
 // Costello and Batina for such a curve, algorithms 7 and 9: they hold for all points, equal ones
 // and the neutral one too, so nothing asks which ones it adds.
 
-pub one := field.Field.of(1)
-none := field.Field.of(0)
+pub one := field.Field.from_int(1)
+none := field.Field.from_int(0)
 // Three times 7.
 thrice: u64 = 21
 
@@ -16,7 +16,7 @@ pub Point := (x: field.Field, y: field.Field, z: field.Field) {
     pub neutral := () -> Point { Point(none, one, none) }
     // None when no point has this x.
     pub lifted := (x: &field.Field, odd: bool) -> Option(Point) {
-        right := x.square() * x + field.Field.of(7)
+        right := x.square() * x + field.Field.from_int(7)
         root := right.root()
         not root.square().same(&right).reveal() => None
         y := root.chosen(&-root, &root.odd().xor(&constant.Choice.from(odd)))
@@ -25,7 +25,7 @@ pub Point := (x: field.Field, y: field.Field, z: field.Field) {
     // None when it is not on the curve or a coordinate is too large.
     pub from := (x: &List(u8), y: &List(u8)) -> Option(Point) {
         (own, high) := (field.Field.from(x)?, field.Field.from(y)?)
-        right := own.square() * own + field.Field.of(7)
+        right := own.square() * own + field.Field.from_int(7)
         high.square().same(&right).reveal() => Some(Point(own, high, one))
         None
     }
@@ -124,7 +124,7 @@ test "sums of all kinds" {
     same(&(base + Point.neutral()), base) and same(&(Point.neutral() + base), base)
     (x, _) := base.doubled().coordinates()?
     hex.print(&x.bytes()) == "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
-    Point.lifted(&field.Field.of(5), False) is None
+    Point.lifted(&field.Field.from_int(5), False) is None
 }
 test "so many times" {
     mut sum := Point.neutral()

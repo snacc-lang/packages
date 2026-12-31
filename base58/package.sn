@@ -7,20 +7,41 @@ use std.strings
 
 about := package.About("snacc/base58", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
 
-// Each zero byte in front is a `1`. `check` puts the first four bytes of SHA-256 of SHA-256 behind
-// the bytes. The work grows with the square of the length: this is for keys and addresses.
-pub print := (bytes: &List(u8), check: bool = False) -> str {
+// The 58 characters and their order. Bitcoin's are those of IPFS and Solana too.
+pub Alphabet := Bitcoin | Ripple | Flickr {
+    digits := (&self) -> str {
+        self is {
+            Bitcoin => "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+            Ripple => "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz"
+            Flickr => "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
+        }
+    }
+}
+// Each zero byte in front is the first of them, a `1` for Bitcoin. `check` puts the first four
+// bytes of SHA-256 of SHA-256 behind the bytes. The work grows with the square of the length: this
+// is for keys and addresses.
+pub print := (
+    bytes: &List(u8)
+    check: bool = False
+    alphabet: Alphabet = Bitcoin
+) -> str {
+    digits := alphabet.digits()
     mut whole := bytes.copy()
     if check { whole.extend!(&sum(bytes)) }
-    digits := changed(&whole, 256, 58)
-    out: List(u8) = digits.map((item) { alphabet[int(item)] })
+    out: List(u8) = changed(&whole, 256, 58).map((item) { digits[int(item)] })
     str.from(&out)
 }
 // None for another character, for a check sum that is wrong, and beyond `limit` characters.
-pub parse := (text: &str, check: bool = False, limit: int = 4096) -> Option(List(u8)) {
+pub parse := (
+    text: &str
+    check: bool = False
+    limit: int = 4096
+    alphabet: Alphabet = Bitcoin
+) -> Option(List(u8)) {
     text.len() > limit => None
+    known := alphabet.digits()
     mut digits: List(u8) = []
-    for c in text.bytes() { digits.push!(u8(alphabet.find(str.from(&[c]))?)) }
+    for c in text.bytes() { digits.push!(u8(known.find(str.from(&[c]))?)) }
     out := changed(&digits, 58, 256)
     not check => Some(out)
     out.len() < 4 => None
@@ -28,7 +49,6 @@ pub parse := (text: &str, check: bool = False, limit: int = 4096) -> Option(List
     sum(&body) == out.slice(out.len() - 4, out.len()) => Some(body)
     None
 }
-alphabet := "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 sum := (bytes: &List(u8)) -> List(u8) {
     sha2.sha256(&sha2.sha256(bytes).bytes()).bytes().slice(0, 4)
 }
@@ -70,4 +90,15 @@ test "with a check sum" {
         and print(&bytes, check = True) == address
     parse("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3", check = True) == None
     parse("11", check = True) == None
+}
+test "other alphabets" {
+    bytes := "Hello World!".bytes()
+    print(&bytes, alphabet = Flickr) == "2nePN7syqqRkyrH2t"
+    // The first account of the XRP Ledger, all zeros behind its version byte.
+    print(&List.repeat(0, 21), check = True, alphabet = Ripple) == "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+    for alphabet in [Alphabet.Bitcoin, Ripple, Flickr] {
+        text := print(&[0, 0, 1, 2, 3], check = True, alphabet = alphabet.copy())
+        parse(&text, check = True, alphabet = alphabet) == Some([0, 0, 1, 2, 3])
+    }
+    parse("rrr0", alphabet = Ripple) == None
 }

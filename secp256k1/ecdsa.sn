@@ -2,6 +2,7 @@ use der
 use key
 use modulus
 use signing
+use std.hash
 use std.lists
 use std.random
 
@@ -37,15 +38,24 @@ pub PrivateKey := priv (
     pub public := (&self) -> PublicKey { PublicKey(self.secret.public()) }
     // Another signature each time.
     pub sign := (&self, message: &List(u8), source: &random.Source) -> Signature {
-        self.signed(message, key.drawn(source).reveal())
+        self.sign_hash(&signing.hashed(message), source)
     }
     // The same signature each time, RFC 6979, for where nothing random is to be had. A fault in the
     // computer while it signs can then give the key away.
     pub sign_deterministic := (&self, message: &List(u8)) -> Signature {
-        self.signed(message, &[])
+        self.sign_hash_deterministic(&signing.hashed(message))
     }
-    signed := (&self, message: &List(u8), drawn: &List(u8)) -> Signature {
-        (first, second) := signing.sign(&self.secret, message, drawn)
+    // As `sign`, for a hash of 32 bytes that the caller made, such as Keccak-256. It panics for
+    // another length. Never give it bytes that are no hash: then anybody can make up signatures.
+    pub sign_hash := (&self, hash: &List(u8), source: &random.Source) -> Signature {
+        self.signed(hash, key.drawn(source).reveal())
+    }
+    // As `sign_deterministic`, for a hash.
+    pub sign_hash_deterministic := (&self, hash: &List(u8)) -> Signature {
+        self.signed(hash, &[])
+    }
+    signed := (&self, hash: &List(u8), drawn: &List(u8)) -> Signature {
+        (first, second) := signing.sign(&self.secret, hash, drawn)
         mut out := modulus.falling(&first, key.size)
         out.extend!(&modulus.falling(&second, key.size))
         Signature(out)
@@ -68,17 +78,43 @@ pub PublicKey := priv (half: key.Public) {
     pub short := (&self) -> List(u8) { self.half.short() }
     // Whether the private key for this one signed the message.
     pub verifies := (&self, message: &List(u8), signature: &Signature) -> bool {
-        content := &signature.content
-        signing.verifies(
-            &self.half
-            message
-            &modulus.rising(&content.slice(0, key.size))
-            &modulus.rising(&content.slice(key.size, 2 * key.size))
-        )
+        self.verifies_hash(&signing.hashed(message), signature)
     }
+    // Whether it signed this hash of 32 bytes. Make the hash of the message yourself.
+    pub verifies_hash := (&self, hash: &List(u8), signature: &Signature) -> bool {
+        (first, second) := signature.numbers()
+        signing.verifies(&self.half, hash, &first, &second)
+    }
+    // The key that signed this hash, where `id` is 0 to 3 as `recovery_id` gives it, and 27 less
+    // than the `v` of Ethereum. None when there is no such key. A signature has a key for almost
+    // every hash, so compare it with the one that was expected.
+    pub recover := (hash: &List(u8), signature: &Signature, id: u8) -> Option(PublicKey) {
+        (first, second) := signature.numbers()
+        Some(PublicKey(signing.recovered(hash, &first, &second, id)?))
+    }
+    // What `recover` needs to find this key. None when it did not sign the hash.
+    pub recovery_id := (&self, hash: &List(u8), signature: &Signature) -> Option(u8) {
+        for id in 0..4 {
+            if PublicKey.recover(hash, signature, u8(id)) is Some(found) and found == self {
+                return Some(u8(id))
+            }
+        }
+        None
+    }
+    // Whether both are the same point.
+    pub == := (&self, other: &Self) -> bool { self.half.content == other.half.content }
+    // For a table of keys.
+    pub hash := (&self) -> int { hash.of(&self.half.content) }
 }
 // Two numbers, which only `verifies` looks at.
 pub Signature := priv (content: List(u8)) {
+    // r and s.
+    numbers := (&self) -> (Array(u64, 5), Array(u64, 5)) {
+        (
+            modulus.rising(&self.content.slice(0, key.size))
+            modulus.rising(&self.content.slice(key.size, 2 * key.size))
+        )
+    }
     // Both numbers, one behind the other. None for another length.
     pub from := (bytes: &List(u8)) -> Option(Signature) {
         bytes.len() == 2 * key.size => Some(Signature(bytes.copy()))
@@ -89,7 +125,7 @@ pub Signature := priv (content: List(u8)) {
     // As TLS and certificates have them: a sequence of two numbers in DER. None when it is written
     // in any other way.
     pub from_der := (bytes: &List(u8)) -> Option(Signature) {
-        mut all := der.Reader.of(bytes)
+        mut all := der.Reader.from(bytes)
         mut both := all.next!(der.sequence)?
         mut out := both.number!(key.size)?
         out.extend!(&both.number!(key.size)?)

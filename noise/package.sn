@@ -9,6 +9,7 @@ use std.package
 use std.random
 use std.secret.Secret
 use std.testing
+use stream
 
 // Noise, revision 34: a handshake for two programs that know each other's keys.
 
@@ -352,7 +353,12 @@ pub Handshake := priv (
     }
 }
 // How large a message can be.
-most := 65_535
+most := stream.most
+
+// A message with its length in front, on a stream.
+pub send := stream.send
+// The next one that `send` wrote.
+pub receive := stream.receive
 
 // What both sides have after the handshake.
 pub Session := (

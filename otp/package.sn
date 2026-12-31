@@ -6,6 +6,7 @@ use std.encoding.base32
 use std.encoding.binary
 use std.lists
 use std.package
+use std.random
 use std.secret.Secret
 use std.strings
 use std.testing
@@ -29,6 +30,28 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
     pub new := (secret: &List(u8), digits: int = 6, algorithm: Algorithm = Sha1) -> Key {
         if digits < 6 or digits > 8 { panic("a password has 6 to 8 digits, not {digits}") }
         Key(Secret.from(secret.copy()), digits, algorithm)
+    }
+    // A new one, as long as the hash: RFC 4226 asks for that.
+    pub random := (
+        source: &random.Source
+        digits: int = 6
+        algorithm: Algorithm = Sha1
+    ) -> Key {
+        size := algorithm is { Sha1 => 20, Sha256 => 32, Sha512 => 64 }
+        secret := Secret.from(source.bytes(size))
+        if secret.reveal().len() != size {
+            panic("{size} random bytes are asked for, and {secret.reveal().len()} came")
+        }
+        Key.new(secret.reveal(), digits, algorithm)
+    }
+    // Of a secret in Base32, as sites show it for typing it in: blanks, small letters and `=` at
+    // the end are fine. None for what is no Base32, for an empty one, and for other than 6 to 8
+    // digits.
+    pub parse := (text: &str, digits: int = 6, algorithm: Algorithm = Sha1) -> Option(Key) {
+        plain := text.replace(" ", "").upper()
+        bytes := Secret.from(base32.parse(plain.trim_end("="), padded = False)?)
+        bytes.reveal().len() == 0 or digits < 6 or digits > 8 => None
+        Some(Key.new(bytes.reveal(), digits, algorithm))
     }
     // The password of a counter.
     pub hotp := (&self, counter: u64) -> str {
@@ -118,7 +141,8 @@ pub Address := (key: Key, account: str, issuer: Option(str), kind: Kind) {
         "otpauth://{host}/{label}?secret={secret}{named}{rest}"
     }
 }
-// None for another address, a secret that is no Base32, and numbers that are out of range.
+// None for another address, a secret that is no Base32, numbers that are out of range, and a name
+// with a `:`, which `str` could not write back.
 pub parse := (text: &str) -> Option(Address) {
     url := urls.parse(text).ok()?
     url.scheme() != "otpauth" => None
@@ -127,9 +151,9 @@ pub parse := (text: &str) -> Option(Address) {
     mut issuer: Option(str) = None
     if label.cut(":") is Some((before, behind)) {
         issuer = Some(before)
-        account = behind.trim_start(" ")
+        account = behind
     }
-    mut secret: Option(List(u8)) = None
+    mut secret: Option(str) = None
     mut digits := 6
     mut algorithm := Algorithm.Sha1
     mut counter: Option(int) = None
@@ -139,7 +163,7 @@ pub parse := (text: &str) -> Option(Address) {
         (name, escaped) := part.cut("=")?
         value := urls.unescape(&escaped)?
         name is {
-            "secret" => { secret = base32.parse(value.upper().trim_end("="), padded = False) }
+            "secret" => { secret = Some(value) }
             "issuer" => { issuer = Some(value) }
             "digits" => { digits = int.parse(value)? }
             "counter" => { counter = Some(int.parse(value)?) }
@@ -155,8 +179,10 @@ pub parse := (text: &str) -> Option(Address) {
             _ => { }
         }
     }
-    bytes := secret?
-    bytes.len() == 0 or digits < 6 or digits > 8 or period < 1 or period > 86_400 => None
+    key := Key.parse(&secret?, digits, algorithm)?
+    period < 1 or period > 86_400 => None
+    name := account.trim_start(" ")
+    name.has(":") or (issuer is Some(from) and from.has(":")) => None
     kind := url.host()? is {
         "totp" => Kind.Period(period * time.second)
         "hotp" => {
@@ -166,7 +192,7 @@ pub parse := (text: &str) -> Option(Address) {
         }
         _ => return None
     }
-    Some(Address(Key(Secret.from(bytes), digits, algorithm), account, issuer, kind))
+    Some(Address(key, name, issuer, kind))
 }
 
 test "the second factor of a login" {
@@ -237,9 +263,15 @@ test "the address" {
         "otpauth://hotp/a?secret=MY"
         "otpauth://totp/a?secret=MY&digits=99"
         "otpauth://totp/a?secret=MY&period=0"
+        "otpauth://totp/a:b:c?secret=MY"
+        "otpauth://totp/a?secret=MY&issuer=b%3Ac"
     ] {
         parse(bad) is None
     }
+}
+test "an account keeps no blanks in front, so that it comes back" {
+    one := parse("otpauth://totp/%20a?secret=MY&issuer=b")?
+    one.account == "a" and parse(&one.str()) is Some(two) and two.str() == one.str()
 }
 test "a secret that does not show" {
     code := testing.secret(20, (secret) {
@@ -248,4 +280,17 @@ test "a secret that does not show" {
         key.hotp(7)
     })
     code.len() == 6
+}
+test "a new key, and one that was typed in" {
+    for (algorithm, size) in [(Algorithm.Sha1, 20), (Sha256, 32), (Sha512, 64)] {
+        key := Key.random(&testing.entropy(1), 8, algorithm.copy())
+        key == Key.random(&testing.entropy(1), 8, algorithm.copy())
+        key != Key.random(&testing.entropy(2), 8, algorithm)
+        key.secret.reveal().len() == size
+    }
+    typed := Key.parse("gezd gnbv gy3t qojq gezd gnbv gy3t qojq")?
+    typed == Key.new(&"12345678901234567890".bytes())
+    Key.parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====") is Some(_)
+    for bad in ["", " ", "1", "ge!"] { Key.parse(bad) is None }
+    Key.parse("MY", digits = 9) is None
 }

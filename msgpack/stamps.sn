@@ -1,0 +1,48 @@
+use std.encoding.binary
+use value.Value
+
+// The extension -1 of MessagePack, a point in time, in its three sizes.
+
+second := 1_000_000_000
+// Seconds that still fit into `int` as nanoseconds.
+most := int.max() / second - 1
+
+// From nanoseconds since 1970, as `sys.clock.now()` gives them.
+pub stamp := (at: int) -> Value {
+    mut seconds := at / second
+    mut nanos := at % second
+    if nanos < 0 {
+        nanos += second
+        seconds -= 1
+    }
+    mut out: List(u8) = []
+    if nanos == 0 and seconds >= 0 and seconds <= int(u32.max()) {
+        binary.push(&mut out, u32(seconds), binary.Big)
+    } else if seconds >= 0 and seconds < 0x4_0000_0000 {
+        binary.push(&mut out, u64(nanos) * 0x4_0000_0000 + u64(seconds), binary.Big)
+    } else {
+        binary.push(&mut out, u32(nanos), binary.Big)
+        binary.push(&mut out, seconds, binary.Big)
+    }
+    Value.Extension(-1, out)
+}
+pub nanos := (bytes: &List(u8)) -> Option(int) {
+    (seconds, rest) := bytes.len() is {
+        4 => {
+            one: u32 = binary.read(bytes, 0, binary.Big)
+            (int(one), 0)
+        }
+        8 => {
+            both: u64 = binary.read(bytes, 0, binary.Big)
+            (int(bits.and(both, 0x3_FFFF_FFFF)), int(bits.shr(both, 34)))
+        }
+        12 => {
+            small: u32 = binary.read(bytes, 0, binary.Big)
+            whole: int = binary.read(bytes, 4, binary.Big)
+            (whole, int(small))
+        }
+        _ => return None
+    }
+    rest >= second or seconds > most or seconds < -most => None
+    Some(seconds * second + rest)
+}

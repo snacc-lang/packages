@@ -73,6 +73,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
         wire.chars(&mut out.bytes, &text)
         return
     }
+    if @(T.attr() is Some(record.Text(_))) { wire.chars(&mut out.bytes, &value.str()), return }
     if T is Value { write_value(value, out), return }
     if @(T.variants.len() == 0) { @panic("{T.name} has no form in MessagePack") }
     for v in @T.variants {

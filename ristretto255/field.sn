@@ -9,11 +9,11 @@ use std.numbers
 part := 51
 low: u64 = 0x7_FFFF_FFFF_FFFF
 // A root of -1: 2 to the power of (2^255 - 20) / 4.
-pub turn := { two := Field.of(2), two.root().square() * two }
+pub turn := { two := Field.from_int(2), two.root().square() * two }
 // A number modulo 2^255 - 19.
 pub Field := priv (parts: Array(u64, 5)) {
     // For a small `n`: it is taken as one part, without reducing.
-    pub of := (n: u64) -> Field { Field([n, 0, 0, 0, 0]) }
+    pub from_int := (n: u64) -> Field { Field([n, 0, 0, 0, 0]) }
     // 32 bytes, the low one first. The highest bit is left out, and the number may be too large.
     pub from := (bytes: &List(u8), at: int) -> Field {
         a: u64 = binary.read(bytes, at)
@@ -73,7 +73,7 @@ pub Field := priv (parts: Array(u64, 5)) {
             ]
         )
     }
-    pub - := (&self) -> Field { Field.of(0) - self }
+    pub - := (&self) -> Field { Field.from_int(0) - self }
     // One of both 12 bits up: then the upper word of a product counts from 2^52 on, and the lower
     // one has the 52 bits below. What stands above 2^255, `u`, comes back 19 times. No sum reaches
     // 2^61.
@@ -218,9 +218,9 @@ parsed := (digits: &str) -> Field {
     hex.parse(digits) is { Some(it) => Field.from(&it, 0), None => panic("{digits} is no hex") }
 }
 test "the borders of the modulus" {
-    last := Field.of(0) - Field.of(1)
+    last := Field.from_int(0) - Field.from_int(1)
     hex.print(&last.bytes()) == "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
-    (last + Field.of(1)).zero().reveal()
+    (last + Field.from_int(1)).zero().reveal()
     hex.print(&last.square().bytes())
         == "0100000000000000000000000000000000000000000000000000000000000000"
     hex.print(&(last * last).bytes())
@@ -239,7 +239,7 @@ test "every part as large as it can be" {
         == "a50500000000180400000000401c0000000000be0000000000d0040000000000"
     hex.print(&(full * full).bytes())
         == "a50500000000180400000000401c0000000000be0000000000d0040000000000"
-    hex.print(&(Field.of(0) - full).bytes())
+    hex.print(&(Field.from_int(0) - full).bytes())
         == "c8fffffffffff7ffffffffffbffffffffffffffdffffffffffefffffffffff7f"
     hex.print(&full.inverse().bytes())
         == "5c3b3b70633a127d2520fe174098c91ea9f11d4b0b09598cfb7826ad5737d516"
