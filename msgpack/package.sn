@@ -1,0 +1,108 @@
+use read
+use std.encoding.hex
+use std.encoding.problem
+use std.encoding.record
+use std.package
+use std.strings
+use value
+use write
+
+// MessagePack to and from any type.
+
+about := package.About("snacc/msgpack", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// The name of a field or a variant, as in every format.
+pub Key := record.Key
+// `@msgpack.Ignored` in front of a type leaves unknown members out.
+pub Unknown := record.Unknown
+// `@msgpack.Omitted`: a field that is `None` is not written.
+pub Absent := record.Absent
+// Any item.
+pub Value := value.Value
+// What is wrong, with its byte and the way through the value.
+pub Error := problem.BinaryError
+
+// The shortest form of each number and length. The pairs of a map stay as they are. An error is a
+// text that is no UTF-8 or a date without one, and `at` is how much was written before it.
+pub print(T) := (value: &T) -> Result(List(u8), Error) {
+    mut out := write.Writer([], None)
+    write.write(value, &mut out)
+    out.wrong is Some(why) => Err(why.binary())
+    Ok(replace(&mut out.bytes, []))
+}
+// One item and nothing behind it. `depth` is how far lists and maps may stand in each other.
+pub parse(T) := (src: &List(u8), depth: int = 128) -> Result(T, Error) { read.all(src, depth) }
+
+round(T) := (value: &T) -> Result(T, Error) {
+    print(value) is {
+        Ok(bytes) => parse(&bytes)
+        Err(why) => Err(Error(-1, "", problem.Expected("bytes", why.str())))
+    }
+}
+made(T) := (value: &T) -> str {
+    print(value) is { Ok(bytes) => hex.print(&bytes), Err(why) => why.str() }
+}
+why(T) := (got: Result(T, Error)) -> str {
+    got is { Ok(_) => "it was read", Err(error) => error.str() }
+}
+Task := (id: int, title: str, tags: List(str) = [], due: Option(u8), blob: List(u8) = [])
+
+test "the forms" {
+    made(&(compact = True, schema = 0)) == "82a7636f6d70616374c3a6736368656d6100"
+    for (number, text) in [
+        (0, "00")
+        (127, "7f")
+        (128, "cc80")
+        (256, "cd0100")
+        (65_536, "ce00010000")
+        (4_294_967_296, "cf0000000100000000")
+        (-1, "ff")
+        (-32, "e0")
+        (-33, "d0df")
+        (-129, "d1ff7f")
+        (-32_769, "d2ffff7fff")
+        (-2_147_483_649, "d3ffffffff7fffffff")
+    ] {
+        made(&number) == text and parse(&hex.parse(text)?) == Ok(number)
+    }
+    made(&1.5) == "cb3ff8000000000000" and made(&f32(1.5)) == "ca3fc00000"
+    made(&[u8(1)]) == "c40101" and made(&"a") == "a161"
+    time := Value.Extension(-1, [0, 0, 0, 1])
+    made(&time) == "d6ff00000001" and round(&time) == Ok(time)
+}
+test "values come back as they were" {
+    task := Task(1, "é".repeat(200), List.repeat("x", 20), Some(3), List.repeat(u8(9), 70_000))
+    round(&task) == Ok(task)
+    round(&List.repeat(-5, 70_000)) == Ok(List.repeat(-5, 70_000))
+    round(&u64.max()) == Ok(u64.max())
+}
+test "input that nobody can trust" {
+    value := (text: str) -> str {
+        got: Result(Value, Error) = parse(&hex.parse(&text).expect("hex"))
+        why(got)
+    }
+    value("ddffffffff") == "byte 0: expected 4294967295 items, found the end"
+    value("dbffffffff") == "byte 0: expected more bytes, found the end"
+    value("c6ffffffff00") == "byte 0: expected more bytes, found the end"
+    for text in ["", "cc", "a2 61", "92 01", "81 a161", "c1", "d4", "0000"] {
+        value(text.replace(" ", "")) != "it was read"
+    }
+    value("91".repeat(100_000)).has("nesting deeper than 128")
+    value("81".repeat(100_000)).has("nesting deeper than 128")
+}
+Shape := Dot | Circle(int) | Rect(w: int, h: int) | @Key("two") Pair(int, str)
+@Omitted
+Sparse := (a: Option(int), b: Option(str), c: int = 0)
+test "variants, what is left out, and what is wrong" {
+    all := [Shape.Dot, Circle(4), Rect(1, 2), Pair(3, "a")]
+    round(&all) == Ok(all)
+    made(&Sparse(None, None)) == "81a16300" and round(&Sparse(None, None)) == Ok(Sparse(None, None))
+    made(&[Pair(1, "\xFF")]) == "byte 8: [0].two[1]: invalid UTF-8"
+    one := (text: str) -> str {
+        got: Result(List(Task), Error) = parse(&hex.parse(&text).expect("hex"))
+        why(got)
+    }
+    one("9181a2696401") == "byte 1: [0]: missing member title"
+    one("9182a2696401a57469746c6501") == "byte 12: [0].title: expected a text, found an integer"
+    one("9182a2696401a2696402") == "byte 6: [0]: duplicate member id"
+}

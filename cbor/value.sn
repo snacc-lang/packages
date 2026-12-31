@@ -1,0 +1,64 @@
+// Items of CBOR that are not of a type of the program.
+
+// What stands in front of an item, with all of it where it holds no other ones. An `Array` or an
+// `Object` of -1 goes to an `End`.
+pub Head :=
+    Nil |
+    Flag(bool) |
+    Signed(int) |
+    Unsigned(u64) |
+    Double(f64) |
+    Single(f32) |
+    Chars(str) |
+    Octets(List(u8)) |
+    Items(int) |
+    Entries(int) |
+    Label(u64) |
+    End
+// Any item, also what no type says.
+pub Value :=
+        Null |
+        Bool(bool) |
+        Int(int) |
+        // Above what `int` holds.
+        Uint(u64) |
+        Float(f64) |
+        Text(str) |
+        Bytes(List(u8)) |
+        Array(List(Value)) |
+        Object(List((Value, Value))) |
+        Tagged(u64, Rc(Value)) {
+    // The value under this name in a map.
+    pub get := (&self, name: &str) -> Option(&Value) {
+        self is Object(pairs) => {
+            for pair in pairs {
+                (Text(key), found) := pair else => continue
+                if key == name { return Some(found) }
+            }
+            None
+        }
+        None
+    }
+    // The item at this place of a list.
+    pub at := (&self, place: int) -> Option(&Value) {
+        self is Array(all) => all.get(place)
+        None
+    }
+}
+// What a head is, for a message.
+pub name := (head: &Head) -> str {
+    head is {
+        Nil => "null"
+        Flag(_) => "a bool"
+        Signed(_) => "an integer"
+        Unsigned(_) => "an integer"
+        Double(_) => "a float"
+        Single(_) => "a float"
+        Chars(_) => "a text"
+        Octets(_) => "bytes"
+        Items(_) => "a list"
+        Entries(_) => "a map"
+        Label(_) => "a tag"
+        End => "a break"
+    }
+}

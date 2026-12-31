@@ -1,0 +1,207 @@
+use std.encoding.binary
+use std.encoding.problem
+use std.lists
+use std.strings
+use value.Head
+
+// The bytes of CBOR, RFC 8949, item by item.
+
+// The byte of `null`.
+pub null: u8 = 0xF6
+// The length in the first byte of a short text, or -1.
+pub short := (first: u8) -> int {
+    { first >= 0x60 and first < 0x78 => int(first) - 0x60, -1 }
+}
+// A text with its head.
+pub chars := (out: &mut List(u8), value: &str) {
+    lead(out, 3, u64(value.len()))
+    out.push_str!(value)
+}
+// Bytes with their head.
+pub data := (out: &mut List(u8), value: &List(u8)) {
+    lead(out, 2, u64(value.len()))
+    out.extend!(value)
+}
+// An item that holds no other ones, or the head of one that does.
+pub put := (out: &mut List(u8), head: &Head) {
+    head is {
+        Nil => out.push!(0xF6)
+        Flag(b) => out.push!({ b => 0xF5, 0xF4 })
+        Signed(n) => {
+            if n < 0 { lead(out, 1, u64(-1 - n)) } else { lead(out, 0, u64(n)) }
+        }
+        Unsigned(n) => lead(out, 0, n)
+        Double(x) => float(out, x)
+        Single(x) => float(out, f64(x))
+        Items(n) => lead(out, 4, u64(n))
+        Entries(n) => lead(out, 5, u64(n))
+        Label(n) => lead(out, 6, n)
+        Chars(value) => chars(out, value)
+        Octets(value) => data(out, value)
+        End => out.push!(0xFF)
+    }
+}
+// The head at `at`.
+pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
+    Some(first) := src.get(at) else => return Err(problem.Expected("an item", "the end"))
+    at += 1
+    major := int(first) / 32
+    more := int(first) % 32
+    mut n := u64(more)
+    if more >= 24 and more < 28 {
+        size := bits.shl(1, more - 24)
+        if size > src.len() - at { return Err(cut()) }
+        n = 0
+        for i in 0..size { n = n * 256 + u64(src[at + i]) }
+        at += size
+    }
+    // 31 opens a length, or ends it.
+    open := more == 31
+    more >= 28 and not (open and ((major >= 2 and major <= 5) or major == 7)) => Err(bad(first))
+    major is {
+        0 => Ok(int.from(n) is { Some(i) => Signed(i), None => Unsigned(n) })
+        1 => {
+            Some(i) := int.from(n) else => return Err(
+                problem.OutOfRange("-1 - {n}", "int")
+            )
+            Ok(Signed(-1 - i))
+        }
+        2 => {
+            bytes := { open => chunks(src, at, 2)?, taken(src, at, n)? }
+            Ok(Octets(bytes))
+        }
+        3 => {
+            text := { open => str.from(&chunks(src, at, 3)?), text(src, at, n)? }
+            not text.is_utf8() => Err(problem.BadUtf8)
+            Ok(Chars(text))
+        }
+        4 => Ok(Items({ open => -1, bounded(n)? }))
+        5 => Ok(Entries({ open => -1, bounded(n)? }))
+        6 => Ok(Label(n))
+        _ => more is {
+            20 => Ok(Flag(False))
+            21 => Ok(Flag(True))
+            // `undefined` is nothing too.
+            22 => Ok(Nil)
+            23 => Ok(Nil)
+            25 => Ok(Double(half(int(n))))
+            26 => Ok(Single(f32.from_bits(u32.truncate(n))))
+            27 => Ok(Double(f64.from_bits(n)))
+            31 => Ok(End)
+            _ => Err(bad(first))
+        }
+    }
+}
+bad := (first: u8) -> problem.Problem { problem.Expected("an item", "the byte {first}") }
+bounded := (n: u64) -> Result(int, problem.Problem) {
+    Some(out) := int.from(n) else => return Err(cut())
+    Ok(out)
+}
+// The bytes that a length of `n` claims.
+taken := (src: &List(u8), at: &mut int, n: u64) -> Result(List(u8), problem.Problem) {
+    from := claimed(src, at, n)?
+    Ok(src.slice(from, at))
+}
+// A string of open length: strings of the same kind, each with its length, and a break.
+chunks := (src: &List(u8), at: &mut int, major: int) -> Result(List(u8), problem.Problem) {
+    mut out: List(u8) = []
+    while {
+        Some(first) := src.get(at) else => return Err(cut())
+        at += 1
+        if first == 0xFF { break }
+        more := int(first) % 32
+        if int(first) / 32 != major or more >= 28 { return Err(bad(first)) }
+        mut n := u64(more)
+        if more >= 24 {
+            size := bits.shl(1, more - 24)
+            if size > src.len() - at { return Err(cut()) }
+            n = 0
+            for i in 0..size { n = n * 256 + u64(src[at + i]) }
+            at += size
+        }
+        part := taken(src, at, n)?
+        // Each part of a text is UTF-8 by itself.
+        if major == 3 and not str.from(&part).is_utf8() { return Err(problem.BadUtf8) }
+        out.extend!(&part)
+    }
+    Ok(out)
+}
+// The major type and its number, as short as it goes.
+lead := (out: &mut List(u8), major: int, n: u64) {
+    top := u8(major * 32)
+    if n < 24 {
+        out.push!(top + u8(n))
+    } else if n < 0x100 {
+        out.push!(top + 24)
+        out.push!(u8(n))
+    } else if n < 0x1_0000 {
+        out.push!(top + 25)
+        binary.push(out, u16(n), binary.Big)
+    } else if n < 0x1_0000_0000 {
+        out.push!(top + 26)
+        binary.push(out, u32(n), binary.Big)
+    } else {
+        out.push!(top + 27)
+        binary.push(out, n, binary.Big)
+    }
+}
+// The shortest of the three widths that holds the number.
+float := (out: &mut List(u8), x: f64) {
+    if x != x {
+        out.push!(0xF9)
+        binary.push(out, u16(0x7E00), binary.Big)
+        return
+    }
+    narrow := f32(x)
+    if f64(narrow) != x {
+        out.push!(0xFB)
+        binary.push(out, x.bits(), binary.Big)
+    } else if shortened(narrow) is Some(short) {
+        out.push!(0xF9)
+        binary.push(out, short, binary.Big)
+    } else {
+        out.push!(0xFA)
+        binary.push(out, narrow.bits(), binary.Big)
+    }
+}
+// The 16 bits of a number that has them.
+shortened := (x: f32) -> Option(u16) {
+    all := int(x.bits())
+    sign := all / 0x8000_0000 * 0x8000
+    power := (all / 0x80_0000) % 256
+    low := all % 0x80_0000
+    power == 0 and low == 0 => Some(u16(sign))
+    power == 255 and low == 0 => Some(u16(sign + 0x7C00))
+    e := power - 127
+    e >= -14 and e <= 15 and low % 0x2000 == 0 => Some(u16(sign + (e + 15) * 1024 + low / 0x2000))
+    if e >= -24 and e < -14 {
+        whole := low + 0x80_0000
+        step := bits.shl(1, -1 - e)
+        if whole % step == 0 { return Some(u16(sign + whole / step)) }
+    }
+    None
+}
+half := (all: int) -> f64 {
+    power := (all / 1024) % 32
+    low := all % 1024
+    size := {
+        power == 0 => f64(low) / 16777216.0
+        power == 31 => { low == 0 => f64.inf(), f64.nan() }
+        f64(low + 1024) * f64(bits.shl(1, power)) / 33554432.0
+    }
+    { all >= 0x8000 => -size, size }
+}
+
+// Where they begin, and `at` behind them. They have to be there before room is made for them.
+claimed := (src: &List(u8), at: &mut int, n: u64) -> Result(int, problem.Problem) {
+    count := bounded(n)?
+    count > src.len() - at => Err(cut())
+    at += count
+    Ok(at - count)
+}
+text := (src: &List(u8), at: &mut int, n: u64) -> Result(str, problem.Problem) {
+    from := claimed(src, at, n)?
+    Ok(str.from_slice(src, from, at))
+}
+// The input ended early.
+cut := () -> problem.Problem { problem.Expected("more bytes", "the end") }

@@ -1,0 +1,33 @@
+# msgpack
+
+MessagePack for snacc, to and from any type.
+
+```sh
+snacc package add https://github.com/snacc-lang/packages --dir msgpack
+```
+
+```
+use msgpack
+
+Task := (id: int, title: str, tags: List(str) = [])
+
+again := (bytes: &List(u8)) -> Result(List(u8)) {
+    tasks: List(Task) = msgpack.parse(bytes)?
+    Ok(msgpack.print(&tasks)?)
+}
+```
+
+| | |
+|---|---|
+| `parse(&bytes, depth = 128)` | `Result(T, msgpack.Error)`, where `T` is what is expected |
+| `print(&value)` | `Result(List(u8), msgpack.Error)` |
+
+An `Error` has `at`, the byte, `path`, the way through the value, and `problem`: `byte 12: [0].title: expected a text, found an integer`.
+
+- A record is a map with the names of its fields, a variant is its name or a map of one. `@json.Key`, `@json.Ignored` and `@json.Omitted` count here too, and are `@msgpack.Key` and so on as well.
+- A `List(u8)` is a byte string, integers go up to `u64`, and a map can have `int` keys as well as `str`.
+- Input is not trusted: a length that the bytes cannot hold is refused before room is made for it, nothing stands deeper than `depth`, and a key that comes twice is an error.
+- `print` gives the shortest form of each number and length, and keeps the order of the fields.
+- A `date.Date` is its text. `msgpack.Value` holds any item, with `get(name)` and `at(place)`. An `Extension` in it is what other libraries write timestamps as.
+
+`snacc test` runs the tests. It uses nothing but `std`, and no `raw`.

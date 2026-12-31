@@ -1,0 +1,131 @@
+use field
+use scalar
+use std.crypto.constant
+
+// Points of edwards25519, RFC 8032: -x^2 + y^2 = 1 + d x^2 y^2. The formulas hold for all of them,
+// so nothing asks which ones it adds.
+
+// The `d` of edwards25519, -121665/121666.
+pub factor := (-field.Field.of(0x1DB41)) * field.Field.of(0x1DB42).inverse()
+twice := factor + factor
+none := field.Field.of(0)
+// The number 1.
+pub one := field.Field.of(1)
+
+// (x / z, y / z), and t is x y / z.
+pub Point := (x: field.Field, y: field.Field, z: field.Field, t: field.Field) {
+    // The neutral element.
+    pub neutral := () -> Point { Point(none, one, one, none) }
+    // None for bytes that are no point, or not the only ones for it.
+    pub from := (bytes: &List(u8)) -> Option(Point) {
+        y := field.Field.from(bytes, 0)
+        odd := bytes[31] >= 128
+        mut plain := bytes.copy()
+        plain[31] = bits.and(plain[31], 127)
+        y.bytes() != plain => None
+        square := y.square()
+        (found, even) := (square - one).ratio(&(square * factor + one))
+        not found.reveal() or (odd and even.zero().reveal()) => None
+        x := even.chosen(&-even, &constant.Choice.of(odd))
+        Some(Point(x, y, one, x * y))
+    }
+    pub + := (&self, other: &Ready) -> Point {
+        a := (self.y - self.x) * other.less
+        b := (self.y + self.x) * other.more
+        c := self.t * other.t
+        d := self.z * other.z
+        (e, f, g, h) := (b - a, d - c, d + c, b + a)
+        Point(e * f, g * h, f * g, e * h)
+    }
+    // The sum of the two points.
+    pub plus := (&self, other: &Point) -> Point { self + other.ready() }
+    // 2^`times` times the point.
+    pub doubled := (&self, times: int) -> Point {
+        mut out := Point(self.x, self.y, self.z, self.t)
+        for _ in 0..times {
+            (a, b, c) := (out.x.square(), out.y.square(), out.z.square())
+            e := (out.x + out.y).square() - a - b
+            g := b - a
+            f := g - c - c
+            h := -a - b
+            out = Point(e * f, g * h, f * g, e * h)
+        }
+        out
+    }
+    pub - := (&self) -> Point { Point(-self.x, self.y, self.z, -self.t) }
+    ready := (&self) -> Ready {
+        Ready(self.y + self.x, self.y - self.x, self.z + self.z, self.t * twice)
+    }
+    // Itself, twice itself and so on, up to eight times.
+    row := (&self) -> Array(Ready, 8) {
+        one := self.ready()
+        mut out: Array(Ready, 8) = Array.repeat(one)
+        mut sum := Point(self.x, self.y, self.z, self.t)
+        for i in 1..8 { sum += one, out[i] = sum.ready() }
+        out
+    }
+    // The point that all keys count from, so many times. The number can be a secret.
+    pub base := (digits: &scalar.Digits) -> Point {
+        mut out := Point.neutral()
+        for back in 0..8 {
+            if back > 0 { out = out.doubled(4) }
+            for i in 0..8 { out += picked(&table, i * 8, digits.at[i * 8 + 7 - back]) }
+        }
+        out
+    }
+    // So many times, where both can be a secret.
+    pub multiple := (&self, digits: &scalar.Digits) -> Point {
+        mut row := self.row().list()
+        mut out := Point.neutral()
+        for back in 0..64 { out = out.doubled(4) + picked(&row, 0, digits.at[63 - back]) }
+        for i in 0..8 { row[i].wipe!() }
+        out
+    }
+    // Zeros over the point.
+    pub wipe! := (&mut self) {
+        self.x.wipe!()
+        self.y.wipe!()
+        self.z.wipe!()
+        self.t.wipe!()
+    }
+}
+// What adding asks of a point: y + x, y - x, 2 z and 2 d t.
+pub Ready := (more: field.Field, less: field.Field, z: field.Field, t: field.Field) {
+    // For subtracting the same point.
+    pub turned := (&self) -> Ready { Ready(self.less, self.more, self.z, -self.t) }
+    wipe! := (&mut self) {
+        self.more.wipe!()
+        self.less.wipe!()
+        self.z.wipe!()
+        self.t.wipe!()
+    }
+}
+// Eight rows of the table: 16^8 times the row before.
+table := {
+    y := field.Field.of(4) * field.Field.of(5).inverse()
+    mut at := Point.from(&y.bytes()) is { Some(it) => it, None => panic("no base point") }
+    mut out: List(Ready) = []
+    for i in 0..8 {
+        if i > 0 { at = at.doubled(32) }
+        for one in at.row() { out.push!(one) }
+    }
+    out
+}
+// The point for a digit from -8 to 8, out of eight of these that begin at `from`. It reads all of
+// them.
+picked := (rows: &List(Ready), from: int, digit: int) -> Ready {
+    below := constant.less(digit, 0)
+    size := constant.select(&below, 0 -% digit, digit)
+    mut out := Ready(one, one, one + one, none)
+    for i in 0..8 { out = chosen(&out, &rows[from + i], &constant.equal(size, i + 1)) }
+    chosen(&out, &out.turned(), &below)
+}
+// The second one when it holds.
+chosen := (a: &Ready, b: &Ready, when: &constant.Choice) -> Ready {
+    Ready(
+        a.more.chosen(&b.more, when)
+        a.less.chosen(&b.less, when)
+        a.z.chosen(&b.z, when)
+        a.t.chosen(&b.t, when)
+    )
+}

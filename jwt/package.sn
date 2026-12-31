@@ -1,0 +1,314 @@
+use std.crypto.constant
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.crypto.hmac
+use std.crypto.rsa
+use std.crypto.sha2
+use std.encoding.base64
+use std.encoding.json
+use std.lists
+use std.package
+use std.secret
+use std.strings
+use std.testing
+use std.time
+
+// Signed tokens: JWT (RFC 7519) in the compact form of JWS (RFC 7515), with the advice of
+// RFC 8725. The key says the algorithm, and a token that names another one is refused. There is
+// no `none`.
+
+about := package.About("snacc/jwt", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// A key for `HS256`: at least 32 bytes that nobody can guess, no password.
+pub Secret := priv (content: secret.Secret(List(u8))) {
+    // None for fewer than 32 bytes.
+    pub from := (bytes: &List(u8)) -> Option(Secret) {
+        bytes.len() < 32 => None
+        Some(Secret(secret.Secret.of(bytes.copy())))
+    }
+    // Never the secret.
+    pub str := (&self) -> str { "Secret" }
+    // Constant time.
+    pub == := (&self, other: &Self) -> bool { self.content == other.content }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+}
+// What signs, and with that the algorithm.
+pub Signer :=
+    Hs256(Secret) |
+    Es256(ecdsa.PrivateKey256) |
+    EdDsa(ed25519.PrivateKey) |
+    Rs256(rsa.PrivateKey)
+// What checks: the caller says with it which algorithm it expects.
+pub Verifier :=
+    Hs256(Secret) |
+    Es256(ecdsa.PublicKey256) |
+    EdDsa(ed25519.PublicKey) |
+    Rs256(rsa.PublicKey)
+// What a token says about itself before it is checked: nothing to trust, but `kid` says which key
+// to try.
+pub Header := (alg: str, kid: Option(str), typ: Option(str))
+// What a token has to say. `at` is nanoseconds since 1970 as `sys.clock.now()` gives them.
+pub Checks := (
+    at: int
+    // Who has to have made it, `iss`. None leaves it unchecked.
+    issuer: Option(str)
+    // Who it is for, `aud`. None accepts only a token that names nobody.
+    audience: Option(str)
+    // The `typ` of the header.
+    kind: Option(str) = None
+    // Whether a token without `exp` is refused.
+    expiry: bool = True
+    // How far apart the clocks may be, in nanoseconds.
+    leeway: int = 0
+)
+// Why a token is refused.
+pub Problem :=
+        Malformed |
+        Algorithm(found: str) |
+        Forged |
+        Critical |
+        Kind |
+        Expired |
+        Early |
+        Unending |
+        Issuer |
+        Audience |
+        // The claims are no `T`.
+        Claims(json.Error) {
+    pub str := (&self) -> str {
+        self is {
+            Malformed => "this is no signed token"
+            Algorithm(found) => "the token names the algorithm {found}, which was not expected"
+            Forged => "the signature is wrong"
+            Critical => "the header has `crit`, and nothing of it is understood here"
+            Kind => "the token is of another type"
+            Expired => "the token has expired"
+            Early => "the token is not valid yet"
+            Unending => "the token has no `exp`"
+            Issuer => "another issuer"
+            Audience => "another audience"
+            Claims(error) => "claims: {error}"
+        }
+    }
+}
+
+// The bytes `payload` signed, as JWS has it. `kind` is the `typ` of the header and `id` its `kid`.
+pub seal := (
+    payload: &List(u8)
+    key: &Signer
+    kind: Option(str) = None
+    id: Option(str) = None
+) -> str {
+    name := key is {
+        Hs256(_) => "HS256"
+        Es256(_) => "ES256"
+        EdDsa(_) => "EdDSA"
+        Rs256(_) => "RS256"
+    }
+    header := json.print(&Written(name, id.copy(), kind.copy())).or("")
+    text := "{base64.print(&header.bytes(), url = True)}.{base64.print(payload, url = True)}"
+    bytes := text.bytes()
+    signature := key is {
+        Hs256(held) => hmac.of(sha2.Sha256.new, held.content.reveal(), &bytes).bytes()
+        Es256(private) => private.sign_deterministic(&bytes).bytes()
+        EdDsa(private) => private.sign(&bytes).bytes()
+        Rs256(private) => private.sign_pkcs1(&bytes, rsa.Hash.Sha256).bytes()
+    }
+    "{text}.{base64.print(&signature, url = True)}"
+}
+// The payload of a token whose signature is that of `key`. No claim is looked at: `verify` does.
+pub open := (token: &str, key: &Verifier, kind: Option(str) = None) -> Result(List(u8), Problem) {
+    parts := token.split(".")
+    parts.len() != 3 => Err(Malformed)
+    Some(found) := header(token) else => return Err(Malformed)
+    name := key is {
+        Hs256(_) => "HS256"
+        Es256(_) => "ES256"
+        EdDsa(_) => "EdDSA"
+        Rs256(_) => "RS256"
+    }
+    found.alg != name => Err(Problem.Algorithm(found.alg.copy()))
+    critical(&parts[0]) => Err(Critical)
+    if kind is Some(wanted) {
+        same := found.typ is Some(typ) and short(&typ) == short(&wanted)
+        if not same { return Err(Kind) }
+    }
+    Some(signature) := base64.parse(&parts[2], url = True) else => return Err(Malformed)
+    bytes := token.slice(0, parts[0].len() + 1 + parts[1].len()).bytes()
+    not signed(key, &bytes, &signature) => Err(Forged)
+    Some(payload) := base64.parse(&parts[1], url = True) else => return Err(Malformed)
+    Ok(payload)
+}
+// The header, unchecked.
+pub header := (token: &str) -> Option(Header) {
+    (first, _) := token.cut(".")?
+    text := str.from(&base64.parse(&first, url = True)?)
+    value: json.Value = json.parse(&text).ok()?
+    Some(Header(member(&value, "alg")?, member(&value, "kid"), member(&value, "typ")))
+}
+// A token of these claims: a record, whose `exp`, `nbf`, `iss` and `aud` are those of RFC 7519.
+pub sign(T) := (
+    claims: &T
+    key: &Signer
+    kind: Option(str) = Some("JWT")
+    id: Option(str) = None
+) -> Result(str, json.PrintError) {
+    text := json.print(claims)?
+    Ok(seal(&text.bytes(), key, kind.copy(), id.copy()))
+}
+// The claims of a token that `key` signed and that passes `checks`. A `T` that names only some of
+// them says `@json.Ignored`.
+pub verify(T) := (token: &str, key: &Verifier, checks: &Checks) -> Result(T, Problem) {
+    text := str.from(&open(token, key, checks.kind.copy())?)
+    passed(&text, checks)?
+    json.parse(&text).map_err((error) { Problem.Claims(error.copy()) })
+}
+
+@json.Omitted
+Written := (alg: str, kid: Option(str), typ: Option(str))
+// The claims that are checked, whatever else there is.
+@json.Ignored
+Registered := (
+    exp: Option(f64)
+    nbf: Option(f64)
+    iss: Option(str)
+    aud: Option(json.Value)
+)
+passed := (text: &str, checks: &Checks) -> Result((), Problem) {
+    got: Result(Registered, json.Error) = json.parse(text)
+    Ok(claims) := got else => return Err(Malformed)
+    now := f64(checks.at) / f64(time.second)
+    leeway := f64(checks.leeway) / f64(time.second)
+    if claims.exp is Some(end) {
+        if now >= end + leeway { return Err(Expired) }
+    } else if checks.expiry {
+        return Err(Unending)
+    }
+    claims.nbf is Some(begin) and now < begin - leeway => Err(Early)
+    if checks.issuer is Some(issuer) {
+        same := claims.iss is Some(found) and found == issuer
+        if not same { return Err(Issuer) }
+    }
+    named := claims.aud is {
+        Some(String(one)) => checks.audience is Some(wanted) and one == wanted
+        Some(Array(all)) => checks.audience is Some(wanted) and all.any((one) {
+            one == json.Value.String(wanted.copy())
+        })
+        Some(_) => False
+        None => checks.audience is None
+    }
+    not named => Err(Audience)
+    Ok(())
+}
+member := (value: &json.Value, name: &str) -> Option(str) {
+    value.get(name) is {
+        Some(String(text)) => Some(text)
+        _ => None
+    }
+}
+critical := (first: &str) -> bool {
+    Some(bytes) := base64.parse(first, url = True) else => return True
+    got: Result(json.Value, json.Error) = json.parse(&str.from(&bytes))
+    got is Ok(value) and value.get("crit") is Some(_)
+}
+// `application/` in front of a type says nothing, and the case does not matter.
+short := (kind: &str) -> str {
+    lower := kind.lower()
+    lower.strip_prefix("application/").or(lower.copy())
+}
+signed := (key: &Verifier, bytes: &List(u8), signature: &List(u8)) -> bool {
+    key is {
+        Hs256(held) => {
+            sum := hmac.of(sha2.Sha256.new, held.content.reveal(), bytes).bytes()
+            constant.equal_bytes(&sum, signature).reveal()
+        }
+        Es256(public) =>
+            ecdsa.Signature256.from(signature) is Some(it) and public.verifies(bytes, &it)
+        EdDsa(public) =>
+            ed25519.Signature.from(signature) is Some(it) and public.verifies(bytes, &it)
+        Rs256(public) => rsa.Signature.from(signature) is Some(it)
+            and public.verifies_pkcs1(bytes, &it, rsa.Hash.Sha256)
+    }
+}
+
+@json.Ignored
+Seen := (sub: str)
+Claims := (sub: str, exp: int, iss: Option(str) = None, aud: Option(str) = None)
+
+test "the token of RFC 7515, A.1" {
+    token :=
+        "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    key := "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
+    bytes := base64.parse(key, url = True)
+    bytes is Some(it)
+        and Secret.from(&it) is Some(secret)
+        and open(token, &Verifier.Hs256(secret)) is Ok(payload)
+        and str.from(&payload).has("\"joe\"")
+}
+test "each algorithm, and what is refused" {
+    source := testing.entropy(7)
+    secret := Secret.from(&List.repeat(u8(1), 32))?
+    other := Verifier.Hs256(Secret.from(&List.repeat(u8(2), 32))?)
+    curve := ecdsa.PrivateKey256.random(&source)
+    edwards := ed25519.PrivateKey.random(&source)
+    (one, two) := (curve.public(), edwards.public())
+    claims := Claims("ada", 1000, Some("me"), Some("you"))
+    now := Checks(at = 500 * time.second, issuer = Some("me"), audience = Some("you"))
+    for (signer, verifier) in [
+        (Signer.Hs256(Secret.from(&List.repeat(u8(1), 32))?), Verifier.Hs256(secret))
+        (Signer.Es256(curve), Verifier.Es256(one))
+        (Signer.EdDsa(edwards), Verifier.EdDsa(two))
+    ] {
+        token := sign(&claims, &signer).or("")
+        got: Result(Claims, Problem) = verify(&token, &verifier, &now)
+        got is Ok(it) and it == claims
+        wrong: Result(Claims, Problem) = verify(&token, &other, &now)
+        wrong is Err(Forged) or wrong is Err(Algorithm(_))
+        seen: Result(Seen, Problem) = verify(&token, &verifier, &now)
+        seen is Ok(it) and it.sub == "ada"
+        why := (checks: Checks) -> str {
+            said: Result(Claims, Problem) = verify(&token, &verifier, &checks)
+            said is { Ok(_) => "", Err(problem) => problem.str() }
+        }
+        at := 500 * time.second
+        why(Checks(1000 * time.second, Some("me"), Some("you"))) == "the token has expired"
+        why(Checks(1000 * time.second, Some("me"), Some("you"), leeway = time.second)) == ""
+        why(Checks(at, Some("him"), Some("you"))) == "another issuer"
+        why(Checks(at, None, Some("them"))) == "another audience"
+        why(Checks(at, None, None)) == "another audience"
+        why(Checks(at, None, Some("you"), kind = Some("at+jwt"))) == "the token is of another type"
+        why(Checks(at, None, Some("you"), kind = Some("application/jwt"))) == ""
+    }
+}
+test "none, `crit`, and what is no token" {
+    secret := Secret.from(&List.repeat(u8(1), 32))?
+    key := Verifier.Hs256(secret)
+    made := (header: str) -> str {
+        "{base64.print(&header.bytes(), url = True)}.e30."
+    }
+    open(&made("\{\"alg\":\"none\"\}"), &key) == Err(Problem.Algorithm("none"))
+    open(&made("\{\"alg\":\"HS256\",\"crit\":[\"b64\"]\}"), &key) == Err(Problem.Critical)
+    open(&made("\{\"alg\":\"HS256\",\"alg\":\"none\"\}"), &key) == Err(Problem.Malformed)
+    open(&made("\{\"alg\":\"HS256\"\}"), &key) == Err(Problem.Forged)
+    for text in ["", "..", "a.b.c", "e30.e30.", "e30.e30", "e30.e30.e30.e30.e30"] {
+        open(text, &key) == Err(Problem.Malformed)
+    }
+    Secret.from(&List.repeat(u8(1), 31)) is None
+}
+test "a secret that does not show" {
+    // The signature is in the token for everybody to read, and Base64 writes it.
+    token := testing.secret(
+        32
+        (secret) {
+            key := Secret.from(secret).expect("32 bytes")
+            seal(&[1, 2, 3], &Signer.Hs256(key))
+        }
+        open = ["std.encoding.base64.print"]
+    )
+    token.split(".").len() == 3
+    not testing.secret(32, (secret) {
+        key := Secret.from(secret).expect("32 bytes")
+        signed(&Verifier.Hs256(key), &[1, 2, 3], &List.repeat(u8(1), 32))
+    })
+}

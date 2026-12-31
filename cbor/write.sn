@@ -1,0 +1,204 @@
+use std.date
+use std.encoding.problem
+use std.encoding.record
+use std.lists
+use std.maps
+use std.sort
+use std.strings
+use value.(Head, Value)
+use wire
+
+// A value of the program as items.
+
+// What is written, and what could not be.
+pub Writer := (bytes: List(u8), wrong: Option(problem.Fault)) {
+    pub failed := (&self) -> bool { self.wrong is Some(_) }
+    pub fails! := (&mut self, what: problem.Problem) {
+        self.wrong = Some(problem.Fault.new(self.bytes.len(), what))
+    }
+    // One step further out on the way to it.
+    pub in_field! := (&mut self, name: &str) {
+        if self.wrong is Some(fault) { self.wrong = Some(fault.in_field(name)) }
+    }
+    pub in_item! := (&mut self, number: int) {
+        if self.wrong is Some(fault) { self.wrong = Some(fault.in_item(number)) }
+    }
+}
+nulls := "Option(Option(T)) has one null for two cases"
+
+// Writes a value as the items of a format.
+pub write(T) := (value: &T, out: &mut Writer) {
+    if T is bool { wire.put(&mut out.bytes, &Head.Flag(value)), return }
+    if T is Integer {
+        head := int.from(value) is {
+            Some(n) => Head.Signed(n)
+            None => Head.Unsigned(u64.truncate(value))
+        }
+        wire.put(&mut out.bytes, &head)
+        return
+    }
+    if T is f32 { wire.put(&mut out.bytes, &Head.Single(value)), return }
+    if T is f64 { wire.put(&mut out.bytes, &Head.Double(value)), return }
+    if T is str {
+        if not value.is_utf8() { out.fails!(problem.BadUtf8), return }
+        wire.chars(&mut out.bytes, value)
+        return
+    }
+    if T is List(u8) { wire.data(&mut out.bytes, value), return }
+    if T is &I { write(&value, out), return }
+    if T is Rc(I) { write(value.value(), out), return }
+    if T is Option(Option(_)) { @panic(nulls) }
+    if T is Option(I) {
+        value is {
+            Some(inner) => write(inner, out)
+            None => wire.put(&mut out.bytes, &Head.Nil)
+        }
+        return
+    }
+    if T is List(I) {
+        wire.put(&mut out.bytes, &Head.Items(value.len()))
+        for i in 0..value.len() {
+            write(&value[i], out)
+            if out.failed() { out.in_item!(i), return }
+        }
+        return
+    }
+    // Text and integers are the keys that a map can have.
+    if T is maps.Map(str, V) { write_map(value, out), return }
+    if T is maps.Map(int, V) { write_map(value, out), return }
+    if T is date.Date {
+        text := value.str()
+        if date.parse(&text) is None {
+            out.fails!(problem.Expected("a date up to the year 9999", text))
+            return
+        }
+        wire.put(&mut out.bytes, &Head.Label(0))
+        wire.chars(&mut out.bytes, &text)
+        return
+    }
+    if T is Value { write_value(value, out), return }
+    if @(T.variants.len() == 0) { @panic("{T.name} has no form in CBOR") }
+    for v in @T.variants {
+        if @v.sealed { @panic("{T.name} has private fields") }
+        if not v.has(value) { continue }
+        shape: &record.Shape(T) = &@record.Shape.of(v.name)
+        form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
+        name := @record.name(v.attr(), v.name)
+        if @(v.fields.len() == 0) {
+            if form.several {
+                wire.chars(&mut out.bytes, &name)
+            } else {
+                wire.put(&mut out.bytes, &Head.Nil)
+            }
+            return
+        }
+        if form.several {
+            wire.put(&mut out.bytes, &Head.Entries(1))
+            wire.chars(&mut out.bytes, &name)
+        }
+        // Named fields that are left out are not counted.
+        mut count := 0
+        mut place := 0
+        for f in @v.fields {
+            if not record.is_none(&value.@f) or not shape.omits[place] { count += 1 }
+            place += 1
+        }
+        if not form.alone {
+            head := { form.named => Head.Entries(count), Head.Items(count) }
+            wire.put(&mut out.bytes, &head)
+        }
+        // The fields are written in the order of their keys, which is known while compiling: one
+        // turn for each.
+        turns := { form.named => @(v.fields.len()), 1 }
+        for turn in 0..turns {
+            mut number := 0
+            for f in @v.fields {
+                key := @record.name(f.attr(), f.name)
+                place_of := @{
+                    it: record.Shape(T) = record.Shape.of(v.name)
+                    rank(&it.names, record.name(f.attr(), f.name))
+                }
+                if form.named and place_of != turn { number += 1, continue }
+                if record.is_none(&value.@f) and shape.omits[number] { number += 1, continue }
+                if form.named { wire.chars(&mut out.bytes, &key) }
+                write(&value.@f, out)
+                if out.failed() {
+                    if form.named {
+                        out.in_field!(&key)
+                    } else if not form.alone {
+                        out.in_item!(number)
+                    }
+                    break
+                }
+                number += 1
+            }
+            if out.failed() { break }
+        }
+        if form.several and out.failed() { out.in_field!(&name) }
+        return
+    }
+}
+write_map(K: Eq, V) := (map: &maps.Map(K, V), out: &mut Writer) {
+    wire.put(&mut out.bytes, &Head.Entries(map.len()))
+    mut starts: List(int) = []
+    for i in 0..map.len() {
+        starts.push!(out.bytes.len())
+        write(&map.keys()[i], out)
+        write(&map.values()[i], out)
+        if out.failed() { out.in_item!(i), return }
+    }
+    order(&mut out.bytes, &starts)
+}
+write_value := (value: &Value, out: &mut Writer) {
+    value is {
+        Null => wire.put(&mut out.bytes, &Head.Nil)
+        Bool(b) => write(&b, out)
+        Int(n) => write(&n, out)
+        Uint(n) => write(&n, out)
+        Float(x) => write(&x, out)
+        Text(text) => write(text, out)
+        Bytes(all) => write(all, out)
+        Array(all) => write(all, out)
+        Object(pairs) => {
+            wire.put(&mut out.bytes, &Head.Entries(pairs.len()))
+            mut starts: List(int) = []
+            for i in 0..pairs.len() {
+                starts.push!(out.bytes.len())
+                (key, held) := &pairs[i]
+                write_value(key, out)
+                write_value(held, out)
+                if out.failed() { out.in_item!(i), return }
+            }
+            order(&mut out.bytes, &starts)
+        }
+        Tagged(tag, inner) => {
+            wire.put(&mut out.bytes, &Head.Label(tag))
+            write_value(inner.value(), out)
+        }
+    }
+}
+// Puts the pairs that begin at `starts` and reach to the end in the order of their bytes. No key
+// is the beginning of another one, so the values decide nothing.
+order := (out: &mut List(u8), starts: &List(int)) {
+    mut ordered := True
+    for i in 1..starts.len() {
+        mut a := starts[i - 1]
+        mut b := starts[i]
+        while a < starts[i] and b < out.len() and out[a] == out[b] { a += 1, b += 1 }
+        if a < starts[i] and b < out.len() and out[a] > out[b] { ordered = False, break }
+    }
+    if ordered { return }
+    mut all: List(str) = []
+    for i in 0..starts.len() {
+        end := { i + 1 < starts.len() => starts[i + 1], out.len() }
+        all.push!(str.from_slice(out, starts[i], end))
+    }
+    all.sort!()
+    out.truncate!(starts[0])
+    for one in &all { out.push_str!(one) }
+}
+// Where the field of this name stands when they go by the length of their names, and then by their
+// bytes.
+rank := (names: &List(str), name: str) -> int {
+    names.count((other) { (other.len(), other.copy()) < (name.len(), name.copy()) })
+}

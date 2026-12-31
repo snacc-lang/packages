@@ -1,0 +1,129 @@
+use secp256k1
+use std.compress
+use std.encoding.base64
+use std.encoding.hex
+use std.encoding.json
+use std.lists
+use std.testing
+
+// The file of Wycheproof, that of BIP 340, and keys made by OpenSSL 3.5.
+
+@json.Ignored
+Signed := (msg: str, sig: str, result: str)
+@json.Ignored
+Key := (uncompressed: str)
+@json.Ignored
+Signer := (
+    @json.Key("publicKey")
+    public: Key
+    tests: List(Signed)
+)
+@json.Ignored
+Signatures := (
+    @json.Key("numberOfTests")
+    count: int
+    @json.Key("testGroups")
+    groups: List(Signer)
+)
+bytes := (src: &str) -> List(u8) {
+    hex.parse(src) is { Some(it) => it, None => panic("{src} is no hex") }
+}
+opened := (packed: &str) -> str {
+    compress.unpack(&packed.bytes()) is { Ok(it) => str.from(&it), Err(e) => panic("{e}") }
+}
+// How many are judged as the file says. `holds` takes a public key, a message and a signature.
+judged := (
+    src: &str
+    holds: (&List(u8), &List(u8), &List(u8)) -> Option(bool)
+) -> Result((int, int), json.Error) {
+    file: Signatures = json.parse(opened(src))?
+    mut right := 0
+    for group in &file.groups {
+        for one in &group.tests {
+            held := holds(&bytes(&group.public.uncompressed), &bytes(&one.msg), &bytes(&one.sig))
+            if (held == Some(True)) == (one.result == "valid") { right += 1 }
+        }
+    }
+    Ok((file.count, right))
+}
+test "ECDSA on secp256k1, with the smaller number alone" {
+    judged(use "ecdsa_secp256k1_sha256_bitcoin_test.json.gz", (key, message, signature) {
+        public := secp256k1.PublicKey.from(key)?
+        Some(public.verifies(message, &secp256k1.Signature.from_der(signature)?))
+    })? == (464, 464)
+}
+Sample := (secret: str, public: str, aux: str, message: str, signature: str, holds: bool)
+// Gives always the same.
+Same := (all: List(u8)) {
+    bytes := (&self, count: int) -> List(u8) { self.all.slice(0, count) }
+    seed := (&self) -> u64 { 0 }
+}
+test "BIP 340" {
+    all: List(Sample) = json.parse(use "schnorr.json")?
+    mut signed := 0
+    mut judged := 0
+    for one in &all {
+        (message, signature) := (bytes(&one.message), bytes(&one.signature))
+        if one.secret != "" {
+            key := secp256k1.SchnorrPrivateKey.from(&bytes(&one.secret))?
+            key.public().bytes() == bytes(&one.public)
+            made := key.sign(&message, &Same(bytes(&one.aux)))
+            if made.bytes() == signature and key.public().verifies(&message, &made) { signed += 1 }
+        }
+        held := {
+            secp256k1.SchnorrPublicKey.from(&bytes(&one.public)) is Some(key) =>
+                key.verifies(&message, &secp256k1.SchnorrSignature.from(&signature)?)
+            False
+        }
+        if held == one.holds { judged += 1 }
+    }
+    (all.len(), signed, judged) == (19, 8, 19)
+}
+File := (name: str, kind: str, key: str, public: str)
+Files := (private: List(File), public: List(File))
+// Without a public key it is one that has to be refused.
+test "keys in their files" {
+    all: Files = json.parse(use "files.json")?
+    all.private.len() == 6 and all.public.len() == 4
+    for one in &all.private {
+        got := secp256k1.PrivateKey.from_der(&base64.parse(&one.key)?)
+        wanted := base64.parse(&one.public)?
+        got.map((it) { it.public().bytes() }).or([]) == wanted
+    }
+    for one in &all.public {
+        got := secp256k1.PublicKey.from_der(&base64.parse(&one.key)?)
+        got.map((it) { it.bytes() }).or([]) == base64.parse(&one.public)?
+    }
+}
+// All below the order. The last one is 1, with zeros in all digits but one.
+keys := {
+    mut last := List.repeat(u8(0), 32)
+    last[31] = 1
+    [
+        List.repeat(u8(1), 32)
+        List.repeat(u8(9), 32)
+        List.repeat(u8(127), 32)
+        List.repeat(u8(240), 32)
+        last
+    ]
+}
+test "a secret key for ECDSA" {
+    _ = testing.secret(
+        32
+        (secret) {
+            key := secp256k1.PrivateKey.from(secret).expect("a key")
+            key.sign_deterministic(&[1, 2, 3]).bytes()
+        }
+        only = keys.copy()
+    )
+}
+test "a secret key for BIP 340" {
+    _ = testing.secret(
+        32
+        (secret) {
+            key := secp256k1.SchnorrPrivateKey.from(secret).expect("a key")
+            key.sign_deterministic(&[1, 2, 3]).bytes()
+        }
+        only = keys.copy()
+    )
+}

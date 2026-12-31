@@ -1,0 +1,146 @@
+use field
+use order
+use std.crypto.constant
+use std.encoding.hex
+
+// The curve y^2 = x^3 + 7, SEC 2. Points are (x / z, y / z). The formulas are those of Renes,
+// Costello and Batina for such a curve, algorithms 7 and 9: they hold for all points, equal ones
+// and the neutral one too, so nothing asks which ones it adds.
+
+pub one := field.Field.of(1)
+none := field.Field.of(0)
+// Three times 7.
+thrice: u64 = 21
+
+pub Point := (x: field.Field, y: field.Field, z: field.Field) {
+    pub neutral := () -> Point { Point(none, one, none) }
+    // None when no point has this x.
+    pub lifted := (x: &field.Field, odd: bool) -> Option(Point) {
+        right := x.square() * x + field.Field.of(7)
+        root := right.root()
+        not root.square().same(&right).reveal() => None
+        y := root.chosen(&-root, &root.odd().xor(&constant.Choice.of(odd)))
+        Some(Point(x.copy(), y, one))
+    }
+    // None when it is not on the curve or a coordinate is too large.
+    pub from := (x: &List(u8), y: &List(u8)) -> Option(Point) {
+        (own, high) := (field.Field.from(x)?, field.Field.from(y)?)
+        right := own.square() * own + field.Field.of(7)
+        high.square().same(&right).reveal() => Some(Point(own, high, one))
+        None
+    }
+    // x and y. None for the neutral point.
+    pub coordinates := (&self) -> Option((field.Field, field.Field)) {
+        self.z.zero().reveal() => None
+        mut below := self.z.inverse()
+        out := (self.x * below, self.y * below)
+        below.wipe!()
+        Some(out)
+    }
+    pub + := (&self, other: &Point) -> Point {
+        (xx, yy, zz) := (self.x * other.x, self.y * other.y, (self.z * other.z).scaled(thrice))
+        xy := (self.x + self.y) * (other.x + other.y) - xx - yy
+        yz := (self.y + self.z) * (other.y + other.z) - yy - self.z * other.z
+        xz := ((self.x + self.z) * (other.x + other.z) - xx - self.z * other.z).scaled(thrice)
+        (more, less, slope) := (yy + zz, yy - zz, xx.scaled(3))
+        Point(xy * less - yz * xz, less * more + xz * slope, more * yz + slope * xy)
+    }
+    pub doubled := (&self) -> Point {
+        yy := self.y.square()
+        zz := self.z.square().scaled(thrice)
+        (eight, less) := (yy.scaled(8), yy - zz.scaled(3))
+        x := less * (self.x * self.y)
+        Point(x + x, zz * eight + less * (yy + zz), self.y * self.z * eight)
+    }
+    pub - := (&self) -> Point { Point(self.x.copy(), -self.y, self.z.copy()) }
+    // The other one when it holds, else itself.
+    chosen := (&self, other: &Point, when: &constant.Choice) -> Point {
+        Point(
+            self.x.chosen(&other.x, when)
+            self.y.chosen(&other.y, when)
+            self.z.chosen(&other.z, when)
+        )
+    }
+    // So many times, where both can be a secret.
+    pub * := (&self, digits: &order.Digits) -> Point {
+        mut table := self.row()
+        mut out := Point.neutral()
+        for back in 0..64 {
+            if back > 0 { for _ in 0..4 { out = out.doubled() } }
+            out += picked(&table, 0, digits.at[63 - back])
+        }
+        for i in 0..8 { table[i].wipe!() }
+        out.chosen(&-out, &digits.negative)
+    }
+    // The point that all keys count from, so many times. Each row of the table stands for an eighth
+    // of the digits, so a doubling counts for all rows at once.
+    pub base := (digits: &order.Digits) -> Point {
+        mut out := Point.neutral()
+        for back in 0..8 {
+            if back > 0 { for _ in 0..4 { out = out.doubled() } }
+            for i in 0..8 { out += picked(&table, i * 8, digits.at[i * 8 + 7 - back]) }
+        }
+        out.chosen(&-out, &digits.negative)
+    }
+    // Itself, twice itself and so on, up to eight times.
+    row := (&self) -> List(Point) {
+        mut out: List(Point) = [self.copy()]
+        for i in 1..8 { out.push!(out[i - 1] + self) }
+        out
+    }
+    // Zeros over the point.
+    pub wipe! := (&mut self) { self.x.wipe!(), self.y.wipe!(), self.z.wipe!() }
+}
+// Eight rows: 16^8 times the row before.
+table := {
+    x := hex.parse("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").expect("hex")
+    y := hex.parse("483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8").expect("hex")
+    mut at := Point.from(&x, &y).expect("the base point is on the curve")
+    mut out: List(Point) = []
+    for _ in 0..8 {
+        out.extend!(&at.row())
+        for _ in 0..32 { at = at.doubled() }
+    }
+    out
+}
+// The point for a digit from -8 to 8, out of eight of these that begin at `from`. It reads all of
+// them.
+picked := (rows: &List(Point), from: int, digit: int) -> Point {
+    below := constant.less(digit, 0)
+    size := constant.select(&below, 0 -% digit, digit)
+    mut out := Point.neutral()
+    for i in 0..8 { out = out.chosen(&rows[from + i], &constant.equal(size, i + 1)) }
+    out.y = out.y.chosen(&-out.y, &below)
+    out
+}
+
+test "sums of all kinds" {
+    base := &table[0]
+    same := (a: &Point, b: &Point) -> bool {
+        (a.x * b.z).same(&(b.x * a.z)).and(&(a.y * b.z).same(&(b.y * a.z))).reveal()
+    }
+    same(&(base + base), &base.doubled()) and same(&(base + base), &table[1])
+    (base + -base).coordinates() is None and Point.neutral().doubled().coordinates() is None
+    same(&(base + Point.neutral()), base) and same(&(Point.neutral() + base), base)
+    (x, _) := base.doubled().coordinates()?
+    hex.print(&x.bytes()) == "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+    Point.lifted(&field.Field.of(5), False) is None
+}
+test "so many times" {
+    mut sum := Point.neutral()
+    for i in 0..40 {
+        digits := order.digits(&[u64(i), 0, 0, 0, 0])
+        both := (Point.base(&digits), table[0] * digits)
+        (one, two) := both
+        for it in [&one, &two] {
+            (it.x * sum.z).same(&(sum.x * it.z)).reveal()
+            (it.y * sum.z).same(&(sum.y * it.z)).reveal()
+        }
+        sum += table[0]
+    }
+    // One less than the order is the same point turned.
+    mut last := order.order.at
+    last[0] -= 1
+    (x, y) := Point.base(&order.digits(&last)).coordinates()?
+    x.same(&table[0].x).and(&y.same(&-table[0].y)).reveal()
+}

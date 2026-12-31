@@ -1,0 +1,41 @@
+# snacc packages
+
+Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people who make snacc. They're here and not in the standard library because most programs never need them, and the ones that do can take just the one.
+
+| Package | Is for |
+|---|---|
+| [base58](base58) | keys and addresses as Bitcoin writes them |
+| [cbor](cbor) | CBOR, to and from any type |
+| [idna](idna) | host names in every script |
+| [jwt](jwt) | signed tokens |
+| [msgpack](msgpack) | MessagePack, to and from any type |
+| [noise](noise) | encrypted connections between programs that know keys and no names |
+| [otp](otp) | the six digits from an authenticator app |
+| [ristretto255](ristretto255) | a group to build protocols from |
+| [secp256k1](secp256k1) | ECDSA and Schnorr signatures of Bitcoin |
+
+Go to your program and add one:
+
+```sh
+snacc package add https://github.com/snacc-lang/packages --dir cbor
+```
+
+That's it, now `use cbor` works. Each package has its own version, and its page shows what it can do.
+
+They have no special rights. None uses `raw`, and none reaches into the library where your own package couldn't, so they're also a good place to look when you write one.
+
+## Something wrong or missing?
+
+[Open an issue](https://github.com/snacc-lang/packages/issues), we'd love to hear it. If you found a way to break one of the cryptographic ones, please [tell us in private](https://github.com/snacc-lang/packages/security/advisories/new) first.
+
+To try a change:
+
+```sh
+./check cbor
+```
+
+This looks at the layout and the findings of `snacc check`, and runs the tests. Where a test has a secret, it also runs with `--secrets`, which shows that no secret changes how long something takes. That needs Linux and valgrind. Without a name it does this for all of them.
+
+## License
+
+[Boost Software License 1.0](LICENSE), and each directory has a copy. What you make with them is yours, and you don't have to mention us. Some samples in the `tests` directories come from others, and a page there says whose they are.

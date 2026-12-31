@@ -1,0 +1,130 @@
+use field
+use key
+use modulus
+use order
+use point
+use signing
+use std.crypto.constant
+use std.crypto.sha2
+use std.lists
+use std.random
+use std.secret.Secret
+
+// Schnorr signatures on the curve secp256k1, BIP 340.
+
+// A key that signs.
+pub PrivateKey := priv (
+    secret: key.Private
+    counterpart: PublicKey
+    // Whether the point of the number has an odd y.
+    odd: u64
+) {
+    // A new one.
+    pub random := (source: &random.Source) -> PrivateKey { whole(key.Private.random(source)) }
+    // None for another length and for a number that is no key.
+    pub from := (bytes: &List(u8)) -> Option(PrivateKey) { Some(whole(key.Private.from(bytes)?)) }
+    // To keep it somewhere. It is a secret there too.
+    pub reveal := (&self) -> &List(u8) { self.secret.content.reveal() }
+    // Never the secret bytes.
+    pub str := (&self) -> str { "PrivateKey" }
+    // Constant time.
+    pub == := (&self, other: &Self) -> bool { self.secret.content == other.secret.content }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { self.secret.content.hash() }
+    // The other half, which everybody may know.
+    pub public := (&self) -> PublicKey { self.counterpart.copy() }
+    // Another signature each time.
+    pub sign := (&self, message: &List(u8), source: &random.Source) -> Signature {
+        self.signed(message, &key.drawn(source))
+    }
+    // The same signature each time, for where nothing random is to be had. A fault in the computer
+    // while it signs can then give the key away.
+    pub sign_deterministic := (&self, message: &List(u8)) -> Signature {
+        self.signed(message, &Secret.of(List.repeat(u8(0), size)))
+    }
+    signed := (&self, message: &List(u8), drawn: &Secret(List(u8))) -> Signature {
+        order := &order.order
+        public := &self.counterpart.content
+        // The number whose point has an even y.
+        mut number := order.turned(&self.secret.number, self.odd)
+        mut mask := modulus.falling(&number, size)
+        other := hashed("BIP0340/aux", [drawn.reveal()])
+        for i in 0..size { mask[i] = bits.xor(mask[i], other.reveal()[i]) }
+        seed := hashed("BIP0340/nonce", [&mask, public, message])
+        constant.wipe_bytes(&mut mask)
+        mut wide := order.entered(&modulus.rising(seed.reveal()))
+        mut plain := order.left(&wide)
+        // One in 2^256.
+        if modulus.is_zero(&plain) { panic("the number for this signature is 0") }
+        (place, y) := key.multiple(&plain)
+        x := place.bytes()
+        mut once := order.turned(&wide, u64(y.bytes()[size - 1] % 2))
+        by := challenge(&x, public, message)
+        mut own := order.entered(&number)
+        second := order.sum(&once, &order.product(&by, &own))
+        modulus.wipe(&mut number)
+        modulus.wipe(&mut wide)
+        modulus.wipe(&mut plain)
+        modulus.wipe(&mut once)
+        modulus.wipe(&mut own)
+        mut out := x
+        out.extend!(&modulus.falling(&order.left(&second), size))
+        Signature(out)
+    }
+}
+// x alone. The point is the one with an even y.
+pub PublicKey := priv (content: List(u8), point: point.Point) {
+    // None when no point has this x.
+    pub from := (bytes: &List(u8)) -> Option(PublicKey) {
+        Some(PublicKey(bytes.copy(), point.Point.lifted(&field.Field.from(bytes)?, False)?))
+    }
+    // To send it or to keep it.
+    pub bytes := (&self) -> List(u8) { self.content.copy() }
+    // Whether the private key for this one signed the message.
+    pub verifies := (&self, message: &List(u8), signature: &Signature) -> bool {
+        order := &order.order
+        x := signature.content.slice(0, size)
+        second := modulus.rising(&signature.content.slice(size, 2 * size))
+        order.holds(&second) == 0 => False
+        // s G - e P has to be R.
+        by := order.left(&challenge(&x, &self.content, message))
+        place := signing.sum(&second, &self.point, &order.difference(&modulus.zero, &by))
+        place.coordinates() is {
+            Some((left, y)) => left.bytes() == x and not y.odd().reveal()
+            None => False
+        }
+    }
+}
+// 64 bytes.
+pub Signature := priv (content: List(u8)) {
+    // None for another length.
+    pub from := (bytes: &List(u8)) -> Option(Signature) {
+        bytes.len() == 2 * size => Some(Signature(bytes.copy()))
+        None
+    }
+    // To send it or to keep it.
+    pub bytes := (&self) -> List(u8) { self.content.copy() }
+}
+
+size := key.size
+whole := (secret: key.Private) -> PrivateKey {
+    half := secret.public()
+    public := PublicKey.from(&half.content.slice(1, 1 + size)).expect("it is the x of a point")
+    PrivateKey(secret, public, u64(half.content[2 * size] % 2))
+}
+// In the form of Montgomery.
+challenge := (x: &List(u8), public: &List(u8), message: &List(u8)) -> Array(u64, 5) {
+    all := hashed("BIP0340/challenge", [x, public, message])
+    order.order.entered(&modulus.rising(all.reveal()))
+}
+// SHA-256 behind the hash of a name, twice.
+hashed := (name: &str, parts: List(&List(u8))) -> Secret(List(u8)) {
+    mut hasher := sha2.Sha256.new()
+    mark := sha2.sha256(&name.bytes()).bytes()
+    hasher.push!(&mark)
+    hasher.push!(&mark)
+    for part in &parts { hasher.push!(part) }
+    out := Secret.of(hasher.finish().bytes())
+    hasher.wipe!()
+    out
+}

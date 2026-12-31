@@ -1,0 +1,21 @@
+use ecdsa
+use schnorr
+use std.package
+
+// Signatures on secp256k1, the curve of Bitcoin: ECDSA as Bitcoin and Ethereum have it, and those
+// of BIP 340. The number of a private key is one for both, and nothing else is.
+
+about := package.About("snacc/secp256k1", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// Signs with ECDSA and SHA-256.
+pub PrivateKey := ecdsa.PrivateKey
+// Checks what the `PrivateKey` signed.
+pub PublicKey := ecdsa.PublicKey
+// Of ECDSA, 64 bytes, or DER.
+pub Signature := ecdsa.Signature
+// Signs as BIP 340 has it.
+pub SchnorrPrivateKey := schnorr.PrivateKey
+// Checks what the `SchnorrPrivateKey` signed. It is x alone, 32 bytes.
+pub SchnorrPublicKey := schnorr.PublicKey
+// Of BIP 340, 64 bytes.
+pub SchnorrSignature := schnorr.Signature

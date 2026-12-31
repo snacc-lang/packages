@@ -1,0 +1,260 @@
+use modulus
+use std.crypto.constant
+use std.encoding.hex
+use std.numbers
+
+// Numbers modulo 2^256 - 2^32 - 977, in five parts of 52 bits, the low one first. Before and after
+// each function every part is below 2^53, and the last one below 2^49.
+
+low := modulus.low
+// The last part has four bits less.
+top: u64 = 0xFFFF_FFFF_FFFF
+// 2^256 is this, and 16 times as much is 2^260.
+over: u64 = 0x1_0000_03D1
+folded := over * 16
+prime: Array(u64, 5) = [0xF_FFFE_FFFF_FC2F, low, low, low, top]
+
+pub Field := priv (parts: Array(u64, 5)) {
+    // For a small `n`.
+    pub of := (n: u64) -> Field { Field([n, 0, 0, 0, 0]) }
+    // The high byte first. None for another length and from the modulus on.
+    pub from := (bytes: &List(u8)) -> Option(Field) {
+        bytes.len() != 32 => None
+        parts := modulus.rising(bytes)
+        out := Field(parts)
+        out.whole() == parts => Some(out)
+        None
+    }
+    // 32 bytes, the high one first.
+    pub bytes := (&self) -> List(u8) { modulus.falling(&self.whole(), 32) }
+    // The only parts for this number.
+    whole := (&self) -> Array(u64, 5) {
+        mut x := self.parts
+        for _ in 0..2 {
+            x[0] +%= bits.shr(x[4], 48) *% over
+            x[4] = bits.and(x[4], top)
+            for i in 0..4 { x[i + 1] +%= bits.shr(x[i], 52), x[i] = bits.and(x[i], low) }
+        }
+        // Whether the modulus goes into it once more, which is all that is left.
+        mut more := bits.shr(x[0] +% over, 52)
+        for i in 1..4 { more = bits.shr(x[i] +% more, 52) }
+        more = bits.shr(x[4] +% more, 48)
+        x[0] +%= more *% over
+        for i in 0..4 { x[i + 1] +%= bits.shr(x[i], 52), x[i] = bits.and(x[i], low) }
+        x[4] = bits.and(x[4], top)
+        x
+    }
+    pub + := (&self, other: &Field) -> Field {
+        (x, y) := (self.parts, other.parts)
+        carried([x[0] +% y[0], x[1] +% y[1], x[2] +% y[2], x[3] +% y[3], x[4] +% y[4]])
+    }
+    // With four times the modulus added, so that no part goes below 0.
+    pub - := (&self, other: &Field) -> Field {
+        (x, y) := (self.parts, other.parts)
+        carried(
+            [
+                x[0] +% 0x3F_FFFB_FFFF_F0BC -% y[0]
+                x[1] +% 0x3F_FFFF_FFFF_FFFC -% y[1]
+                x[2] +% 0x3F_FFFF_FFFF_FFFC -% y[2]
+                x[3] +% 0x3F_FFFF_FFFF_FFFC -% y[3]
+                x[4] +% 0x3_FFFF_FFFF_FFFC -% y[4]
+            ]
+        )
+    }
+    pub - := (&self) -> Field { Field.of(0) - self }
+    // So many times, for a number below 32.
+    pub scaled := (&self, by: u64) -> Field {
+        x := self.parts
+        carried([x[0] *% by, x[1] *% by, x[2] *% by, x[3] *% by, x[4] *% by])
+    }
+    pub * := (&self, other: &Field) -> Field {
+        (x, y) := (self.parts, other.parts)
+        (a, b, c) := (bits.shl(x[0], 11), bits.shl(x[1], 11), bits.shl(x[2], 11))
+        (d, e) := (bits.shl(x[3], 11), bits.shl(x[4], 11))
+        (y0, y1, y2, y3, y4) := (y[0], y[1], y[2], y[3], y[4])
+        h1 := high(a, y0)
+        h2 := high(a, y1) +% high(b, y0)
+        h3 := high(a, y2) +% high(b, y1) +% high(c, y0)
+        h4 := high(a, y3) +% high(b, y2) +% high(c, y1) +% high(d, y0)
+        h5 := high(a, y4) +% high(b, y3) +% high(c, y2) +% high(d, y1) +% high(e, y0)
+        h6 := high(b, y4) +% high(c, y3) +% high(d, y2) +% high(e, y1)
+        h7 := high(c, y4) +% high(d, y3) +% high(e, y2)
+        h8 := high(d, y4) +% high(e, y3)
+        h9 := high(e, y4)
+        reduced(
+            down(a, y0)
+            down(a, y1) +% down(b, y0) +% h1 *% 2
+            down(a, y2) +% down(b, y1) +% down(c, y0) +% h2 *% 2
+            down(a, y3) +% down(b, y2) +% down(c, y1) +% down(d, y0) +% h3 *% 2
+            down(a, y4) +% down(b, y3) +% down(c, y2) +% down(d, y1) +% down(e, y0) +% h4 *% 2
+            down(b, y4) +% down(c, y3) +% down(d, y2) +% down(e, y1) +% h5 *% 2
+            down(c, y4) +% down(d, y3) +% down(e, y2) +% h6 *% 2
+            down(d, y4) +% down(e, y3) +% h7 *% 2
+            down(e, y4) +% h8 *% 2
+            h9 *% 2
+        )
+    }
+    // `self * self`, faster than the product.
+    pub square := (&self) -> Field {
+        x := self.parts
+        (a, b, c) := (bits.shl(x[0], 11), bits.shl(x[1], 11), bits.shl(x[2], 11))
+        (d, e) := (bits.shl(x[3], 11), bits.shl(x[4], 11))
+        (y0, y1, y2, y3, y4) := (x[0], x[1], x[2], x[3], x[4])
+        (d1, d2, d3, d4) := (y1 *% 2, y2 *% 2, y3 *% 2, y4 *% 2)
+        h1 := high(a, y0)
+        h2 := high(a, d1)
+        h3 := high(a, d2) +% high(b, y1)
+        h4 := high(a, d3) +% high(b, d2)
+        h5 := high(a, d4) +% high(b, d3) +% high(c, y2)
+        h6 := high(b, d4) +% high(c, d3)
+        h7 := high(c, d4) +% high(d, y3)
+        h8 := high(d, d4)
+        h9 := high(e, y4)
+        reduced(
+            down(a, y0)
+            down(a, d1) +% h1 *% 2
+            down(a, d2) +% down(b, y1) +% h2 *% 2
+            down(a, d3) +% down(b, d2) +% h3 *% 2
+            down(a, d4) +% down(b, d3) +% down(c, y2) +% h4 *% 2
+            down(b, d4) +% down(c, d3) +% h5 *% 2
+            down(c, d4) +% down(d, y3) +% h6 *% 2
+            down(d, d4) +% h7 *% 2
+            down(e, y4) +% h8 *% 2
+            h9 *% 2
+        )
+    }
+    // Squared so many times.
+    pub squared := (&self, times: int) -> Field {
+        mut out := self.square()
+        for _ in 1..times { out = out.square() }
+        out
+    }
+    // To the powers of 2^2 - 1, 2^22 - 1 and 2^223 - 1.
+    powers := (&self) -> (Field, Field, Field) {
+        two := self.square() * self
+        three := two.square() * self
+        six := three.squared(3) * three
+        nine := six.squared(3) * three
+        eleven := nine.squared(2) * two
+        many := eleven.squared(11) * eleven
+        most := many.squared(22) * many
+        all := most.squared(44) * most
+        whole := all.squared(88) * all
+        (two, many, (whole.squared(44) * most).squared(3) * three)
+    }
+    // 1 divided by it, and 0 for 0: to the power of the modulus less 2.
+    pub inverse := (&self) -> Field {
+        (two, many, most) := self.powers()
+        (((most.squared(23) * many).squared(5) * self).squared(3) * two).squared(2) * self
+    }
+    // A square root, if there is one: to the power of a quarter of the modulus and 1.
+    pub root := (&self) -> Field {
+        (two, many, most) := self.powers()
+        ((most.squared(23) * many).squared(6) * two).squared(2)
+    }
+    pub odd := (&self) -> constant.Choice { constant.equal(bits.and(self.whole()[0], 1), 1) }
+    // Whether it is 0, in constant time.
+    pub zero := (&self) -> constant.Choice {
+        mut all: u64 = 0
+        for one in self.whole() { all = bits.or(all, one) }
+        constant.zero(all)
+    }
+    // Whether both are the same number, in constant time.
+    pub same := (&self, other: &Field) -> constant.Choice { (self - other).zero() }
+    // The other one when it holds, else itself.
+    pub chosen := (&self, other: &Field, when: &constant.Choice) -> Field {
+        mut out := self.parts
+        for i in 0..5 { out[i] = constant.select(when, other.parts[i], out[i]) }
+        Field(out)
+    }
+    // Zeros over the number.
+    pub wipe! := (&mut self) { for i in 0..5 { constant.wipe(&mut self.parts[i]) } }
+}
+@Inline(Always)
+carried := (x: Array(u64, 5)) -> Field {
+    Field(
+        [
+            bits.and(x[0], low) +% bits.shr(x[4], 48) *% over
+            bits.and(x[1], low) +% bits.shr(x[0], 52)
+            bits.and(x[2], low) +% bits.shr(x[1], 52)
+            bits.and(x[3], low) +% bits.shr(x[2], 52)
+            bits.and(x[4], top) +% bits.shr(x[3], 52)
+        ]
+    )
+}
+// Of a product with nine parts of 52 bits and what is above them, each below 2^58.
+@Inline(Always)
+reduced := (
+    c0: u64
+    c1: u64
+    c2: u64
+    c3: u64
+    c4: u64
+    c5: u64
+    c6: u64
+    c7: u64
+    c8: u64
+    c9: u64
+) -> Field {
+    // 12 bits up the upper word counts from 2^52 on, and the lower one has the 52 bits below.
+    by := folded *% 4096
+    (f5, f6, f7, f8, f9) := (
+        numbers.mul_wide(c5, by)
+        numbers.mul_wide(c6, by)
+        numbers.mul_wide(c7, by)
+        numbers.mul_wide(c8, by)
+        numbers.mul_wide(c9, by)
+    )
+    t4 := c4 +% bits.shr(f9.low, 12) +% f8.high
+    // What is above 2^256. It has less than 40 bits, and `over` has 33.
+    more := bits.shr(t4, 48) +% f9.high *% 16
+    t0 := c0 +% bits.shr(f5.low, 12) +% bits.and(bits.shl(more, 32), low) +% more *% 977
+    t1 := c1 +% bits.shr(f6.low, 12) +% f5.high +% bits.shr(more, 20)
+    t2 := c2 +% bits.shr(f7.low, 12) +% f6.high
+    t3 := c3 +% bits.shr(f8.low, 12) +% f7.high
+    Field(
+        [
+            bits.and(t0, low)
+            bits.and(t1, low) +% bits.shr(t0, 52)
+            bits.and(t2, low) +% bits.shr(t1, 52)
+            bits.and(t3, low) +% bits.shr(t2, 52)
+            bits.and(t4, top) +% bits.shr(t3, 52)
+        ]
+    )
+}
+// 11 bits up the upper word of a product counts from 2^53 on, so twice of it from 2^52, and the
+// lower one has the 53 bits below.
+@Inline(Always)
+down := (a: u64, b: u64) -> u64 { bits.shr(a *% b, 11) }
+high := modulus.high
+
+test "the borders of the modulus" {
+    last := Field.of(0) - Field.of(1)
+    wanted := "fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2e"
+    hex.print(&last.bytes()) == wanted
+    last.square().bytes() == Field.of(1).bytes() and (last * last).bytes() == Field.of(1).bytes()
+    (last + Field.of(1)).zero().reveal() and not last.zero().reveal() and last.zero().not().reveal()
+    Field.from(&hex.parse(wanted)?) is Some(_)
+    Field.from(&modulus.falling(&prime, 32)) is None and Field.from(&[1]) is None
+    Field(prime).zero().reveal()
+    (last.inverse() * last).bytes() == Field.of(1).bytes()
+    Field.of(0).inverse().zero().reveal()
+}
+test "every part as large as it can be" {
+    // More than any function gives, and what Python says of it.
+    full := Field([
+        0x1FFFFFFFFFFFFF, 0x1FFFFFFFFFFFFF, 0x1FFFFFFFFFFFFF, 0x1FFFFFFFFFFFFF, 0x1FFFFFFFFFFFF
+    ])
+    hex.print(&full.square().bytes())
+        == "000400000f450001400004c540002400008963000340001067201ec4003b2781"
+    hex.print(&(full * full).bytes())
+        == "000400000f450001400004c540002400008963000340001067201ec4003b2781"
+    hex.print(&(Field.of(0) - full).bytes())
+        == "fffffffffffeffffffffffffeffffffffffffeffffffffffffeffffcfffff48e"
+    hex.print(&full.scaled(21).bytes())
+        == "0000000000150000000000015000000000001500000000000150002a0000a035"
+    hex.print(&full.inverse().bytes())
+        == "9fa8b4ad4e8dc489180321b9fc502d236ac73a1b1babf1ee77ce12601665070c"
+    root := full.square().root()
+    root.same(&full).or(&root.same(&-full)).reveal()
+}

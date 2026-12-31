@@ -1,0 +1,170 @@
+use read
+use std.date
+use std.encoding.hex
+use std.encoding.problem
+use std.encoding.record
+use std.lists
+use std.maps
+use std.package
+use std.strings
+use value
+use write
+
+// CBOR (RFC 8949) to and from any type.
+
+about := package.About("snacc/cbor", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// The name of a field or a variant, as in every format.
+pub Key := record.Key
+// `@cbor.Ignored` in front of a type leaves unknown members out.
+pub Unknown := record.Unknown
+// `@cbor.Omitted`: a field that is `None` is not written.
+pub Absent := record.Absent
+// Any item.
+pub Value := value.Value
+// What is wrong, with its byte and the way through the value.
+pub Error := problem.BinaryError
+
+// Deterministic, as RFC 8949 has it in 4.2: the shortest form of each number and length, and the
+// pairs of a map in the order of their bytes. An error is a text that is no UTF-8 or a date without
+// one, and `at` is how much was written before it.
+pub print(T) := (value: &T) -> Result(List(u8), Error) {
+    mut out := write.Writer([], None)
+    write.write(value, &mut out)
+    out.wrong is Some(why) => Err(why.binary())
+    Ok(replace(&mut out.bytes, []))
+}
+// One item and nothing behind it. Lengths may be open, and tags are passed over unless `T` is a
+// `Value`. `depth` is how far lists, maps and tags may stand in each other.
+pub parse(T) := (src: &List(u8), depth: int = 128) -> Result(T, Error) { read.all(src, depth) }
+
+round(T) := (value: &T) -> Result(T, Error) {
+    print(value) is {
+        Ok(bytes) => parse(&bytes)
+        Err(why) => Err(Error(-1, "", problem.Expected("bytes", why.str())))
+    }
+}
+made(T) := (value: &T) -> str {
+    print(value) is { Ok(bytes) => hex.print(&bytes), Err(why) => why.str() }
+}
+read_hex(T) := (text: str) -> Result(T, Error) { parse(&hex.parse(&text).expect("hex")) }
+why(T) := (got: Result(T, Error)) -> str {
+    got is { Ok(_) => "it was read", Err(error) => error.str() }
+}
+
+test "the examples of RFC 8949" {
+    for (number, text) in [
+        (0, "00")
+        (23, "17")
+        (24, "1818")
+        (100, "1864")
+        (1000, "1903e8")
+        (1_000_000, "1a000f4240")
+        (1_000_000_000_000, "1b000000e8d4a51000")
+        (-1, "20")
+        (-100, "3863")
+        (-1000, "3903e7")
+    ] {
+        made(&number) == text and read_hex(text) == Ok(number)
+    }
+    made(&u64.max()) == "1bffffffffffffffff"
+    for (number, text) in [
+        (0.0, "f90000")
+        (1.0, "f93c00")
+        (1.5, "f93e00")
+        (65504.0, "f97bff")
+        (100_000.0, "fa47c35000")
+        (1.1, "fb3ff199999999999a")
+        (1.0e300, "fb7e37e43c8800759c")
+        (5.960464477539063e-8, "f90001")
+        (0.00006103515625, "f90400")
+        (-4.0, "f9c400")
+        (-4.1, "fbc010666666666666")
+        (f64.inf(), "f97c00")
+    ] {
+        made(&number) == text and read_hex(text) == Ok(number)
+    }
+    made(&f64.nan()) == "f97e00"
+    made(&[1, 2, 3]) == "83010203" and made(&"IETF") == "6449455446"
+    made(&[u8(1), 2, 3, 4]) == "4401020304"
+    made(&(a = 1, b = [2, 3])) == "a26161016162820203"
+    // Open lengths.
+    read_hex("9f018202039f0405ffff") == Ok(Value.Array([
+        Int(1)
+        Array([Int(2), Int(3)])
+        Array([Int(4), Int(5)])
+    ]))
+    read_hex("5f42010243030405ff") == Ok([u8(1), 2, 3, 4, 5])
+    read_hex("7f657374726561646d696e67ff") == Ok("streaming")
+    read_hex("bf61610161629f0203ffff") == Ok((a = 1, b = [2, 3]))
+    read_hex("bf66436972636c6504ff") == Ok(Shape.Circle(4))
+    tagged: Result(Value, Error) = read_hex("c11a514b67b0")
+    tagged == Ok(Value.Tagged(1, Rc(Int(1_363_896_240))))
+    read_hex("c11a514b67b0") == Ok(1_363_896_240)
+}
+test "what has no form" {
+    made(&[Shape.Pair(1, "\xFF")]) == "byte 8: [0].two[1]: invalid UTF-8"
+    made(&date.Date(10_000, 1, 1)).has("a date up to the year 9999")
+    empty: maps.Map(str, int) = maps.Map.new()
+    made(&empty) == "a0" and round(&empty) == Ok(empty)
+}
+test "the pairs of a map are in the order of their bytes" {
+    made(&(bb = 1, c = 2, a = 3)) == "a361610361630262626201"
+    read_hex("a361610361630262626201") == Ok((bb = 1, c = 2, a = 3))
+    mut map: maps.Map(int, str) = maps.Map.new()
+    map.set!(1000, "x")
+    map.set!(1, "y")
+    made(&map) == "a20161791903e86178" and round(&map) == Ok(map)
+}
+Shape := Dot | Circle(int) | Rect(w: int, h: int) | @Key("two") Pair(int, str)
+Task := (id: int, title: str, tags: List(str) = [], due: Option(u8), blob: List(u8) = [])
+@Omitted
+Sparse := (a: Option(int), b: Option(str), c: int = 0)
+test "values come back as they were" {
+    round(&[Dot, Circle(4), Rect(1, 2), Pair(3, "a")]) == Ok([
+        Shape.Dot
+        Circle(4)
+        Rect(1, 2)
+        Pair(3, "a")
+    ])
+    task := Task(1, "é", ["x"], Some(3), [0, 255])
+    round(&task) == Ok(task)
+    made(&Sparse(None, None)) == "a1616300"
+    round(&Sparse(None, Some("x"))) == Ok(Sparse(None, Some("x")))
+    round(&(1, "x", [Some(1), None])) == Ok((1, "x", [Some(1), None]))
+}
+test "what is wrong and where" {
+    one := (text: str) -> str { got: Result(List(Task), Error) = read_hex(text), why(got) }
+    one("81a1626964 01".replace(" ", "")) == "byte 1: [0]: missing member title"
+    one("81a262696401657469746c6501") == "byte 12: [0].title: expected a text, found an integer"
+    one("81a262696401626964 02".replace(" ", "")) == "byte 6: [0]: duplicate member id"
+    // A second one behind fields that were passed, and one that stands before its field.
+    one("81a3657469746c6560 626964 01 626964 02".replace(" ", "")).has("duplicate")
+    one("81a4626964 01 657469746c65 60 657469746c65 60 647461677380".replace(" ", "")).has(
+        "duplicate"
+    )
+}
+test "input that nobody can trust" {
+    value := (text: str) -> str { got: Result(Value, Error) = read_hex(text), why(got) }
+    // Lengths that the bytes cannot hold.
+    value("9bffffffffffffffff") == "byte 0: expected more bytes, found the end"
+    value("9a7fffffff") == "byte 0: expected 2147483647 items, found the end"
+    value("5a7fffffff00") == "byte 0: expected more bytes, found the end"
+    value("bb4000000000000000") != "it was read"
+    for text in ["", "18", "19 01", "62 61", "9f01", "bf 6161", "5f", "ff", "1c", "f818", "0000"] {
+        value(text.replace(" ", "")) != "it was read"
+    }
+    value("62c328") == "byte 0: invalid UTF-8"
+    value("81".repeat(100_000)).has("nesting deeper than 128")
+    value("c1".repeat(100_000)).has("nesting deeper than 128")
+    // Every cut of a good one.
+    good := hex.parse("a26161016162820203")?
+    for len in 0..good.len() {
+        got: Result((a: int, b: List(int)), Error) = parse(&good.slice(0, len))
+        got is Err(_)
+    }
+}
+test "a date is tag 0 and its text" {
+    day := date.Date(2026, 1, 2)
+    made(&day).starts_with("c0") and round(&day) == Ok(day)
+}

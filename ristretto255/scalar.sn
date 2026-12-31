@@ -1,0 +1,120 @@
+use modulus
+use std.crypto.constant
+use std.encoding.binary
+use std.encoding.hex
+
+// Numbers modulo the order of the base point, 2^252 + 27742317777372353535851937790883648493, in
+// four words.
+
+order: modulus.Modulus = modulus.Modulus.of(
+    parts(&[0x5812_631A_5CF5_D3ED, 0x14DE_F9DE_A2F7_9CD6, 0, 0x1000_0000_0000_0000])
+)
+parts := (words: &Array(u64, 4)) -> Array(u64, 5) { modulus.parts(words) }
+scalar := (parts: Array(u64, 5)) -> Scalar { Scalar(modulus.words(&parts)) }
+
+// 2^256 in the form of Montgomery.
+upper := {
+    mut out := order.once
+    for _ in 0..256 { out = order.sum(&out, &out) }
+    out
+}
+
+// A number modulo the order of the base point.
+pub Scalar := priv (words: Array(u64, 4)) {
+    // 64 bytes, the low one first.
+    pub from := (bytes: &List(u8)) -> Scalar {
+        low := order.product(&order.once, &parts(&four(bytes, 0)))
+        high := order.product(&upper, &parts(&four(bytes, 32)))
+        scalar(order.sum(&low, &high))
+    }
+    // The only 32 bytes for a number below the order.
+    pub parse := (bytes: &List(u8), at: int) -> Option(Scalar) {
+        words := four(bytes, at)
+        order.holds(&parts(&words)) == 1 => Some(Scalar(words))
+        None
+    }
+    // 32 bytes, the lowest first.
+    pub bytes := (&self) -> List(u8) {
+        mut out: List(u8) = []
+        for i in 0..4 { binary.push(&mut out, self.words[i]) }
+        out
+    }
+    // self * by + more, below the order. Both others can be any number of 256 bits.
+    pub combined := (&self, by: &Scalar, more: &Scalar) -> Scalar {
+        product := order.product(
+            &order.product(&parts(&self.words), &parts(&by.words))
+            &order.again
+        )
+        scalar(order.sum(&product, &order.product(&order.once, &parts(&more.words))))
+    }
+    // These are for numbers below the order.
+    pub + := (&self, other: &Self) -> Scalar {
+        scalar(order.sum(&parts(&self.words), &parts(&other.words)))
+    }
+    pub - := (&self, other: &Self) -> Scalar {
+        scalar(order.difference(&parts(&self.words), &parts(&other.words)))
+    }
+    pub * := (&self, other: &Self) -> Scalar { self.combined(other, &Scalar(Array.repeat(0))) }
+    // 0 for 0.
+    pub inverse := (&self) -> Scalar {
+        scalar(order.left(&order.inverse(&order.entered(&parts(&self.words)))))
+    }
+    // 64 digits from -8 to 8, each worth 16 times the one before. The number is below 2^255.
+    pub digits := (&self) -> Digits {
+        mut out: Array(int, 64) = Array.repeat(0)
+        mut more := 0
+        for i in 0..64 {
+            digit := int(bits.and(bits.shr(self.words[i / 16], (i % 16) * 4), 15)) +% more
+            // The last one stays as it is: nothing comes behind it.
+            more = { i == 63 => 0, bits.shr(digit +% 8, 4) }
+            out[i] = digit -% more *% 16
+        }
+        Digits(out)
+    }
+    // Zeros over the number.
+    pub wipe! := (&mut self) { for i in 0..4 { constant.wipe(&mut self.words[i]) } }
+}
+// A number in 64 signed digits, wiped when it goes.
+pub Digits := (at: Array(int, 64)) {
+    pub drop! := (&mut self) { for i in 0..64 { constant.wipe(&mut self.at[i]) } }
+}
+four := (bytes: &List(u8), at: int) -> Array(u64, 4) {
+    [
+        binary.read(bytes, at)
+        binary.read(bytes, at + 8)
+        binary.read(bytes, at + 16)
+        binary.read(bytes, at + 24)
+    ]
+}
+
+test "the borders of the order" {
+    Scalar.parse(
+        &hex.parse("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")?
+        0
+    ) is None
+    last := Scalar.parse(
+        &hex.parse("ecd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")?
+        0
+    )?
+    hex.print(&Scalar.from(&List.repeat(u8(255), 64)).bytes())
+        == "000f9c44e31106a447938568a71b0ed065bef517d273ecce3d9a307c1b419903"
+    all := Scalar(Array.repeat(u64.max()))
+    hex.print(&last.combined(&all, &last).bytes())
+        == "d03e5dcfa531268165cd792fea9def4d01000000000000000000000000000000"
+    one := Scalar([1, 0, 0, 0])
+    hex.print(&one.combined(&last, &one).bytes())
+        == "0000000000000000000000000000000000000000000000000000000000000000"
+}
+test "a sum with a number above the order" {
+    one := Scalar([1, 0, 0, 0])
+    all := Scalar(Array.repeat(u64.max()))
+    // 2^256 - 1 and 1 more.
+    hex.print(&one.combined(&one, &all).bytes())
+        == "1d95988d7431ecd670cf7d73f45befc6feffffffffffffffffffffffffffff0f"
+}
+test "digits below and above 0" {
+    digits := Scalar([0x98, 0, 0, 0x7FFF_FFFF_FFFF_FFFF]).digits()
+    at := &digits.at
+    (at[0], at[1], at[2], at[3]) == (-8, -6, 1, 0)
+    (at[48], at[62], at[63]) == (-1, 0, 8)
+}

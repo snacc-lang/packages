@@ -1,0 +1,251 @@
+use std.crypto.constant
+use std.crypto.hmac
+use std.crypto.sha1
+use std.crypto.sha2
+use std.encoding.base32
+use std.encoding.binary
+use std.lists
+use std.package
+use std.secret.Secret
+use std.strings
+use std.testing
+use std.time
+use std.urls
+
+// One-time passwords: HOTP (RFC 4226), TOTP (RFC 6238) and the `otpauth://` address.
+
+about := package.About("snacc/otp", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// The hash. Most apps know only `Sha1`, which is sound inside HMAC.
+pub Algorithm := Sha1 | Sha256 | Sha512 {
+    // As the address names it.
+    pub str := (&self) -> str {
+        self is { Sha1 => "SHA1", Sha256 => "SHA256", Sha512 => "SHA512" }
+    }
+}
+// A shared secret and how passwords are made of it.
+pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
+    // Panics for other than 6 to 8 digits.
+    pub new := (secret: &List(u8), digits: int = 6, algorithm: Algorithm = Sha1) -> Key {
+        if digits < 6 or digits > 8 { panic("a password has 6 to 8 digits, not {digits}") }
+        Key(Secret.of(secret.copy()), digits, algorithm)
+    }
+    // The password of a counter.
+    pub hotp := (&self, counter: u64) -> str {
+        mut message: List(u8) = []
+        binary.push(&mut message, counter, binary.Big)
+        digest := self.algorithm is {
+            Sha1 => hmac.of(sha1.Sha1.new, self.secret.reveal(), &message).bytes()
+            Sha256 => hmac.of(sha2.Sha256.new, self.secret.reveal(), &message).bytes()
+            Sha512 => hmac.of(sha2.Sha512.new, self.secret.reveal(), &message).bytes()
+        }
+        // RFC 4226, 5.3, takes the place from the digest, which is secret: each place is read.
+        at := bits.and(digest[digest.len() - 1], 15)
+        mut cut: u32 = 0
+        for i in 0..16 {
+            word: u32 = binary.read(&digest, i, binary.Big)
+            cut = constant.select(&constant.equal(u8(i), at), word, cut)
+        }
+        // Digit by digit: a division whose time depends on the number would show it.
+        mut number := bits.and(cut, 0x7FFF_FFFF)
+        mut out: List(u8) = List.repeat(0, self.digits)
+        for i in 0..self.digits {
+            out[self.digits - 1 - i] = u8.truncate(number % 10) + '0'
+            number /= 10
+        }
+        str.from(&out)
+    }
+    // The password at `at`, nanoseconds since 1970 as `sys.clock.now()` gives them.
+    pub totp := (&self, at: int, period: int = 30 * time.second) -> str {
+        self.hotp(u64(at / period))
+    }
+    // Whether `code` is that of a counter from `counter` to `window` behind it, and the counter
+    // to store for the next time. The time says nothing about the right code.
+    pub verify_hotp := (&self, code: &str, counter: u64, window: int = 0) -> Option(u64) {
+        mut found: u64 = 0
+        for i in 0..window + 1 {
+            next := counter + u64(i)
+            same := constant.equal_bytes(&code.bytes(), &self.hotp(next).bytes())
+            found = constant.select(&same, next + 1, found)
+        }
+        found == 0 => None
+        Some(found)
+    }
+    // Whether `code` is that of the period of `at`, or of one of the `window` before and behind
+    // it, and which period. One that was taken once has to be refused the next time.
+    pub verify := (
+        &self
+        code: &str
+        at: int
+        period: int = 30 * time.second
+        window: int = 1
+    ) -> Option(int) {
+        step := at / period
+        first := { step > window => step - window, 0 }
+        last := step + window - first
+        Some(next) := self.verify_hotp(code, u64(first), last) else => return None
+        Some(int(next) - 1)
+    }
+    // Never the secret.
+    pub str := (&self) -> str { "Key" }
+    // Constant time, but for the number of digits and the hash.
+    pub == := (&self, other: &Self) -> bool {
+        self.secret == other.secret
+            and self.digits == other.digits
+            and self.algorithm == other.algorithm
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+}
+// Which password a counter or a time asks for.
+pub Kind := Counter(u64) | Period(int)
+// What an `otpauth://` address holds. Neither name can have a `:`, which divides them.
+pub Address := (key: Key, account: str, issuer: Option(str), kind: Kind) {
+    // The address with the secret in it, as a QR code carries it.
+    pub str := (&self) -> str {
+        (host, last) := self.kind is {
+            Counter(n) => ("hotp", "counter={n}")
+            Period(n) => ("totp", "period={n / time.second}")
+        }
+        secret := base32.print(self.key.secret.reveal(), padded = False)
+        mut label := urls.escape(&self.account)
+        mut named := ""
+        if self.issuer is Some(issuer) {
+            label = "{urls.escape(issuer)}:{label}"
+            named = "&issuer={urls.escape(issuer)}"
+        }
+        rest := "&algorithm={self.key.algorithm}&digits={self.key.digits}&{last}"
+        "otpauth://{host}/{label}?secret={secret}{named}{rest}"
+    }
+}
+// None for another address, a secret that is no Base32, and numbers that are out of range.
+pub parse := (text: &str) -> Option(Address) {
+    url := urls.parse(text).ok()?
+    url.scheme() != "otpauth" => None
+    label := urls.unescape(&url.path().strip_prefix("/")?)?
+    mut account := label.copy()
+    mut issuer: Option(str) = None
+    if label.cut(":") is Some((before, behind)) {
+        issuer = Some(before)
+        account = behind.trim_start(" ")
+    }
+    mut secret: Option(List(u8)) = None
+    mut digits := 6
+    mut algorithm := Algorithm.Sha1
+    mut counter: Option(int) = None
+    mut period := 30
+    // `+` is no blank here.
+    for part in url.query()?.split("&") {
+        (name, escaped) := part.cut("=")?
+        value := urls.unescape(&escaped)?
+        name is {
+            "secret" => { secret = base32.parse(value.upper().trim_end("="), padded = False) }
+            "issuer" => { issuer = Some(value) }
+            "digits" => { digits = int.parse(value)? }
+            "counter" => { counter = Some(int.parse(value)?) }
+            "period" => { period = int.parse(value)? }
+            "algorithm" => {
+                algorithm = value.upper() is {
+                    "SHA1" => Algorithm.Sha1
+                    "SHA256" => Algorithm.Sha256
+                    "SHA512" => Algorithm.Sha512
+                    _ => return None
+                }
+            }
+            _ => { }
+        }
+    }
+    bytes := secret?
+    bytes.len() == 0 or digits < 6 or digits > 8 or period < 1 or period > 86_400 => None
+    kind := url.host()? is {
+        "totp" => Kind.Period(period * time.second)
+        "hotp" => {
+            from := counter?
+            from < 0 => return None
+            Kind.Counter(u64(from))
+        }
+        _ => return None
+    }
+    Some(Address(Key(Secret.of(bytes), digits, algorithm), account, issuer, kind))
+}
+
+test "the second factor of a login" {
+    key := Key.new(&"12345678901234567890".bytes())
+    now := 59 * time.second
+    key.verify("287082", now) == Some(1) and "{key}" == "Key"
+    address := Address(key, "ada", Some("shop"), Kind.Period(30 * time.second))
+    parse(&address.str()) is Some(read) and read.account == "ada"
+}
+test "the values of RFC 4226" {
+    key := Key.new(&"12345678901234567890".bytes())
+    for (i, code) in [
+        "755224"
+        "287082"
+        "359152"
+        "969429"
+        "338314"
+        "254676"
+        "287922"
+        "162583"
+        "399871"
+        "520489"
+    ].enumerate() {
+        key.hotp(u64(i)) == code
+    }
+    key.verify_hotp("969429", 1, window = 2) == Some(4)
+    key.verify_hotp("969429", 1, window = 1) == None
+    key.verify_hotp("755224", 1, window = 5) == None
+}
+test "the values of RFC 6238" {
+    one := Key.new(&"12345678901234567890".bytes(), 8)
+    two := Key.new(&"12345678901234567890123456789012".bytes(), 8, Sha256)
+    three := Key.new(&"1234567890".repeat(7).bytes().slice(0, 64), 8, Sha512)
+    for (seconds, a, b, c) in [
+        (59, "94287082", "46119246", "90693936")
+        (1_111_111_109, "07081804", "68084774", "25091201")
+        (1_111_111_111, "14050471", "67062674", "99943326")
+        (1_234_567_890, "89005924", "91819424", "93441116")
+        (2_000_000_000, "69279037", "90698825", "38618901")
+    ] {
+        at := seconds * time.second
+        one.totp(at) == a and two.totp(at) == b and three.totp(at) == c
+    }
+}
+test "a window around now" {
+    key := Key.new(&"secret".bytes())
+    now := 1000 * time.second
+    before := key.totp(now - 30 * time.second)
+    key.verify(&before, now) == Some(32)
+    key.verify(&before, now, window = 0) == None
+    key.verify(&key.totp(now + 90 * time.second), now) == None
+    key.verify("", now) == None
+}
+test "the address" {
+    text :=
+        "otpauth://totp/ACME%20Co:john@example.com?secret=HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ&issuer=ACME%20Co&algorithm=SHA1&digits=6&period=30"
+    parse(text) is Some(one)
+        and one.account == "john@example.com"
+        and one.issuer == Some("ACME Co")
+        and one.str() == text.replace("john@", "john%40")
+        and parse(&one.str()) is Some(two)
+        and two.key.hotp(7) == one.key.hotp(7)
+    for bad in [
+        "https://totp/a?secret=MY"
+        "otpauth://totp/a"
+        "otpauth://totp/a?secret=1"
+        "otpauth://totp/a?secret="
+        "otpauth://hotp/a?secret=MY"
+        "otpauth://totp/a?secret=MY&digits=99"
+        "otpauth://totp/a?secret=MY&period=0"
+    ] {
+        parse(bad) is None
+    }
+}
+test "a secret that does not show" {
+    code := testing.secret(20, (secret) {
+        key := Key.new(secret)
+        _ = key.verify_hotp("123456", 1, window = 2)
+        key.hotp(7)
+    })
+    code.len() == 6
+}

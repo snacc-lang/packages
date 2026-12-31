@@ -1,0 +1,156 @@
+use std.date
+use std.encoding.problem
+use std.encoding.record
+use std.maps
+use std.strings
+use value.(Head, Value)
+use wire
+
+// A value of the program as items.
+
+// What is written, and what could not be.
+pub Writer := (bytes: List(u8), wrong: Option(problem.Fault)) {
+    pub failed := (&self) -> bool { self.wrong is Some(_) }
+    pub fails! := (&mut self, what: problem.Problem) {
+        self.wrong = Some(problem.Fault.new(self.bytes.len(), what))
+    }
+    // One step further out on the way to it.
+    pub in_field! := (&mut self, name: &str) {
+        if self.wrong is Some(fault) { self.wrong = Some(fault.in_field(name)) }
+    }
+    pub in_item! := (&mut self, number: int) {
+        if self.wrong is Some(fault) { self.wrong = Some(fault.in_item(number)) }
+    }
+}
+nulls := "Option(Option(T)) has one null for two cases"
+
+// Writes a value as the items of a format.
+pub write(T) := (value: &T, out: &mut Writer) {
+    if T is bool { wire.put(&mut out.bytes, &Head.Flag(value)), return }
+    if T is Integer {
+        head := int.from(value) is {
+            Some(n) => Head.Signed(n)
+            None => Head.Unsigned(u64.truncate(value))
+        }
+        wire.put(&mut out.bytes, &head)
+        return
+    }
+    if T is f32 { wire.put(&mut out.bytes, &Head.Single(value)), return }
+    if T is f64 { wire.put(&mut out.bytes, &Head.Double(value)), return }
+    if T is str {
+        if not value.is_utf8() { out.fails!(problem.BadUtf8), return }
+        wire.chars(&mut out.bytes, value)
+        return
+    }
+    if T is List(u8) { wire.data(&mut out.bytes, value), return }
+    if T is &I { write(&value, out), return }
+    if T is Rc(I) { write(value.value(), out), return }
+    if T is Option(Option(_)) { @panic(nulls) }
+    if T is Option(I) {
+        value is {
+            Some(inner) => write(inner, out)
+            None => wire.put(&mut out.bytes, &Head.Nil)
+        }
+        return
+    }
+    if T is List(I) {
+        wire.put(&mut out.bytes, &Head.Items(value.len()))
+        for i in 0..value.len() {
+            write(&value[i], out)
+            if out.failed() { out.in_item!(i), return }
+        }
+        return
+    }
+    // Text and integers are the keys that a map can have.
+    if T is maps.Map(str, V) { write_map(value, out), return }
+    if T is maps.Map(int, V) { write_map(value, out), return }
+    if T is date.Date {
+        text := value.str()
+        if date.parse(&text) is None {
+            out.fails!(problem.Expected("a date up to the year 9999", text))
+            return
+        }
+        wire.chars(&mut out.bytes, &text)
+        return
+    }
+    if T is Value { write_value(value, out), return }
+    if @(T.variants.len() == 0) { @panic("{T.name} has no form in MessagePack") }
+    for v in @T.variants {
+        if @v.sealed { @panic("{T.name} has private fields") }
+        if not v.has(value) { continue }
+        shape: &record.Shape(T) = &@record.Shape.of(v.name)
+        form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
+        name := @record.name(v.attr(), v.name)
+        if @(v.fields.len() == 0) {
+            if form.several {
+                wire.chars(&mut out.bytes, &name)
+            } else {
+                wire.put(&mut out.bytes, &Head.Nil)
+            }
+            return
+        }
+        if form.several {
+            wire.put(&mut out.bytes, &Head.Entries(1))
+            wire.chars(&mut out.bytes, &name)
+        }
+        // Named fields that are left out are not counted.
+        mut count := 0
+        mut place := 0
+        for f in @v.fields {
+            if not record.is_none(&value.@f) or not shape.omits[place] { count += 1 }
+            place += 1
+        }
+        if not form.alone {
+            head := { form.named => Head.Entries(count), Head.Items(count) }
+            wire.put(&mut out.bytes, &head)
+        }
+        mut number := 0
+        for f in @v.fields {
+            key := @record.name(f.attr(), f.name)
+            if record.is_none(&value.@f) and shape.omits[number] { number += 1, continue }
+            if form.named { wire.chars(&mut out.bytes, &key) }
+            write(&value.@f, out)
+            if out.failed() {
+                if form.named {
+                    out.in_field!(&key)
+                } else if not form.alone {
+                    out.in_item!(number)
+                }
+                break
+            }
+            number += 1
+        }
+        if form.several and out.failed() { out.in_field!(&name) }
+        return
+    }
+}
+write_map(K: Eq, V) := (map: &maps.Map(K, V), out: &mut Writer) {
+    wire.put(&mut out.bytes, &Head.Entries(map.len()))
+    for i in 0..map.len() {
+        write(&map.keys()[i], out)
+        write(&map.values()[i], out)
+        if out.failed() { out.in_item!(i), return }
+    }
+}
+write_value := (value: &Value, out: &mut Writer) {
+    value is {
+        Null => wire.put(&mut out.bytes, &Head.Nil)
+        Bool(b) => write(&b, out)
+        Int(n) => write(&n, out)
+        Uint(n) => write(&n, out)
+        Float(x) => write(&x, out)
+        Text(text) => write(text, out)
+        Bytes(all) => write(all, out)
+        Array(all) => write(all, out)
+        Object(pairs) => {
+            wire.put(&mut out.bytes, &Head.Entries(pairs.len()))
+            for i in 0..pairs.len() {
+                (key, held) := &pairs[i]
+                write_value(key, out)
+                write_value(held, out)
+                if out.failed() { out.in_item!(i), return }
+            }
+        }
+        Extension(kind, all) => wire.put(&mut out.bytes, &Head.Ext(kind, all.copy()))
+    }
+}

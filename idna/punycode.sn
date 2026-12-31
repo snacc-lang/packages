@@ -1,0 +1,137 @@
+use std.lists
+use std.strings
+
+// Punycode, RFC 3492: any text in letters, digits and `-`, as one label of a host name has it
+// behind `xn--`.
+
+// None for what is no UTF-8 or longer than `limit` bytes. The work grows with the square of the
+// length.
+pub print := (text: &str, limit: int = 4096) -> Option(str) {
+    text.len() > limit or not text.is_utf8() => None
+    codes := points(text)
+    mut out: List(u8) = []
+    for code in &codes { if code < 128 { out.push!(u8(code)) } }
+    plain := out.len()
+    if plain > 0 { out.push!('-') }
+    mut n := 128
+    mut delta := 0
+    mut bias := 72
+    mut done := plain
+    while done < codes.len() {
+        mut next := int.max()
+        for code in &codes { if code >= n and code < next { next = code } }
+        delta += (next - n) * (done + 1)
+        n = next
+        for code in &codes {
+            if code < n { delta += 1 }
+            if code != n { continue }
+            mut q := delta
+            mut k := 36
+            while {
+                t := threshold(k, bias)
+                if q < t { break }
+                out.push!(digit(t + ((q - t) % (36 - t))))
+                q = (q - t) / (36 - t)
+                k += 36
+            }
+            out.push!(digit(q))
+            bias = adapted(delta, done + 1, done == plain)
+            delta = 0
+            done += 1
+        }
+        delta += 1
+        n += 1
+    }
+    Some(str.from(&out))
+}
+// None for what `print` could not have given, but for the case of the digits, and for more than
+// `limit` bytes.
+pub parse := (text: &str, limit: int = 4096) -> Option(str) {
+    text.len() > limit => None
+    split := text.find_last("-").or(0)
+    mut codes: List(int) = []
+    for i in 0..split {
+        c := text[i]
+        if c >= 128 { return None }
+        codes.push!(int(c))
+    }
+    mut at := { split > 0 => split + 1, 0 }
+    mut n := 128
+    mut i := 0
+    mut bias := 72
+    while at < text.len() {
+        old := i
+        mut weight := 1
+        mut k := 36
+        while {
+            c := text.get(at)?
+            at += 1
+            d := value(c)?
+            i += d * weight
+            if i > 0x7FFF_FFFF { return None }
+            t := threshold(k, bias)
+            if d < t { break }
+            weight *= 36 - t
+            if weight > 0x7FFF_FFFF { return None }
+            k += 36
+        }
+        count := codes.len() + 1
+        bias = adapted(i - old, count, old == 0)
+        n += i / count
+        i %= count
+        if n > 0x10FFFF or (n >= 0xD800 and n < 0xE000) { return None }
+        codes.insert!(i, n)
+        i += 1
+    }
+    mut out: List(u8) = []
+    for code in &codes { if not out.push_rune!(code) { return None } }
+    Some(str.from(&out))
+}
+// The code points of UTF-8, U+FFFD for a byte that is none.
+pub points := (text: &str) -> List(int) {
+    mut out: List(int) = []
+    mut at := 0
+    while text.char(at) is Some(one) {
+        out.push!(text.rune(at).or(0xFFFD))
+        at += one.len()
+    }
+    out
+}
+threshold := (k: int, bias: int) -> int {
+    k <= bias => 1
+    k >= bias + 26 => 26
+    k - bias
+}
+digit := (d: int) -> u8 { { d < 26 => u8(d) + 'a', u8(d - 26) + '0' } }
+value := (c: u8) -> Option(int) {
+    c >= 'a' and c <= 'z' => Some(int(c - 'a'))
+    c >= 'A' and c <= 'Z' => Some(int(c - 'A'))
+    c >= '0' and c <= '9' => Some(int(c - '0') + 26)
+    None
+}
+adapted := (delta: int, count: int, first: bool) -> int {
+    mut d := { first => delta / 700, delta / 2 }
+    d += d / count
+    mut k := 0
+    while d > 455 { d /= 35, k += 36 }
+    k + (36 * d) / (d + 38)
+}
+
+test "the samples of RFC 3492" {
+    for (plain, coded) in [
+        ("他们为什么不说中文", "ihqwcrb4cv8a8dqg056pqjye")
+        ("Pročprostěnemluvíčesky", "Proprostnemluvesky-uyb24dma41a")
+        ("3年B組金八先生", "3B-ww4c5e180e575a65lsy2b")
+        ("-> $1.00 <-", "-> $1.00 <--")
+        ("", "")
+        ("bücher", "bcher-kva")
+    ] {
+        print(plain) == Some(coded.copy()) and parse(coded) == Some(plain.copy())
+    }
+}
+test "what is no Punycode" {
+    for text in ["é-", "a-!", "99999999999", "a-zzzzzzzzzz", "bcher-kv", "a".repeat(5000)] {
+        parse(text) is None
+    }
+    print("\xFF") == None
+}

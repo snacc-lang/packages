@@ -1,0 +1,105 @@
+use der
+use key
+use modulus
+use signing
+use std.lists
+use std.random
+
+// ECDSA with SHA-256 on the curve secp256k1, SEC 2, as Bitcoin and Ethereum have it: of the two
+// signatures that fit, only the one with the smaller second number counts.
+
+// Signs with ECDSA on secp256k1. The message is hashed with SHA-256.
+pub PrivateKey := priv (
+    secret: key.Private
+) {
+    // A new one.
+    pub random := (source: &random.Source) -> PrivateKey {
+        PrivateKey(key.Private.random(source))
+    }
+    // None for another length and for a number that is no key.
+    pub from := (bytes: &List(u8)) -> Option(PrivateKey) {
+        Some(PrivateKey(key.Private.from(bytes)?))
+    }
+    // From the DER of PKCS #8, `BEGIN PRIVATE KEY`, or RFC 5915, `BEGIN EC PRIVATE KEY`. None also
+    // for another curve, and when a public key stands next to it that is not its own.
+    pub from_der := (bytes: &List(u8)) -> Option(PrivateKey) {
+        Some(PrivateKey(key.Private.from_der(bytes)?))
+    }
+    // To keep it somewhere. It is a secret there too.
+    pub reveal := (&self) -> &List(u8) { self.secret.content.reveal() }
+    // Never the secret bytes.
+    pub str := (&self) -> str { "PrivateKey" }
+    // Constant time.
+    pub == := (&self, other: &Self) -> bool { self.secret.content == other.secret.content }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { self.secret.content.hash() }
+    // The other half, which everybody may know.
+    pub public := (&self) -> PublicKey { PublicKey(self.secret.public()) }
+    // Another signature each time.
+    pub sign := (&self, message: &List(u8), source: &random.Source) -> Signature {
+        self.signed(message, key.drawn(source).reveal())
+    }
+    // The same signature each time, RFC 6979, for where nothing random is to be had. A fault in the
+    // computer while it signs can then give the key away.
+    pub sign_deterministic := (&self, message: &List(u8)) -> Signature {
+        self.signed(message, &[])
+    }
+    signed := (&self, message: &List(u8), drawn: &List(u8)) -> Signature {
+        (first, second) := signing.sign(&self.secret, message, drawn)
+        mut out := modulus.falling(&first, key.size)
+        out.extend!(&modulus.falling(&second, key.size))
+        Signature(out)
+    }
+}
+// A point of its curve, which everybody may know.
+pub PublicKey := priv (half: key.Public) {
+    // The long form of SEC 1, which begins with 4, or the short one. None when it is no point of
+    // the curve.
+    pub from := (bytes: &List(u8)) -> Option(PublicKey) {
+        Some(PublicKey(key.Public.from(bytes)?))
+    }
+    // From the DER of a SubjectPublicKeyInfo, which begins with `BEGIN PUBLIC KEY` in PEM.
+    pub from_der := (bytes: &List(u8)) -> Option(PublicKey) {
+        Some(PublicKey(key.Public.from_der(bytes)?))
+    }
+    // The long form, as certificates have it.
+    pub bytes := (&self) -> List(u8) { self.half.content.copy() }
+    // The short form of SEC 1: x, and whether y is odd.
+    pub short := (&self) -> List(u8) { self.half.short() }
+    // Whether the private key for this one signed the message.
+    pub verifies := (&self, message: &List(u8), signature: &Signature) -> bool {
+        content := &signature.content
+        signing.verifies(
+            &self.half
+            message
+            &modulus.rising(&content.slice(0, key.size))
+            &modulus.rising(&content.slice(key.size, 2 * key.size))
+        )
+    }
+}
+// Two numbers, which only `verifies` looks at.
+pub Signature := priv (content: List(u8)) {
+    // Both numbers, one behind the other. None for another length.
+    pub from := (bytes: &List(u8)) -> Option(Signature) {
+        bytes.len() == 2 * key.size => Some(Signature(bytes.copy()))
+        None
+    }
+    // Both numbers, one behind the other.
+    pub bytes := (&self) -> List(u8) { self.content.copy() }
+    // As TLS and certificates have them: a sequence of two numbers in DER. None when it is written
+    // in any other way.
+    pub from_der := (bytes: &List(u8)) -> Option(Signature) {
+        mut all := der.Reader.of(bytes)
+        mut both := all.next!(der.sequence)?
+        mut out := both.number!(key.size)?
+        out.extend!(&both.number!(key.size)?)
+        both.is_done() and all.is_done() => Some(Signature(out))
+        None
+    }
+    // As TLS and certificates have them, a sequence of two numbers.
+    pub der := (&self) -> List(u8) {
+        mut out := der.number(&self.content.slice(0, key.size))
+        out.extend!(&der.number(&self.content.slice(key.size, 2 * key.size)))
+        der.value(der.sequence, &out)
+    }
+}

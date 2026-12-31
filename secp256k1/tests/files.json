@@ -1,0 +1,66 @@
+{
+    "private": [
+        {
+            "name": "secp256k1 PKCS #8",
+            "kind": "secp256k1",
+            "key": "MHQCAQEEIAD6PKNHXrTV3FoC8jwFE2VYEW5cti+wZTl1wWYS+9oZoAcGBSuBBAAKoUQDQgAEIi6VTnHUK81L4ew0T3bQWe9MjnUMoFjrrpoUbL0yxKuV6VbKdMuCt1wg+D3q4RlJcwnSLEX0Z6SWcptgCAU2tQ==",
+            "public": "BCIulU5x1CvNS+HsNE920FnvTI51DKBY666aFGy9MsSrlelWynTLgrdcIPg96uEZSXMJ0ixF9GeklnKbYAgFNrU="
+        },
+        {
+            "name": "secp256k1 RFC 5915",
+            "kind": "secp256k1",
+            "key": "MHQCAQEEIAD6PKNHXrTV3FoC8jwFE2VYEW5cti+wZTl1wWYS+9oZoAcGBSuBBAAKoUQDQgAEIi6VTnHUK81L4ew0T3bQWe9MjnUMoFjrrpoUbL0yxKuV6VbKdMuCt1wg+D3q4RlJcwnSLEX0Z6SWcptgCAU2tQ==",
+            "public": "BCIulU5x1CvNS+HsNE920FnvTI51DKBY666aFGy9MsSrlelWynTLgrdcIPg96uEZSXMJ0ixF9GeklnKbYAgFNrU="
+        },
+        {
+            "name": "secp256k1 RFC 5915 without its public key",
+            "kind": "secp256k1",
+            "key": "MC4CAQEEIAD6PKNHXrTV3FoC8jwFE2VYEW5cti+wZTl1wWYS+9oZoAcGBSuBBAAK",
+            "public": "BCIulU5x1CvNS+HsNE920FnvTI51DKBY666aFGy9MsSrlelWynTLgrdcIPg96uEZSXMJ0ixF9GeklnKbYAgFNrU="
+        },
+        {
+            "name": "p256 as a key of secp256k1, PKCS #8",
+            "kind": "secp256k1",
+            "key": "MHcCAQEEIMd4ymBqXVBCBKZ9TyxcoQw9iBHKIwRD/+g3/GLj8mACoAoGCCqGSM49AwEHoUQDQgAE+j8AL13u6nU/oPmaob/eu9OmosPppvt/MJxtLi0EjTLZum89GqwafkxxA3GCD3LdqRyhn86BvsqfnpVAROb60Q==",
+            "public": ""
+        },
+        {
+            "name": "p256 as a key of secp256k1, RFC 5915",
+            "kind": "secp256k1",
+            "key": "MHcCAQEEIMd4ymBqXVBCBKZ9TyxcoQw9iBHKIwRD/+g3/GLj8mACoAoGCCqGSM49AwEHoUQDQgAE+j8AL13u6nU/oPmaob/eu9OmosPppvt/MJxtLi0EjTLZum89GqwafkxxA3GCD3LdqRyhn86BvsqfnpVAROb60Q==",
+            "public": ""
+        },
+        {
+            "name": "p256 as a key of secp256k1, RFC 5915 without its public key",
+            "kind": "secp256k1",
+            "key": "MDECAQEEIMd4ymBqXVBCBKZ9TyxcoQw9iBHKIwRD/+g3/GLj8mACoAoGCCqGSM49AwEH",
+            "public": ""
+        }
+    ],
+    "public": [
+        {
+            "name": "secp256k1 of OpenSSL",
+            "kind": "secp256k1",
+            "key": "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAE6YNyRkW2nHdyPNxIfkwoAyGxquICLG4sOlNHD1s+sVSxq/eKI0RRmLhN9+p3AwJtSwx5ONLghk4AYnIy8BZ4TA==",
+            "public": "BOmDckZFtpx3cjzcSH5MKAMhsariAixuLDpTRw9bPrFUsav3iiNEUZi4TffqdwMCbUsMeTjS4IZOAGJyMvAWeEw="
+        },
+        {
+            "name": "secp256k1 in the short form",
+            "kind": "secp256k1",
+            "key": "MDYwEAYHKoZIzj0CAQYFK4EEAAoDIgAC6YNyRkW2nHdyPNxIfkwoAyGxquICLG4sOlNHD1s+sVQ=",
+            "public": ""
+        },
+        {
+            "name": "secp256k1 with a curve that is written out",
+            "kind": "secp256k1",
+            "key": "MIIBMzCB7AYHKoZIzj0CATCB4AIBATAsBgcqhkjOPQEBAiEA/////////////////////////////////////v///C8wRAQgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHBEEEeb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5hIOtp3JqPEZV2k+/wOEQio/Re0SKaFVBmcR9CP+xDUuAIhAP////////////////////66rtzmr0igO7/SXozQNkFBAgEBA0IABOmDckZFtpx3cjzcSH5MKAMhsariAixuLDpTRw9bPrFUsav3iiNEUZi4TffqdwMCbUsMeTjS4IZOAGJyMvAWeEw=",
+            "public": ""
+        },
+        {
+            "name": "mldsa44 as a key of secp256k1",
+            "kind": "secp256k1",
+            "key": "MIIFMjALBglghkgBZQMEAxEDggUhABNNKs+hmIe3koSYuP9/FrNoc2M47YJY8f+mJYcFUzs+LveECLhYW0OPWl6AqOd2dHzP1QBNsdgYtjSNfg5iPXusnKhcz7Qu2xpLhYWp0Lzu1KWiL1tR6X2gVJR82U0tZ80TNeW9UiTgTfXttwQUnp10OGK1Llzs4ZgJePwBEsKHJpPnci4rMoTxgV3/vTGjI6oDWiRWDjlzMx46+lHex2mhko2/QmQE3geKfdxgXPiEPa48iZMTnXPdCu5kStmk6GsTjgOFzy7ay84qZ1RlxtBjeFnTE2bGlvNAxbLbR8Rd217u3pHDCzIQhyE0YVV0NG4dQZPwIBDp4H/cH6mepATDkhYlX5XSNl771V+5cR84pmJAi/E6ZhlH0qLHWoQLLB2T6Ogtn49qFi2ZK5m15bpmgjVoDiDiGojK+81BEdmsuE6X7DZn3tCFEqb7ivX7pyo8tCr0myPIpb2AYCXMEnIr5FQ/AidVQZhBHXxystsR3pIkCSDqMocFo5VCGz/UpJtR3blaB6cHrFs5PNCwc7C/czQ2ZNAhdhGs3aBgHsm0gb+bqtvW+nkWwoO6yI+/FwLKg/0u2WgSnsog4IhF5aMPZeBZA00aPKHnfRNGZZ3DsJHc384UAiwLllGrXV7Ii4k4QIqeNhOJqB8DRsHkivWugoN05j7znBJyPy7GWYk8g3aiF5sN3tjJDBIpyYnHqKxNJSZZft58hsDcv7gVxi22bP6TroHPt+ouDlFufXsuZWKZKYSi020kTKzyMm/vv3NUePkcpA3NHNmHL6GpXwXRVt5KbigF4UKM30RIM5gpIE/Qe+sy83SbAzLEtpmK0uvKHOHWE/trOjDUaV06RK4EiiaVA51na0MXQ12QDZq/U7d4tvzPdoQXEIWqI/wjKN7OAbfO1uWOfTp/ntLjT3qFh6SUaFj1ysmnLpobeL80e2VYhjg7FYknlh1pfDQIa9tNXvZsbj4UBJ9XQHKyO78FTco0yebQQNnkPFGhRHhTScd3iaY1Y7JRrZwMF/B7dGtTSzLQYI4dGGf5j9dM9nPNA6I5pbko/OL908irAdUA5rY4H1wPJD+tGAIrmVGETVWsUSeo3LQNlfT05QNnLy/LsxgwIHdzAqpn+WnkS4lsD8pg5UdG0DOggVlZXwRh1I4B9G43wBlSV3m6pRXEeDNZeCpqOauJCeHU21aYjBiUfhqCIMDUYZHuSGQhvievFqTtZJLha4rUJXRQRW4l41hGHVd+jwuVxs+Lh4S53rnETmCdUDLugjFCSBHlY+xqZArUfrswzBcWg/PN8f6Ct2vt4T1uxyqO6HdfW1kT5DCrwFw7I/2HqZDDx8kSeHZG+jrGIbfDBC/mrR7pP0UrtAtGEfCFF21PVrOrao/zoMi2QyzngduJN6QpmCEmfIGCU1GUKtEkMXLowLhZHY+KZE7nF5eKc/yiWZkTKYFycj5GYGYs1kZdz2WAtBMamLJDOZptojJMP9jbuMjwnkjtntRwLFCHNgPKcXv1Nc0PH0B9qa1Xyb+L+hble5KCOSiQH8YLOa8cL7zTvLeZsoUhKPVv5L8c5byLJF26RE33UAxOx4EBvxhwRvkZCRbIUb2iE2GspaTY4AKL8rShhGASKCvs/q1xfbys1IThBSMPKvDSh/G+ukalQyK/kk3Oq26wvvQfwY46lPptvrNZnyuT1Z5CmfLbBELCS6L0uNLKN1EYRyiK4+c26Eu3NVUN6wPxmz4NCP8WJpRqD6Aj6hRFMuU=",
+            "public": ""
+        }
+    ]
+}

@@ -1,0 +1,73 @@
+use std.crypto.sha2
+use std.lists
+use std.package
+use std.strings
+
+// Base58 as Bitcoin writes it, and Base58Check.
+
+about := package.About("snacc/base58", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// Each zero byte in front is a `1`. `check` puts the first four bytes of SHA-256 of SHA-256 behind
+// the bytes. The work grows with the square of the length: this is for keys and addresses.
+pub print := (bytes: &List(u8), check: bool = False) -> str {
+    mut whole := bytes.copy()
+    if check { whole.extend!(&sum(bytes)) }
+    digits := changed(&whole, 256, 58)
+    out: List(u8) = digits.map((item) { alphabet[int(item)] })
+    str.from(&out)
+}
+// None for another character, for a check sum that is wrong, and beyond `limit` characters.
+pub parse := (text: &str, check: bool = False, limit: int = 4096) -> Option(List(u8)) {
+    text.len() > limit => None
+    mut digits: List(u8) = []
+    for c in text.bytes() { digits.push!(u8(alphabet.find(str.from(&[c]))?)) }
+    out := changed(&digits, 58, 256)
+    not check => Some(out)
+    out.len() < 4 => None
+    body := out.slice(0, out.len() - 4)
+    sum(&body) == out.slice(out.len() - 4, out.len()) => Some(body)
+    None
+}
+alphabet := "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+sum := (bytes: &List(u8)) -> List(u8) {
+    sha2.sha256(&sha2.sha256(bytes).bytes()).bytes().slice(0, 4)
+}
+// A number from one base in another, its first digit first. Zeros in front stay as many.
+changed := (from: &List(u8), base: int, to: int) -> List(u8) {
+    mut zeros := 0
+    while zeros < from.len() and from[zeros] == 0 { zeros += 1 }
+    // Lowest first.
+    mut number: List(u8) = []
+    for i in zeros..from.len() {
+        mut carry := int(from[i])
+        for j in 0..number.len() {
+            carry += int(number[j]) * base
+            number[j] = u8(carry % to)
+            carry /= to
+        }
+        while carry > 0 {
+            number.push!(u8(carry % to))
+            carry /= to
+        }
+    }
+    mut out: List(u8) = List.repeat(0, zeros)
+    for i in 0..number.len() { out.push!(number[number.len() - 1 - i]) }
+    out
+}
+
+test "as Bitcoin has it" {
+    print(&"Hello World!".bytes()) == "2NEpo7TZRRrLZSi2U"
+    print(&[0, 0, 40, 127, 180, 205]) == "11233QC4"
+    parse("11233QC4") == Some([0, 0, 40, 127, 180, 205])
+    print(&[]) == "" and parse("") == Some([])
+    for text in ["0", "O", "I", "l", " 2", "2 "] { parse(text) == None }
+    parse("z".repeat(5000)) == None
+}
+test "with a check sum" {
+    address := "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"
+    parse(address, check = True) is Some(bytes)
+        and bytes.len() == 21
+        and print(&bytes, check = True) == address
+    parse("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3", check = True) == None
+    parse("11", check = True) == None
+}

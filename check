@@ -1,0 +1,35 @@
+#!/bin/sh
+# Looks at every package here, or at those that are named: `./check otp jwt`. The compiler is the
+# `snacc` on the PATH, or $SNACC.
+set -eu
+cd "$(dirname "$0")"
+snacc=${SNACC:-snacc}
+
+if [ $# -eq 0 ]; then
+    for file in */package.sn; do set -- "$@" "${file%/package.sn}"; done
+fi
+for name; do
+    echo "== $name"
+    cmp LICENSE "$name/LICENSE"
+    test -f "$name/README.md"
+    (cd "$name" && "$snacc" package check)
+    "$snacc" format --check "$name"
+    "$snacc" check "$name"
+    "$snacc" test "$name"
+    for file in "$name"/tests/*.sn; do
+        case $file in
+        *'*.sn' | */package.sn) continue ;;
+        esac
+        "$snacc" check "$file"
+        "$snacc" test "$file"
+    done
+    # Where a test has a secret, it may not show.
+    for file in "$name/package.sn" "$name"/tests/*.sn; do
+        if grep -qs 'testing\.secret(' "$file"; then
+            case $file in
+            */tests/*) "$snacc" test "$file" --secrets ;;
+            *) "$snacc" test "$name" --secrets ;;
+            esac
+        fi
+    done
+done

@@ -1,0 +1,177 @@
+use std.crypto.constant
+use std.numbers
+
+// Numbers modulo an odd number, in five parts of 52 bits, the low one first. No branch and no index
+// depends on one, but the modulus itself is no secret here.
+
+part := 52
+low: u64 = 0xF_FFFF_FFFF_FFFF
+zero: Array(u64, 5) = Array.repeat(0)
+
+// It has to be below 2^258.
+pub Modulus := (
+    at: Array(u64, 5)
+    // What makes the lowest part of a product 0: -1 / at, modulo 2^52.
+    undo: u64
+    // 2^260 and its square.
+    once: Array(u64, 5)
+    again: Array(u64, 5)
+) {
+    // `at` is the odd modulus itself; prepares what Montgomery multiplication needs.
+    pub of := (at: Array(u64, 5)) -> Modulus {
+        mut undo: u64 = 1
+        for _ in 0..6 { undo *%= (2 -% at[0] *% undo) }
+        mut out := Modulus(at, bits.and(0 -% undo, low), zero, zero)
+        mut power := zero
+        power[0] = 1
+        for _ in 0..part * 5 { power = out.sum(&power, &power) }
+        out.once = power
+        for _ in 0..part * 5 { power = out.sum(&power, &power) }
+        out.again = power
+        out
+    }
+    // Montgomery: a * b / 2^260. `a` is below the modulus, and so is the result.
+    pub product := (&self, a: &Array(u64, 5), b: &Array(u64, 5)) -> Array(u64, 5) {
+        (a0, a1, a2, a3, a4) := (a[0], a[1], a[2], a[3], a[4])
+        (m0, m1, m2, m3, m4) := (self.at[0], self.at[1], self.at[2], self.at[3], self.at[4])
+        mut t0: u64 = 0
+        mut t1: u64 = 0
+        mut t2: u64 = 0
+        mut t3: u64 = 0
+        mut t4: u64 = 0
+        for i in 0..5 {
+            x := b[i]
+            up := bits.shl(x, 12)
+            first := t0 +% bits.and(a0 *% x, low)
+            by := bits.and(first *% self.undo, low)
+            top := bits.shl(by, 12)
+            over0 := bits.shr(first +% bits.and(m0 *% by, low), part) +% high(a0, up) +% high(
+                m0
+                top
+            )
+            t0 = t1 +% over0 +% bits.and(a1 *% x, low) +% bits.and(m1 *% by, low)
+            over1 := high(a1, up) +% high(m1, top)
+            t1 = t2 +% over1 +% bits.and(a2 *% x, low) +% bits.and(m2 *% by, low)
+            over2 := high(a2, up) +% high(m2, top)
+            t2 = t3 +% over2 +% bits.and(a3 *% x, low) +% bits.and(m3 *% by, low)
+            over3 := high(a3, up) +% high(m3, top)
+            t3 = t4 +% over3 +% bits.and(a4 *% x, low) +% bits.and(m4 *% by, low)
+            t4 = high(a4, up) +% high(m4, top)
+        }
+        self.below(t0, t1, t2, t3, t4)
+    }
+    // Below the modulus, of parts that can be too large and are together below two of it.
+    below := (&self, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> Array(u64, 5) {
+        b1 := a1 +% bits.shr(a0, part)
+        b2 := a2 +% bits.shr(b1, part)
+        b3 := a3 +% bits.shr(b2, part)
+        b4 := a4 +% bits.shr(b3, part)
+        (w0, w1) := (bits.and(a0, low), bits.and(b1, low))
+        (w2, w3, w4) := (bits.and(b2, low), bits.and(b3, low), bits.and(b4, low))
+        d0 := w0 -% self.at[0]
+        d1 := w1 -% self.at[1] -% bits.shr(d0, 63)
+        d2 := w2 -% self.at[2] -% bits.shr(d1, 63)
+        d3 := w3 -% self.at[3] -% bits.shr(d2, 63)
+        d4 := w4 -% self.at[4] -% bits.shr(d3, 63)
+        keep := mask(bits.shr(d4, 63))
+        mut out := zero
+        out[0] = either(w0, d0, keep)
+        out[1] = either(w1, d1, keep)
+        out[2] = either(w2, d2, keep)
+        out[3] = either(w3, d3, keep)
+        out[4] = either(w4, d4, keep)
+        out
+    }
+    // Of two below the modulus.
+    pub sum := (&self, a: &Array(u64, 5), b: &Array(u64, 5)) -> Array(u64, 5) {
+        self.below(a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4])
+    }
+    // `a - b` modulo the number, for both below it.
+    pub difference := (&self, a: &Array(u64, 5), b: &Array(u64, 5)) -> Array(u64, 5) {
+        mut out := a
+        mut under: u64 = 0
+        for i in 0..5 {
+            one := out[i] -% b[i] -% under
+            out[i] = bits.and(one, low)
+            under = bits.shr(one, 63)
+        }
+        keep := mask(under)
+        mut up: u64 = 0
+        for i in 0..5 {
+            one := out[i] +% bits.and(keep, self.at[i]) +% up
+            out[i] = bits.and(one, low)
+            up = bits.shr(one, part)
+        }
+        out
+    }
+    // 1 / a for a prime modulus, in the form of Montgomery, and 0 for 0: to the power of the
+    // modulus less 2, whose bits are no secret, four of them at once.
+    pub inverse := (&self, a: &Array(u64, 5)) -> Array(u64, 5) {
+        // Nothing is borrowed: the lowest part is above 2.
+        mut most := self.at
+        most[0] -= 2
+        mut table: Array(Array(u64, 5), 16) = Array.repeat(self.once)
+        for i in 1..16 { table[i] = self.product(&table[i - 1], a) }
+        mut out := self.once
+        for back in 0..5 * 13 {
+            for _ in 0..4 { out = self.product(&out, &out) }
+            at := 5 * 13 - 1 - back
+            digit := int(bits.and(bits.shr(most[at / 13], (at % 13) * 4), 15))
+            if digit > 0 { out = self.product(&out, &table[digit]) }
+        }
+        for i in 0..16 { wipe(&mut table[i]) }
+        out
+    }
+    // In the form of Montgomery, of any number that the parts can hold, and back.
+    pub entered := (&self, a: &Array(u64, 5)) -> Array(u64, 5) { self.product(&self.again, a) }
+    // Takes `a` out of the form of Montgomery.
+    pub left := (&self, a: &Array(u64, 5)) -> Array(u64, 5) {
+        mut one := zero
+        one[0] = 1
+        self.product(a, &one)
+    }
+    // Whether it is below the modulus: 1 or 0.
+    pub holds := (&self, a: &Array(u64, 5)) -> u64 {
+        mut under: u64 = 0
+        for i in 0..5 { under = bits.shr(a[i] -% self.at[i] -% under, 63) }
+        under
+    }
+}
+
+@Inline(Always)
+high := (a: u64, b: u64) -> u64 { numbers.mul_wide(a, b).high }
+// All bits for 1 and none for 0, which no pass makes a branch of.
+@Inline(Always)
+mask := (bit: u64) -> u64 { constant.select(&constant.equal(bit, 1), u64.max(), 0) }
+// `whole` where `keep` has every bit set, and the low bits of `less` where it has none.
+@Inline(Always)
+either := (whole: u64, less: u64, keep: u64) -> u64 {
+    lower := bits.and(less, low)
+    bits.xor(lower, bits.and(keep, bits.xor(lower, whole)))
+}
+// Zeros over a number.
+pub wipe := (a: &mut Array(u64, 5)) { for i in 0..5 { constant.wipe(&mut a[i]) } }
+
+// Parts out of words of 64 bits, the low one first, and back. What has no room has to be 0.
+pub parts := (words: &Array(u64, 4)) -> Array(u64, 5) {
+    mut out: Array(u64, 5) = Array.repeat(0)
+    for i in 0..5 {
+        (at, by) := (i * part / 64, (i * part) % 64)
+        if at < 4 { out[i] = bits.shr(words[at], by) }
+        if by > 64 - part and at + 1 < 4 {
+            out[i] = bits.or(out[i], bits.shl(words[at + 1], 64 - by))
+        }
+        out[i] = bits.and(out[i], low)
+    }
+    out
+}
+// The number in `m` words of 64 bits, lowest first; what does not fit is dropped.
+pub words := (parts: &Array(u64, 5)) -> Array(u64, 4) {
+    mut out: Array(u64, 4) = Array.repeat(0)
+    for i in 0..5 {
+        (at, by) := (i * part / 64, (i * part) % 64)
+        if at < 4 { out[at] = bits.or(out[at], bits.shl(parts[i], by)) }
+        if by > 64 - part and at + 1 < 4 { out[at + 1] = bits.shr(parts[i], 64 - by) }
+    }
+    out
+}

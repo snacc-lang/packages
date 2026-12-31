@@ -1,0 +1,201 @@
+use std.encoding.binary
+use std.encoding.problem
+use std.lists
+use std.strings
+use value.Head
+
+// The bytes of MessagePack, item by item.
+
+// The byte of `nil`.
+pub null: u8 = 0xC0
+// The length in the first byte of a short text, or -1.
+pub short := (first: u8) -> int {
+    { first >= 0xA0 and first < 0xC0 => int(first) - 0xA0, -1 }
+}
+// A text with its head.
+pub chars := (out: &mut List(u8), value: &str) {
+    n := value.len()
+    if n < 32 { out.push!(u8(0xA0 + n)) } else { sized(out, 0xD9, n) }
+    out.push_str!(value)
+}
+// Bytes with their head.
+pub data := (out: &mut List(u8), value: &List(u8)) {
+    sized(out, 0xC4, value.len())
+    out.extend!(value)
+}
+// An item that holds no other ones, or the head of one that does.
+pub put := (out: &mut List(u8), head: &Head) {
+    head is {
+        Nil => out.push!(0xC0)
+        Flag(b) => out.push!({ b => 0xC3, 0xC2 })
+        Signed(n) => {
+            if n >= 0 { unsigned(out, u64(n)) } else { negative(out, n) }
+        }
+        Unsigned(n) => unsigned(out, n)
+        Double(x) => {
+            out.push!(0xCB)
+            binary.push(out, x.bits(), binary.Big)
+        }
+        Single(x) => {
+            out.push!(0xCA)
+            binary.push(out, x.bits(), binary.Big)
+        }
+        Items(n) => {
+            if n < 16 { out.push!(u8(0x90 + n)) } else { counted(out, 0xDC, n) }
+        }
+        Entries(n) => {
+            if n < 16 { out.push!(u8(0x80 + n)) } else { counted(out, 0xDE, n) }
+        }
+        Ext(kind, bytes) => {
+            n := bytes.len()
+            n is {
+                1 => out.push!(0xD4)
+                2 => out.push!(0xD5)
+                4 => out.push!(0xD6)
+                8 => out.push!(0xD7)
+                16 => out.push!(0xD8)
+                _ => sized(out, 0xC7, n)
+            }
+            out.push!(u8.truncate(kind))
+            out.extend!(bytes)
+        }
+        Chars(value) => chars(out, value)
+        Octets(value) => data(out, value)
+    }
+}
+// The head at `at`.
+pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
+    Some(first) := src.get(at) else => return Err(problem.Expected("an item", "the end"))
+    at += 1
+    c := int(first)
+    c < 0x80 => Ok(Signed(c))
+    c >= 0xE0 => Ok(Signed(c - 256))
+    c < 0x90 => Ok(Entries(c - 0x80))
+    c < 0xA0 => Ok(Items(c - 0x90))
+    c < 0xC0 => text(src, at, c - 0xA0)
+    c is {
+        0xC0 => Ok(Nil)
+        0xC2 => Ok(Flag(False))
+        0xC3 => Ok(Flag(True))
+        0xC4 => Ok(Octets(taken(src, at, number(src, at, 1)?)?))
+        0xC5 => Ok(Octets(taken(src, at, number(src, at, 2)?)?))
+        0xC6 => Ok(Octets(taken(src, at, number(src, at, 4)?)?))
+        0xC7 => extension(src, at, number(src, at, 1)?)
+        0xC8 => extension(src, at, number(src, at, 2)?)
+        0xC9 => extension(src, at, number(src, at, 4)?)
+        0xCA => Ok(Single(f32.from_bits(u32.truncate(wide(src, at, 4)?))))
+        0xCB => Ok(Double(f64.from_bits(wide(src, at, 8)?)))
+        0xCC => Ok(Signed(number(src, at, 1)?))
+        0xCD => Ok(Signed(number(src, at, 2)?))
+        0xCE => Ok(Signed(number(src, at, 4)?))
+        0xCF => {
+            n := wide(src, at, 8)?
+            Ok(int.from(n) is { Some(i) => Signed(i), None => Unsigned(n) })
+        }
+        0xD0 => Ok(Signed(int(i8.truncate(wide(src, at, 1)?))))
+        0xD1 => Ok(Signed(int(i16.truncate(wide(src, at, 2)?))))
+        0xD2 => Ok(Signed(int(i32.truncate(wide(src, at, 4)?))))
+        0xD3 => Ok(Signed(int.truncate(wide(src, at, 8)?)))
+        0xD4 => extension(src, at, 1)
+        0xD5 => extension(src, at, 2)
+        0xD6 => extension(src, at, 4)
+        0xD7 => extension(src, at, 8)
+        0xD8 => extension(src, at, 16)
+        0xD9 => text(src, at, number(src, at, 1)?)
+        0xDA => text(src, at, number(src, at, 2)?)
+        0xDB => text(src, at, number(src, at, 4)?)
+        0xDC => Ok(Items(number(src, at, 2)?))
+        0xDD => Ok(Items(number(src, at, 4)?))
+        0xDE => Ok(Entries(number(src, at, 2)?))
+        0xDF => Ok(Entries(number(src, at, 4)?))
+        _ => Err(problem.Expected("an item", "the byte {first}"))
+    }
+}
+wide := (src: &List(u8), at: &mut int, size: int) -> Result(u64, problem.Problem) {
+    size > src.len() - at => Err(cut())
+    mut n: u64 = 0
+    for i in 0..size { n = n * 256 + u64(src[at + i]) }
+    at += size
+    Ok(n)
+}
+// At most four bytes, so it is an `int`.
+number := (src: &List(u8), at: &mut int, size: int) -> Result(int, problem.Problem) {
+    Ok(int.truncate(wide(src, at, size)?))
+}
+text := (src: &List(u8), at: &mut int, n: int) -> Result(Head, problem.Problem) {
+    from := claimed(src, at, n)?
+    out := str.from_slice(src, from, at)
+    not out.is_utf8() => Err(problem.BadUtf8)
+    Ok(Chars(out))
+}
+extension := (src: &List(u8), at: &mut int, n: int) -> Result(Head, problem.Problem) {
+    kind := i8.truncate(wide(src, at, 1)?)
+    Ok(Ext(kind, taken(src, at, n)?))
+}
+unsigned := (out: &mut List(u8), n: u64) {
+    if n < 0x80 {
+        out.push!(u8(n))
+    } else if n < 0x100 {
+        out.push!(0xCC)
+        out.push!(u8(n))
+    } else if n < 0x1_0000 {
+        out.push!(0xCD)
+        binary.push(out, u16(n), binary.Big)
+    } else if n < 0x1_0000_0000 {
+        out.push!(0xCE)
+        binary.push(out, u32(n), binary.Big)
+    } else {
+        out.push!(0xCF)
+        binary.push(out, n, binary.Big)
+    }
+}
+negative := (out: &mut List(u8), n: int) {
+    if n >= -32 {
+        out.push!(u8.truncate(n))
+    } else if n >= -128 {
+        out.push!(0xD0)
+        out.push!(u8.truncate(n))
+    } else if n >= -0x8000 {
+        out.push!(0xD1)
+        binary.push(out, i16(n), binary.Big)
+    } else if n >= -0x8000_0000 {
+        out.push!(0xD2)
+        binary.push(out, i32(n), binary.Big)
+    } else {
+        out.push!(0xD3)
+        binary.push(out, n, binary.Big)
+    }
+}
+// A length of 1, 2 or 4 bytes behind `first`, `first + 1` or `first + 2`.
+sized := (out: &mut List(u8), first: int, n: int) {
+    if n < 0x100 {
+        out.push!(u8(first))
+        out.push!(u8(n))
+    } else {
+        counted(out, first + 1, n)
+    }
+}
+// A length of 2 or 4 bytes.
+counted := (out: &mut List(u8), first: int, n: int) {
+    if n < 0x1_0000 {
+        out.push!(u8(first))
+        binary.push(out, u16(n), binary.Big)
+    } else {
+        out.push!(u8(first + 1))
+        binary.push(out, u32(n), binary.Big)
+    }
+}
+
+// Where `count` bytes begin, and `at` behind them. They have to be there before room is made for
+// them.
+claimed := (src: &List(u8), at: &mut int, count: int) -> Result(int, problem.Problem) {
+    count > src.len() - at => Err(cut())
+    at += count
+    Ok(at - count)
+}
+taken := (src: &List(u8), at: &mut int, count: int) -> Result(List(u8), problem.Problem) {
+    from := claimed(src, at, count)?
+    Ok(src.slice(from, at))
+}
+// The input ended early.
+cut := () -> problem.Problem { problem.Expected("more bytes", "the end") }

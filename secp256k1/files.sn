@@ -1,0 +1,89 @@
+use der
+use std.lists
+use std.numbers
+use std.secret.Secret
+
+// Keys in their files: PKCS #8 and RFC 5915 for a private one, RFC 5480 for a public one.
+
+elliptic: List(u8) = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 2, 1]
+curve: List(u8) = [0x2B, 0x81, 4, 0, 10]
+size := 32
+
+// The bytes of a public key. None for another algorithm or curve.
+pub public := (bytes: &List(u8)) -> Option(List(u8)) {
+    mut all := der.Reader.of(bytes)
+    mut info := all.next!(der.sequence)?
+    not named(&mut info) => None
+    key := info.bits!()?.rest()
+    info.is_done() and all.is_done() => Some(key)
+    None
+}
+// Whether what comes next is the name of this curve.
+named := (info: &mut der.Reader) -> bool {
+    mut kind := info.next!(der.sequence) is { Some(it) => it, None => return False }
+    kind.next!(der.identifier) is Some(it)
+        and it.rest() == elliptic
+        and kind.next!(der.identifier) is Some(own)
+        and own.rest() == curve
+        and kind.is_done()
+}
+// The number of a private key, and the public keys that stand next to it: one can be inside and one
+// outside. The short form has to say which curve it is for.
+pub private := (bytes: &List(u8)) -> Option((Secret(List(u8)), List(List(u8)))) {
+    opened := outer(bytes)
+    is_alone := opened is None
+    (content, outside) := opened.or((der.Reader.of(bytes), None))
+    mut all := content
+    mut key := all.next!(der.sequence)?
+    key.natural!()? != [1] => None
+    number := key.next!(der.octets)?
+    said := key.maybe!(0xA0)
+    said is None and is_alone => None
+    if said is Some(it) {
+        mut one := it
+        if one.next!(der.identifier)?.rest() != curve or not one.is_done() { return None }
+    }
+    mut public: List(List(u8)) = []
+    if outside is Some(it) { public.push!(it.copy()) }
+    if key.maybe!(0xA1) is Some(it) {
+        mut one := it
+        public.push!(one.bits!()?.rest())
+        if not one.is_done() { return None }
+    }
+    all.is_done() and key.is_done() => Some((filled(&Secret.of(number.rest()))?, public))
+    None
+}
+// The content of PKCS #8, and the public key that may stand next to it, RFC 5958.
+outer := (bytes: &List(u8)) -> Option((der.Reader, Option(List(u8)))) {
+    mut all := der.Reader.of(bytes)
+    mut info := all.next!(der.sequence)?
+    version := info.natural!()?
+    version != [0] and version != [1] => None
+    not named(&mut info) => None
+    key := info.next!(der.octets)?
+    // Attributes say nothing here.
+    _ = info.maybe!(0xA0)
+    public := info.maybe!(0x81) is {
+        Some(it) => {
+            both := it.rest()
+            if both.len() == 0 or both[0] != 0 { return None }
+            Some(both.slice(1, both.len()))
+        }
+        None => None
+    }
+    // Only the second version has a public key.
+    version == [0] and public is Some(_) => None
+    all.is_done() and info.is_done() => Some((key, public))
+    None
+}
+// The number in 32 bytes. OpenSSL once left out the zeros in front, and others write too many.
+filled := (number: &Secret(List(u8))) -> Option(Secret(List(u8))) {
+    given := number.reveal()
+    count := given.len()
+    for i in 0..count - size { if given[i] != 0 { return None } }
+    mut out: List(u8) = []
+    out.reserve!(size)
+    for _ in 0..size - count { out.push!(0) }
+    out.extend_slice!(given, numbers.max(count - size, 0), count)
+    Some(Secret.of(out))
+}

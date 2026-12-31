@@ -1,0 +1,88 @@
+use key
+use modulus
+use order
+use point
+use std.crypto.hmac
+use std.crypto.sha2
+use std.secret.Secret
+
+// ECDSA with SHA-256, FIPS 186-5. Of the two signatures that fit, only the one with the smaller
+// second number counts.
+
+keyed := (with: &Secret(List(u8)), parts: List(&List(u8))) -> Secret(List(u8)) {
+    mut sum := hmac.Hasher.new(sha2.Sha256.new, with.reveal())
+    for part in &parts { sum.push!(part) }
+    Secret.of(sum.finish().bytes())
+}
+// r and s. `drawn` can be empty: then the same message gives the same signature, as in RFC 6979,
+// 3.2. With random bytes it is 3.6.
+pub sign := (
+    own: &key.Private
+    message: &List(u8)
+    drawn: &List(u8)
+) -> (Array(u64, 5), Array(u64, 5)) {
+    order := &order.order
+    digest := order.entered(&modulus.rising(&sha2.sha256(message).bytes()))
+    mut secret := order.entered(&own.number)
+    mut draws := Draws.new(&own.content, &modulus.falling(&order.left(&digest), key.size), drawn)
+    while {
+        Some(once) := key.Private.from(draws.next!().reveal()) else => continue
+        (x, _) := key.multiple(&once.number)
+        first := order.entered(&modulus.rising(&x.bytes()))
+        mut sum := order.sum(&digest, &order.product(&first, &secret))
+        mut below := order.inverse(&order.entered(&once.number))
+        second := order.product(&sum, &below)
+        modulus.wipe(&mut sum)
+        modulus.wipe(&mut below)
+        if modulus.is_zero(&first) or modulus.is_zero(&second) { continue }
+        modulus.wipe(&mut secret)
+        return (order.left(&first), order.halved(&order.left(&second)))
+    }
+}
+// The numbers that RFC 6979 makes of a key and a message.
+Draws := (key: Secret(List(u8)), last: Secret(List(u8))) {
+    new := (secret: &Secret(List(u8)), digest: &List(u8), drawn: &List(u8)) -> Draws {
+        mut out := Draws(
+            Secret.of(List.repeat(u8(0), key.size))
+            Secret.of(List.repeat(u8(1), key.size))
+        )
+        for step in 0..2 {
+            mark: List(u8) = [u8(step)]
+            out.key = keyed(&out.key, [out.last.reveal(), &mark, secret.reveal(), digest, drawn])
+            out.last = keyed(&out.key, [out.last.reveal()])
+        }
+        out
+    }
+    next! := (&mut self) -> Secret(List(u8)) {
+        self.last = keyed(&self.key, [self.last.reveal()])
+        out := Secret.of(self.last.reveal().copy())
+        // For the one after this, should it be too large.
+        self.key = keyed(&self.key, [self.last.reveal(), &[0]])
+        self.last = keyed(&self.key, [self.last.reveal()])
+        out
+    }
+}
+// Whether r and s are right for this message.
+pub verifies := (
+    public: &key.Public
+    message: &List(u8)
+    first: &Array(u64, 5)
+    second: &Array(u64, 5)
+) -> bool {
+    order := &order.order
+    for one in [first, second] {
+        if order.holds(one) == 0 or modulus.is_zero(one) { return False }
+    }
+    order.halved(second) != second => False
+    below := order.inverse(&order.entered(second))
+    digest := order.entered(&modulus.rising(&sha2.sha256(message).bytes()))
+    base := order.left(&order.product(&digest, &below))
+    other := order.left(&order.product(&order.entered(first), &below))
+    place := sum(&base, &public.point, &other)
+    Some((x, _)) := place.coordinates() else => return False
+    order.left(&order.entered(&modulus.rising(&x.bytes()))) == first
+}
+// The base point so many times, and another one so many times.
+pub sum := (base: &Array(u64, 5), place: &point.Point, times: &Array(u64, 5)) -> point.Point {
+    point.Point.base(&order.digits(base)) + place * order.digits(times)
+}

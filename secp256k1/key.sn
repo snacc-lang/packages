@@ -1,0 +1,97 @@
+use field
+use files
+use modulus
+use order
+use point
+use std.lists
+use std.random
+use std.secret.Secret
+
+// The two halves of a key.
+
+pub size := 32
+
+// From 1 to the order less 1.
+pub Private := (number: Array(u64, 5), content: Secret(List(u8))) {
+    pub drop! := (&mut self) { modulus.wipe(&mut self.number) }
+    // One in 2^127 is thrown away.
+    pub random := (source: &random.Source) -> Private {
+        while { if Private.from(drawn(source).reveal()) is Some(out) { return out } }
+    }
+    // The high byte first. None for another length, for 0 and from the order on.
+    pub from := (bytes: &List(u8)) -> Option(Private) {
+        bytes.len() != size => None
+        number := modulus.rising(bytes)
+        order.order.holds(&number) == 0 or modulus.is_zero(&number) => None
+        Some(Private(number, Secret.of(bytes.copy())))
+    }
+    // PKCS #8 or RFC 5915. None also for another curve, and when a public key stands next to it
+    // that is not its own.
+    pub from_der := (bytes: &List(u8)) -> Option(Private) {
+        (number, beside) := files.private(bytes)?
+        out := Private.from(number.reveal())?
+        beside.len() == 0 => Some(out)
+        own := out.public()
+        for one in &beside { if Public.from(one)?.content != own.content { return None } }
+        Some(out)
+    }
+    pub public := (&self) -> Public {
+        (x, y) := multiple(&self.number)
+        Public.at(&x, &y)
+    }
+}
+// x and y of the base point so many times, for a number that is not 0.
+pub multiple := (number: &Array(u64, 5)) -> (field.Field, field.Field) {
+    mut place := point.Point.base(&order.digits(number))
+    out := place.coordinates().expect("a number below the order gives a point")
+    place.wipe!()
+    out
+}
+// 32 random bytes, exactly: with fewer a key would be weak, and nobody would notice.
+pub drawn := (source: &random.Source) -> Secret(List(u8)) {
+    out := Secret.of(source.bytes(size))
+    if out.reveal().len() != size {
+        panic("{size} random bytes are asked for, and {out.reveal().len()} came")
+    }
+    out
+}
+// A point on the curve, with its bytes.
+pub Public := (point: point.Point, content: List(u8)) {
+    // Of one that is on the curve.
+    at := (x: &field.Field, y: &field.Field) -> Public {
+        mut content: List(u8) = [4]
+        content.extend!(&x.bytes())
+        content.extend!(&y.bytes())
+        Public(point.Point(x.copy(), y.copy(), point.one), content)
+    }
+    // SEC 1, 2.3.4: both coordinates behind a 4, or x alone behind a 2 or a 3, which says whether y
+    // is odd.
+    pub from := (bytes: &List(u8)) -> Option(Public) {
+        bytes.len() == 0 => None
+        x := bytes.slice(1, bytes.len())
+        bytes[0] is {
+            4 => {
+                x.len() != 2 * size => None
+                place := point.Point.from(&x.slice(0, size), &x.slice(size, 2 * size))?
+                Some(Public(place, bytes.copy()))
+            }
+            tag and (tag == 2 or tag == 3) => {
+                place := point.Point.lifted(&field.Field.from(&x)?, tag == 3)?
+                Some(Public.at(&place.x, &place.y))
+            }
+            _ => None
+        }
+    }
+    // A SubjectPublicKeyInfo with the long form, RFC 5480.
+    pub from_der := (bytes: &List(u8)) -> Option(Public) {
+        content := files.public(bytes)?
+        content.len() == 0 or content[0] != 4 => None
+        Public.from(&content)
+    }
+    // The short form.
+    pub short := (&self) -> List(u8) {
+        mut out := [2 + self.content[2 * size] % 2]
+        out.extend_slice!(&self.content, 1, 1 + size)
+        out
+    }
+}

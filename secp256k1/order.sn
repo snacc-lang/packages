@@ -1,0 +1,32 @@
+use modulus
+use std.crypto.constant
+
+// Numbers modulo the order of the base point, and what multiplies a point with one.
+
+pub order: modulus.Modulus = modulus.Modulus.of(
+    [
+        0x2_5E8C_D036_4141, 0xE_6AF4_8A03_BBFD, 0xF_FFFF_FEBA_AEDC, 0xF_FFFF_FFFF_FFFF
+        0xFFFF_FFFF_FFFF
+    ]
+)
+// A number below the order in 64 digits from -8 to 8, each worth 16 times the one before. They are
+// those of the smaller one of the number and what is missing to the order, so none is left over.
+pub Digits := (at: Array(int, 64), negative: constant.Choice) {
+    pub drop! := (&mut self) { for i in 0..64 { constant.wipe(&mut self.at[i]) } }
+}
+pub digits := (number: &Array(u64, 5)) -> Digits {
+    mut less := order.halved(number)
+    mut apart: u64 = 0
+    for i in 0..5 { apart = bits.or(apart, bits.xor(less[i], number[i])) }
+    mut out: Array(int, 64) = Array.repeat(0)
+    mut more := 0
+    for i in 0..64 {
+        digit := int(bits.and(bits.shr(less[i / 13], (i % 13) * 4), 15)) +% more
+        more = bits.shr(digit +% 8, 4)
+        // The last one stays as it is: nothing comes behind it.
+        if i == 63 { more = 0 }
+        out[i] = digit -% more *% 16
+    }
+    modulus.wipe(&mut less)
+    Digits(out, constant.zero(apart).not())
+}

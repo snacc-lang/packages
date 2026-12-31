@@ -1,0 +1,40 @@
+# Tests every package with the compiler from the main branch of snacc, so that a change there which
+# breaks one is noticed here: once a day, and for each change.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: snacc-lang/snacc, path: .snacc, persist-credentials: false }
+      - name: valgrind, for the tests with secrets
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends valgrind
+      - name: The compiler
+        run: |
+          (cd .snacc && ./build)
+          echo "$PWD/.snacc/bin" >> "$GITHUB_PATH"
+      - run: ./check
