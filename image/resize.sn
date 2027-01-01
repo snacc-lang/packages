@@ -1,9 +1,8 @@
-use blend
 use light
 use picture.Picture
 use pixels.Pixel
+use resample
 use std.floats
-use std.lists
 use std.numbers
 
 // `Nearest` copies pixels, `Box` averages, `Triangle` is bilinear, `CatmullRom` and `Mitchell` are
@@ -48,15 +47,12 @@ cubic := (x: f64, b: f64, c: f64) -> f64 {
     0.0
 }
 
-// For each place of the new side: the first old one that counts, and where its weights are.
-Weights := (first: List(int), start: List(int), all: List(f32))
-
-weights := (from: int, to: int, filter: Filter) -> Weights {
+weights := (from: int, to: int, filter: Filter) -> resample.Weights {
     scale := f64(from) / f64(to)
     // Shrinking stretches the filter, so that every old pixel counts.
     stretch := numbers.max(scale, 1.0)
     reach := filter.reach() * stretch
-    mut out := Weights([], [0], [])
+    mut out := resample.Weights([], [0], [])
     for i in 0..to {
         middle := (f64(i) + 0.5) * scale
         low := numbers.clamp(int((middle - reach).floor()), 0, from - 1)
@@ -95,47 +91,14 @@ pub resized(P: Pixel) := (
     height: int
     filter: Filter
     curve: light.Curve
+    cores: int
 ) -> Picture(P) {
     if width < 0 or height < 0 { panic("cannot resize to {width} by {height}") }
     width == from.width and height == from.height => Picture(width, height, from.pixels.copy())
     width == 0 or height == 0 => Picture(width, height, [])
     if from.width == 0 or from.height == 0 { panic("an empty picture cannot be resized") }
     filter is Nearest => nearest(from, width, height)
-    decoder := light.Decoder.new(P.layout().depth, curve)
     across := weights(from.width, width, filter)
     down := weights(from.height, height, filter)
-    // Rows first, into one list of `width` by the old height.
-    mut middle: List(Simd(f32, 4)) = []
-    middle.reserve!(width * from.height)
-    mut row: List(Simd(f32, 4)) = []
-    for y in 0..from.height {
-        row.clear!()
-        for x in 0..from.width {
-            c := from.pixels[y * from.width + x].rgba()
-            row.push!(blend.lit(&c, &decoder))
-        }
-        for x in 0..width {
-            mut sum: Simd(f32, 4) = Simd.splat(0)
-            begin := across.start[x]
-            first := across.first[x] - begin
-            for at in begin..across.start[x + 1] {
-                sum += row[first + at] * Simd.splat(across.all[at])
-            }
-            middle.push!(sum)
-        }
-    }
-    mut out: List(P) = []
-    out.reserve!(width * height)
-    mut sums: List(Simd(f32, 4)) = List.repeat(Simd.splat(0), width)
-    for y in 0..height {
-        for x in 0..width { sums[x] = Simd.splat(0) }
-        begin := down.start[y]
-        for at in begin..down.start[y + 1] {
-            line := (down.first[y] + at - begin) * width
-            weight: Simd(f32, 4) = Simd.splat(down.all[at])
-            for x in 0..width { sums[x] += middle[line + x] * weight }
-        }
-        for sum in &sums { out.push!(P.of(blend.unlit(sum, curve))) }
-    }
-    Picture(width, height, out)
+    resample.resampled(from, &across, &down, curve, cores)
 }

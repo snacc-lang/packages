@@ -87,34 +87,24 @@ unknown := (src: &List(u8)) -> problem.Error {
 }
 
 // The pixels of any of the formats, as the pixel type that is expected.
-samples := (src: &List(u8), limits: &problem.Limits) -> Result(sheet.Sheet, problem.Error) {
-    Some(found) := format.kind(src) else => return Err(unknown(src))
-    found is {
-        Png => {
-            (out, _) := png.read(src, limits)?
-            Ok(out)
-        }
-        Jpeg => {
-            (out, _) := jpeg.read(src, limits)?
-            Ok(out)
-        }
-        Gif => {
-            read := gif.read(src, limits, True)?
-            gif.Read(stills, ..) := read
-            mut all := stills
-            Ok(all.swap_remove!(0).sheet)
-        }
-        Qoi => qoi.read(src, limits)
-        Bmp => bmp.read(src, limits)
-        Pnm => pnm.read(src, limits)
-    }
-}
-
 pub parse(P: pixels.Pixel) := (src: &List(u8), limits: problem.Limits = problem.Limits()) -> Result(
     picture.Picture(P)
     problem.Error
 ) {
-    Ok(samples(src, &limits)?.picture())
+    Some(found) := format.kind(src) else => return Err(unknown(src))
+    found is {
+        Png => png.read(src, &limits)
+        Jpeg => jpeg.read(src, &limits)
+        Gif => {
+            read := gif.read(src, &limits, True)?
+            gif.Read(stills, ..) := read
+            mut all := stills
+            Ok(all.swap_remove!(0).sheet.picture())
+        }
+        Qoi => qoi.read(src, &limits)
+        Bmp => Ok(bmp.read(src, &limits)?.picture())
+        Pnm => Ok(pnm.read(src, &limits)?.picture())
+    }
 }
 
 // Every frame of a GIF, and one for any other format.
@@ -164,14 +154,13 @@ pub print(P: pixels.Pixel) := (
     from: &picture.Picture(P)
     as: format.Format
 ) -> Result(List(u8), problem.Error) {
-    out := sheet.of(from)
     as is {
-        Png(options) => png.write(&out, &options)
-        Jpeg(options) => jpeg.write(&out.plain(.Jpeg, False)?, &options)
-        Gif => gif.write(&[gif.Still(out, 0)], None, &[])
-        Qoi => qoi.write(&out)
-        Bmp => bmp.write(&out)
-        Pnm => pnm.write(&out)
+        Png(options) => png.write(&sheet.of(from), &options)
+        Jpeg(options) => jpeg.write(from, &options)
+        Gif => gif.write(&[gif.Still(sheet.of(from), 0)], None, &[])
+        Qoi => qoi.write(from)
+        Bmp => bmp.write(&sheet.of(from))
+        Pnm => pnm.write(&sheet.of(from))
     }
 }
 

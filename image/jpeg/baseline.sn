@@ -1,10 +1,12 @@
 use cursor
-use jpeg.color
-use jpeg.dct
 use jpeg.entropy
 use jpeg.format
+use jpeg.forward
+use jpeg.planes
+use picture.Picture
+use pixels.Pixel
 use problem.(Error, Problem)
-use sheet.Sheet
+use sheet
 use std.lists
 use std.numbers
 
@@ -19,81 +21,42 @@ scaled := (base: &List(int), quality: int) -> List(i32) {
     base.map((step) { i32(numbers.clamp((step * percent + 50) / 100, 1, 255)) })
 }
 
-// One component, padded to whole blocks: the samples that the blocks take.
+// One component: how many of its blocks a unit has across and down, how many blocks it has in all,
+// its table of steps, the number of its tables, 0 for luma and 1 for color, and the blocks of one
+// row of units.
 Channel := (
     h: int
     v: int
     wide: int
     high: int
-    samples: List(u8)
-    steps: List(i32)
-    // The number of its tables, 0 for luma and 1 for color.
+    table: List(i32)
     class: int
+    steps: forward.Steps
+    coefficients: List(i16)
+    seen: List(List(u64))
     last: int
 ) {
-    // The block of a component at `x`, `y`, transformed and divided by its steps.
-    @PerLevel
-    quantized := (&self, x: int, y: int, out: &mut List(i16)) {
-        stride := self.wide * 8
-        mut block: dct.Square = .repeat(Simd.splat(0))
-        for row in 0..8 {
-            bytes: Simd(u8, 8) = Simd.load(&self.samples, (y * 8 + row) * stride + x * 8)
-            wide: dct.Row = bytes.truncate()
-            block[row] = wide -% Simd.splat(128)
-        }
-        coefficients := dct.fdct(&block)
-        zero: dct.Row = Simd.splat(0)
-        for row in 0..8 {
-            // The transform is 8 times as large.
-            mut step: dct.Row = Simd.load(&self.steps, row * 8)
-            step = step.shl(3)
-            value := coefficients[row]
-            size := value.max(zero -% value) +% step.shr(1)
-            // Numbers this small divide exactly as floats.
-            over: Simd(f32, 8) = size.float()
-            by: Simd(f32, 8) = step.float()
-            quotient: dct.Row = (over / by).truncate()
-            signed := value.lt(zero).select(zero -% quotient, quotient)
-            short: Simd(i16, 8) = signed.truncate()
-            short.store(out, row * 8)
+    transform! := (&mut self, from: &planes.Plane) {
+        row := from.stride * 8
+        for j in 0..self.v {
+            forward.blocks(
+                &from.samples
+                j * row
+                from.stride
+                self.wide
+                &self.steps
+                &mut self.coefficients
+                j * row
+                &mut self.seen[j]
+            )
         }
     }
-}
-
-// The component `which` of a picture in blocks of `wide` by `high`, each sample the mean of
-// `across` by `down` pixels.
-sampled := (
-    from: &Sheet
-    which: int
-    wide: int
-    high: int
-    across: int
-    down: int
-) -> List(u8) {
-    width := wide * 8
-    mut out: List(u8) = List.repeat(0, width * high * 8)
-    mut line: List(u8) = []
-    mut full: List(u8) = List.repeat(0, width * across)
-    mut sums: List(u16) = List.repeat(u16(0), width)
-    // Rows behind the last one that the picture reaches repeat it, as it came out.
-    last := (from.height + down - 1) / down - 1
-    for y in 0..high * 8 {
-        source := numbers.min(y, last)
-        for i in 0..width { sums[i] = 0 }
-        for j in 0..down {
-            row := numbers.min(source * down + j, from.height - 1)
-            color.padded(from, row, width * across, &mut line)
-            color.ycc(&line, which, from.layout.channels(), &mut full)
-            color.summed(&full, across, &mut sums)
-        }
-        color.mean(&sums, across * down, &mut out, y * width)
-    }
-    out
 }
 
 // The markers in front of the data.
 head := (
-    from: &Sheet
+    width: int
+    height: int
     options: &format.Options
     channels: &List(Channel)
 ) -> Result(List(u8), Error) {
@@ -122,14 +85,14 @@ head := (
     }
     tables := { channels.len() == 1 => 1, 2 }
     for class in 0..tables {
-        steps := &channels[class].steps
+        steps := &channels[class].table
         mut data: List(u8) = [u8.truncate(class)]
         for k in 0..64 { data.push!(u8.truncate(steps[int(format.zigzag[k])])) }
         entropy.segment(&mut out, 0xDB, &data)
     }
     mut frame: List(u8) = [8]
-    cursor.be16(&mut frame, from.height)
-    cursor.be16(&mut frame, from.width)
+    cursor.be16(&mut frame, height)
+    cursor.be16(&mut frame, width)
     frame.push!(u8.truncate(channels.len()))
     for i in 0..channels.len() {
         channel := &channels[i]
@@ -159,55 +122,71 @@ head := (
     Ok(out)
 }
 
-// `from` is gray or RGB of 8 bits.
-pub write := (from: &Sheet, options: &format.Options) -> Result(List(u8), Error) {
-    from.width < 1 or from.height < 1 or from.width > 65_535 or from.height > 65_535 =>
-        Err(unfit("JPEG has no picture of {from.width} by {from.height}"))
+// What the blocks of all channels need of a picture with this layout.
+made := (width: int, height: int, color: bool, options: &format.Options) -> List(Channel) {
+    most_h := { color => options.chroma.across(), 1 }
+    most_v := { color => options.chroma.down(), 1 }
+    mut out: List(Channel) = []
+    for i in 0..{ color => 3, 1 } {
+        (h, v) := { i == 0 => (most_h, most_v), (1, 1) }
+        wide := ((width * h + most_h - 1) / most_h + 7) / 8
+        high := ((height * v + most_v - 1) / most_v + 7) / 8
+        (class, base) := { i == 0 => (0, &format.light), (1, &format.shade) }
+        table := scaled(base, options.quality)
+        steps := forward.Steps.of(&table)
+        seen: List(List(u64)) = List.repeat(List.repeat(0, wide), v)
+        coefficients: List(i16) = List.repeat(0, wide * v * 64)
+        out.push!(Channel(h, v, wide, high, table, class, steps, coefficients, seen, 0))
+    }
+    out
+}
+
+pub write(P: Pixel) := (from: &Picture(P), options: &format.Options) -> Result(List(u8), Error) {
+    (width, height) := (from.width, from.height)
+    sheet.fits(from, .Jpeg, False)?
+    width < 1 or height < 1 or width > 65_535 or height > 65_535 =>
+        Err(unfit("JPEG has no picture of {width} by {height}"))
     options.quality < 1 or options.quality > 100 =>
         Err(unfit("a quality of {options.quality}: it goes from 1 to 100"))
-    gray := from.layout.channels() == 1
-    most_h := { gray => 1, options.chroma.across() }
-    most_v := { gray => 1, options.chroma.down() }
-    count := { gray => 1, 3 }
-    mut channels: List(Channel) = []
-    for i in 0..count {
-        h := { i == 0 => most_h, 1 }
-        v := { i == 0 => most_v, 1 }
-        width := (from.width * h + most_h - 1) / most_h
-        height := (from.height * v + most_v - 1) / most_v
-        wide := (width + 7) / 8
-        high := (height + 7) / 8
-        class := { i == 0 => 0, 1 }
-        samples := sampled(from, i, wide, high, most_h / h, most_v / v)
-        base := { class == 0 => &format.light, &format.shade }
-        steps := scaled(base, options.quality)
-        channels.push!(Channel(h, v, wide, high, samples, steps, class, 0))
-    }
-    start := head(from, options, &channels)?
-    mut writer := entropy.Writer.new(start)
+    mut channels := made(width, height, P.layout().color, options)
+    mut writer := entropy.Writer.new(head(width, height, options, &channels)?)
+    mut samples := planes.Planes.new(width, channels.len() > 1, channels[0].h, channels[0].v)
     dc := [entropy.codes(&format.dc_light()), entropy.codes(&format.dc_shade())]
     ac := [entropy.codes(&format.ac_light()), entropy.codes(&format.ac_shade())]
-    across := (from.width + 8 * most_h - 1) / (8 * most_h)
-    down := (from.height + 8 * most_v - 1) / (8 * most_v)
-    mut block: List(i16) = List.repeat(i16(0), 64)
-    mut empty: List(i16) = List.repeat(i16(0), 64)
+    across := (width + 8 * channels[0].h - 1) / (8 * channels[0].h)
+    down := (height + 8 * channels[0].v - 1) / (8 * channels[0].v)
+    mut empty: List(i16) = List.repeat(0, 64)
     for row in 0..down {
+        samples.load!(from, row)
+        mut blocks := 0
+        for i in 0..channels.len() {
+            channels[i].transform!(samples.plane(i))
+            blocks += across * channels[i].h * channels[i].v
+        }
+        writer.reserve!(blocks)
         for column in 0..across {
             for channel in &mut channels {
+                (light, rest) := (&dc[channel.class], &ac[channel.class])
                 for j in 0..channel.v {
                     for i in 0..channel.h {
                         x := column * channel.h + i
-                        y := row * channel.v + j
-                        class := channel.class
-                        if x < channel.wide and y < channel.high {
-                            channel.quantized(x, y, &mut block)
-                            writer.block!(&block, channel.last, &dc[class], &ac[class])
-                            channel.last = int(block[0])
+                        if x < channel.wide and row * channel.v + j < channel.high {
+                            at := (j * channel.wide + x) * 64
+                            seen := channel.seen[j][x]
+                            writer.block!(
+                                &channel.coefficients
+                                at
+                                seen
+                                channel.last
+                                light
+                                rest
+                            )
+                            channel.last = int(channel.coefficients[at])
                         } else {
                             // A unit reaches past the component: a block that costs little, which
                             // says no more than that its mean is that of the one before.
                             empty[0] = i16.truncate(channel.last)
-                            writer.block!(&empty, channel.last, &dc[class], &ac[class])
+                            writer.block!(&empty, 0, 0, channel.last, light, rest)
                         }
                     }
                 }

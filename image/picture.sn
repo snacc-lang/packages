@@ -39,15 +39,17 @@ Picture(P: Pixel) {
         for one in &self.pixels { out.push!(Q.of(one.rgba())) }
         Picture(self.width, self.height, out)
     }
-    // In linear light, unless `curve` says that the samples are linear already.
+    // In linear light, unless `curve` says that the samples are linear already. `cores` is how many
+    // threads share the work, as `std.parallel` has them: the result is the same.
     pub resized := (
         &self
         width: int
         height: int
         filter: resize.Filter = .Lanczos
         curve: blend.Curve = .Srgb
+        cores: int = 1
     ) -> Picture(P) {
-        resize.resized(self, width, height, filter, curve)
+        resize.resized(self, width, height, filter, curve, cores)
     }
     // Draws `top` with its first pixel at `x`, `y`. What falls outside is left out.
     pub draw! := (

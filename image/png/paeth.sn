@@ -1,32 +1,53 @@
 // The fourth filter of PNG: of the byte to the left, the one above and the one above left, the one
 // that is nearest to left + above - above left.
 
-pub scalar := (a: int, b: int, c: int) -> int {
-    p := b - c
-    q := a - c
-    pa := { p < 0 => -p, p }
-    pb := { q < 0 => -q, q }
-    both := p + q
-    pc := { both < 0 => -both, both }
-    pa <= pb and pa <= pc => a
-    pb <= pc => b
-    c
-}
-
-// The same for many bytes at once.
-pub guess(n: int) := (a: Simd(u8, n), b: Simd(u8, n), c: Simd(u8, n)) -> Simd(u8, n) {
-    x: Simd(i16, n) = a.truncate()
-    y: Simd(i16, n) = b.truncate()
-    z: Simd(i16, n) = c.truncate()
+// For bytes in lanes of 16 bits: `a` unless another is strictly nearer, then `b` unless `c` is.
+@Inline(Always)
+pub nearest(n: int) := (a: Simd(i16, n), b: Simd(i16, n), c: Simd(i16, n)) -> Simd(i16, n) {
     zero: Simd(i16, n) = Simd.splat(0)
-    p := y -% z
-    q := x -% z
+    p := b -% c
+    q := a -% c
     both := p +% q
     pa := p.max(zero -% p)
     pb := q.max(zero -% q)
     pc := both.max(zero -% both)
-    // `a` unless another is strictly nearer, then `b` unless `c` is.
-    other := pb.lt(pc).or(pb.eq(pc)).select(y, z)
-    best := pb.min(pc)
-    best.lt(pa).select(other, x).truncate()
+    // In this order the fewest steps wait for each other, as the next pixel needs the result.
+    other := pc.lt(pb).select(c, b)
+    pa.min(pb).min(pc).eq(pa).select(a, other)
+}
+
+// The same in bytes, twice as many at once. How far `a` is from the sum is how far `b` is from `c`,
+// and the other way round. `c` can be the nearest only where it lies between them, and is as far as
+// these two distances are apart.
+@Inline(Always)
+pub guess(n: int) := (a: Simd(u8, n), b: Simd(u8, n), c: Simd(u8, n)) -> Simd(u8, n) {
+    (most_a, most_b) := (a.max(c), b.max(c))
+    from_a := most_b -% b.min(c)
+    from_b := most_a -% a.min(c)
+    near := from_a.min(from_b)
+    from_c := from_a.max(from_b) -% near
+    between := most_a.eq(a).xor(most_b.eq(b))
+    nearer := from_c.min(near).eq(near).not()
+    between.and(nearer).select(c, from_a.eq(near).select(a, b))
+}
+
+test "both are the definition" {
+    some: List(int) = [0, 1, 2, 3, 127, 128, 129, 253, 254, 255]
+    mut same := True
+    for a in &some {
+        for b in &some {
+            for c in &some {
+                sum := a + b - c
+                distance := (v: int) -> int { { sum < v => v - sum, sum - v } }
+                (x, y, z) := (distance(a), distance(b), distance(c))
+                want := { x <= y and x <= z => a, y <= z => b, c }
+                bytes := (v: int) -> Simd(u8, 16) { Simd.splat(u8(v)) }
+                words := (v: int) -> Simd(i16, 8) { Simd.splat(i16(v)) }
+                byte := int(guess(bytes(a), bytes(b), bytes(c)).lanes[0])
+                word := int(nearest(words(a), words(b), words(c)).lanes[0])
+                if byte != want or word != want { same = False }
+            }
+        }
+    }
+    same
 }

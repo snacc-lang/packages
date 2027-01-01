@@ -1,9 +1,12 @@
+use picture.Picture
+use pixels.Pixel
 use png.chunks
 use png.format
 use png.unfilter
 use problem.(Error, Problem)
-use sheet.Sheet
+use sheet
 use std.compress
+use std.lists
 use std.numbers
 
 // Unpacks the pixels of a file.
@@ -60,70 +63,82 @@ widen := (
     None
 }
 
-pub unpack := (file: &chunks.File) -> Result(Sheet, Error) {
+// The passes of a file and the bytes that they unpack to: each row behind the byte of its filter.
+unpacked := (file: &chunks.File, most: int) -> Result(List(u8), Error) {
+    fail := (problem: Problem) -> Error { Error(Some(.Png), file.at, problem) }
+    mut raw := compress.unpack(&file.data, .Zlib, most = most) is {
+        Ok(bytes) => bytes
+        Err(Truncated) => return Err(fail(Truncated("the compressed data of `IDAT`")))
+        Err(TooLarge(_)) =>
+            return Err(fail(Broken("`IDAT` holds more bytes than the picture needs")))
+        Err(why) => return Err(fail(Broken("the compressed data of `IDAT`: {why}")))
+    }
+    raw.len() != most => Err(fail(Broken("`IDAT` holds fewer bytes than the picture needs")))
+    for _ in 0..unfilter.room { raw.push!(0) }
+    Ok(raw)
+}
+
+pub unpack(P: Pixel) := (file: &chunks.File) -> Result(Picture(P), Error) {
     fail := (problem: Problem) -> Error { Error(Some(.Png), file.at, problem) }
     color := &file.form.color
     depth := file.form.depth
     channels := color.channels()
     step := numbers.max(channels * depth / 8, 1)
     passes := format.passes(file.interlaced)
+    // The bytes of a row without the one of its filter.
+    stride := (width: int) -> int { (width * channels * depth + 7) / 8 }
     mut size := 0
     for pass in &passes {
         width := format.part(file.width, pass.x, pass.right)
-        height := format.part(file.height, pass.y, pass.down)
-        if width > 0 { size += height * (1 + (width * channels * depth + 7) / 8) }
+        if width > 0 {
+            size += format.part(file.height, pass.y, pass.down) * (1 + stride(width))
+        }
     }
-    short: Problem = .Broken("`IDAT` holds fewer bytes than the picture needs")
-    long: Problem = .Broken("`IDAT` holds more bytes than the picture needs")
-    mut raw := compress.unpack(&file.data, .Zlib, most = size) is {
-        Ok(bytes) => bytes
-        Err(Truncated) => return Err(fail(Truncated("the compressed data of `IDAT`")))
-        Err(TooLarge(_)) => return Err(fail(long))
-        Err(why) => return Err(fail(Broken("the compressed data of `IDAT`: {why}")))
-    }
-    raw.len() != size => Err(fail(short))
-    // Room to read past the last row, which takes the filters a register at a time.
-    for _ in 0..8 { raw.push!(0) }
+    raw := unpacked(file, size)?
     layout := file.layout()
     pixel := layout.channels() * layout.depth / 8
     // Whether the bytes of the file are the samples as they are.
     direct := depth >= 8 and not (color is Indexed) and file.clear.len() == 0
+    mut out: List(P) = []
+    out.reserve!(file.width * file.height)
+    // The samples of an interlaced picture, which do not come in turn.
     mut data: List(u8) = []
     if file.interlaced { data = List.repeat(0, file.width * file.height * pixel) }
+    mut samples: List(u8) = []
     mut at := 0
     for pass in &passes {
         width := format.part(file.width, pass.x, pass.right)
         height := format.part(file.height, pass.y, pass.down)
-        if width == 0 or height == 0 { continue }
-        stride := (width * channels * depth + 7) / 8
-        mut flat: List(u8) = List.repeat(0, height * stride + 8)
-        if unfilter.unfilter(&raw, at, height, stride, step, &mut flat, 0) is Some(row) {
-            return Err(fail(Broken("an unknown filter in row {row}")))
-        }
-        flat.truncate!(height * stride)
-        at += height * (stride + 1)
-        if not direct {
-            mut out: List(u8) = []
-            out.reserve!(width * height * pixel)
-            for row in 0..height {
-                if widen(file, &flat, row * stride, width, &mut out) is Some(index) {
+        if width == 0 { continue }
+        bytes := stride(width)
+        mut above: List(u8) = List.repeat(0, bytes + unfilter.room)
+        mut line: List(u8) = List.repeat(0, bytes + unfilter.room)
+        for y in 0..height {
+            if not unfilter.row(&raw, at + 1, bytes, step, raw[at], &above, &mut line) {
+                return Err(fail(Broken("an unknown filter in row {y}")))
+            }
+            at += bytes + 1
+            if not direct {
+                samples.clear!()
+                if widen(file, &line, 0, width, &mut samples) is Some(index) {
                     return Err(fail(Broken("color {index} is not in the palette")))
                 }
             }
-            flat = out
-        }
-        if not file.interlaced {
-            data = flat
-            continue
-        }
-        for y in 0..height {
-            line := (pass.y + y * pass.down) * file.width
-            for x in 0..width {
-                to := (line + pass.x + x * pass.right) * pixel
-                here := (y * width + x) * pixel
-                for b in 0..pixel { data[to + b] = flat[here + b] }
+            whole := { direct => &line, &samples }
+            if file.interlaced {
+                first := (pass.y + y * pass.down) * file.width + pass.x
+                for x in 0..width {
+                    to := (first + x * pass.right) * pixel
+                    for b in 0..pixel { data[to + b] = whole[x * pixel + b] }
+                }
+            } else {
+                sheet.add(whole, 0, width, &layout, &mut out)
             }
+            swap := above
+            above = line
+            line = swap
         }
     }
-    Ok(Sheet(file.width, file.height, layout, data))
+    if file.interlaced { sheet.add(&data, 0, file.width * file.height, &layout, &mut out) }
+    Ok(Picture(file.width, file.height, out))
 }

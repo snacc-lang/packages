@@ -1,0 +1,58 @@
+use jpeg.format
+
+// Which coefficients of a block are not 0, a bit for each, in the order of the file.
+
+// The place in the order of the file of each coefficient.
+places := {
+    mut out: List(int) = List.repeat(0, 64)
+    for k in 0..64 { out[int(format.zigzag[k])] = k }
+    out
+}
+// For each 4 of the 64 coefficients, and each way in which some of them are not 0, the bits of
+// those in the order of the file.
+turned := {
+    mut out: List(u64) = []
+    for four in 0..16 {
+        for some in 0..16 {
+            mut all: u64 = 0
+            for k in 0..4 {
+                if bits.shr(some, k) % 2 == 1 { all += bits.shl(u64(1), places[four * 4 + k]) }
+            }
+            out.push!(all)
+        }
+    }
+    out
+}
+
+// The bits of coefficients row by row, brought into the order of the file.
+pub filed := (seen: u64) -> u64 {
+    seen == 0 => 0
+    mut out: u64 = 0
+    for four in 0..16 {
+        some := int.truncate(bits.and(bits.shr(seen, four * 4), 15))
+        out = bits.or(out, turned[four * 16 + some])
+    }
+    out
+}
+
+// The bits of the block that begins at `at`.
+pub seen := (coefficients: &List(i16), at: int) -> u64 {
+    zero: Simd(i16, 8) = Simd.splat(0)
+    mut out: u64 = 0
+    for row in 0..8 {
+        values: Simd(i16, 8) = Simd.load(coefficients, at + row * 8)
+        out = bits.or(out, bits.shl(values.eq(zero).bits(), row * 8))
+    }
+    filed(bits.not(out))
+}
+
+test "the order of the file" {
+    mut block: List(i16) = List.repeat(0, 64)
+    mut same := seen(&block, 0) == 0
+    for k in 0..64 {
+        block[int(format.zigzag[k])] = 1
+        if seen(&block, 0) != bits.shl(u64(1), k) { same = False }
+        block[int(format.zigzag[k])] = 0
+    }
+    same
+}

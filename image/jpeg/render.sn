@@ -5,57 +5,116 @@ use std.numbers
 
 // From coefficients to the samples of each component.
 
-// The samples of a component, `wide` times 8 in each row.
-pub Plane := (stride: int, width: int, height: int, samples: List(u8))
+Short := Simd(i16, 8)
 
-// Whether all coefficients of the block at `at` but the first are 0.
-alone := (coefficients: &List(i16), at: int) -> bool {
-    first: Simd(i16, 16) = Simd.load(coefficients, at)
-    mut all := first.swizzle(behind)
-    for i in 1..4 {
-        next: Simd(i16, 16) = Simd.load(coefficients, at + i * 16)
-        all = all.or(next)
-    }
-    all.eq(Simd.splat(0)).all()
+// All lanes but the first.
+behind: Array(i16, 16) = [0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+// The upper four of each row.
+far: Array(i16, 16) = [0, 0, 0, 0, -1, -1, -1, -1, 0, 0, 0, 0, -1, -1, -1, -1]
+
+@Inline(Always)
+empty := (v: dct.Shorts) -> bool { v.eq(Simd.splat(0)).all() }
+
+// A row of coefficients times its steps.
+@Inline(Always)
+scaled := (from: &List(i16), at: int, steps: dct.Row) -> dct.Row {
+    short: Short = Simd.load(from, at)
+    wide: dct.Row = short.truncate()
+    wide *% steps
 }
 
-// All lanes but the first, which gives 0.
-behind: Array(u8, 16) = [255, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+@Inline(Always)
+line := (v: u64) -> Simd(u8, 8) { Simd([v]).bits() }
 
+// Four rows of a block.
+@Inline(Always)
+put := (out: &mut List(u8), to: int, stride: int, rows: Simd(u64, 4)) {
+    line(rows.lanes[0]).store(out, to)
+    line(rows.lanes[1]).store(out, to + stride)
+    line(rows.lanes[2]).store(out, to + stride * 2)
+    line(rows.lanes[3]).store(out, to + stride * 3)
+}
+
+// The coefficients of `rows` rows of `wide` blocks as samples, from the row of blocks `first` of
+// the component on. The coefficients are 0 then.
 @PerLevel
-pub plane := (part: &frame.Component) -> Plane {
-    stride := part.wide * 8
-    mut out := Plane(stride, part.width, part.height, List.repeat(0, stride * part.high * 8))
-    mut steps: dct.Square = .repeat(Simd.splat(0))
-    for row in 0..8 { steps[row] = Simd.load(&part.steps, row * 8) }
-    half: dct.Row = Simd.splat(128)
-    zero: dct.Row = Simd.splat(0)
-    most: dct.Row = Simd.splat(255)
-    for y in 0..part.high {
-        for x in 0..part.wide {
-            at := (y * part.wide + x) * 64
+pub blocks := (
+    coefficients: &mut List(i16)
+    steps: &List(i32)
+    rows: int
+    wide: int
+    out: &mut List(u8)
+    first: int
+) {
+    stride := wide * 8
+    s0: dct.Row = Simd.load(steps, 0)
+    s1: dct.Row = Simd.load(steps, 8)
+    s2: dct.Row = Simd.load(steps, 16)
+    s3: dct.Row = Simd.load(steps, 24)
+    s4: dct.Row = Simd.load(steps, 32)
+    s5: dct.Row = Simd.load(steps, 40)
+    s6: dct.Row = Simd.load(steps, 48)
+    s7: dct.Row = Simd.load(steps, 56)
+    none: dct.Shorts = Simd.splat(0)
+    for y in 0..rows {
+        for x in 0..wide {
+            at := (y * wide + x) * 64
+            to := (first + y) * 8 * stride + x * 8
+            a: dct.Shorts = Simd.load(coefficients, at)
+            b: dct.Shorts = Simd.load(coefficients, at + 16)
+            c: dct.Shorts = Simd.load(coefficients, at + 32)
+            d: dct.Shorts = Simd.load(coefficients, at + 48)
+            low := empty(c.or(d).or(a.or(b).and(Simd(far))))
             // Where nothing but the first coefficient is there, the block is one shade.
-            if alone(&part.coefficients, at) {
-                first := int(part.coefficients[at]) * int(part.steps[0])
+            if low and empty(a.and(Simd(behind)).or(b)) {
+                value := int(coefficients[at]) * int(steps[0])
+                coefficients[at] = 0
                 // What both passes make of it, in the same rounding.
-                shade := bits.shr(first * 4 + 16 + 0x4000_0000, 5) - bits.shr(0x4000_0000, 5)
-                flat: Simd(u8, 8) = Simd.splat(u8(numbers.clamp(shade + 128, 0, 255)))
-                for row in 0..8 { flat.store(&mut out.samples, (y * 8 + row) * stride + x * 8) }
+                shade := bits.shr(value * 4 + 16 + 0x4000_0000, 5) - bits.shr(0x4000_0000, 5)
+                flat: Simd(u64, 4) = Simd.splat(
+                    u64(numbers.clamp(shade + 128, 0, 255)) * 0x0101_0101_0101_0101
+                )
+                put(out, to, stride, flat)
+                put(out, to + 4 * stride, stride, flat)
                 continue
             }
-            mut block: dct.Square = .repeat(Simd.splat(0))
-            for row in 0..8 {
-                short: Simd(i16, 8) = Simd.load(&part.coefficients, at + row * 8)
-                wide: dct.Row = short.truncate()
-                block[row] = wide *% steps[row]
+            r0 := scaled(coefficients, at, s0)
+            r1 := scaled(coefficients, at + 8, s1)
+            r2 := scaled(coefficients, at + 16, s2)
+            r3 := scaled(coefficients, at + 24, s3)
+            if low {
+                (upper, lower) := dct.inverse_low(r0, r1, r2, r3)
+                put(out, to, stride, upper.bits())
+                put(out, to + 4 * stride, stride, lower.bits())
+            } else {
+                (upper, lower) := dct.inverse(
+                    r0
+                    r1
+                    r2
+                    r3
+                    scaled(coefficients, at + 32, s4)
+                    scaled(coefficients, at + 40, s5)
+                    scaled(coefficients, at + 48, s6)
+                    scaled(coefficients, at + 56, s7)
+                )
+                put(out, to, stride, upper.bits())
+                put(out, to + 4 * stride, stride, lower.bits())
+                none.store(coefficients, at + 32)
+                none.store(coefficients, at + 48)
             }
-            samples := dct.idct(&block)
-            for row in 0..8 {
-                clamped := (samples[row] +% half).max(zero).min(most)
-                bytes: Simd(u8, 8) = clamped.truncate()
-                bytes.store(&mut out.samples, (y * 8 + row) * stride + x * 8)
-            }
+            none.store(coefficients, at)
+            none.store(coefficients, at + 16)
         }
     }
-    out
+}
+
+// The first `count` rows of blocks that are stored, as those from `first` on.
+pub rows := (part: &mut frame.Component, count: int, first: int) {
+    blocks(&mut part.coefficients, &part.steps, count, part.wide, &mut part.samples, first)
+}
+
+// All samples of a progressive file, whose scans have to come first.
+pub whole := (part: &mut frame.Component) {
+    part.samples = List.repeat(0, part.wide * part.high * 64)
+    rows(part, part.high, 0)
 }

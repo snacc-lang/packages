@@ -1,0 +1,136 @@
+use jpeg.format
+use jpeg.frame
+use jpeg.huffman
+use jpeg.pace
+use jpeg.render
+
+// Decodes the data of a scan of a sequential file, which has all of each block. One row of units
+// at a time becomes samples, so that the coefficients stay where they are fast to reach.
+
+// A block of each unit: of which component, the place of its first coefficient in the first unit
+// of a row, and how far the next unit has it.
+Spot := (part: int, first: int, step: int, dc: int, ac: int)
+
+spots := (of: &frame.Frame, scan: &frame.Scan) -> List(Spot) {
+    mut out: List(Spot) = []
+    alone := scan.alone()
+    for member in &scan.members {
+        part := &of.parts[member.part]
+        (wide, high) := { alone => (1, 1), (part.h, part.v) }
+        for j in 0..high {
+            for i in 0..wide {
+                first := (j * part.wide + i) * 64
+                out.push!(Spot(member.part, first, wide * 64, member.dc, member.ac))
+            }
+        }
+    }
+    out
+}
+
+// Why a block cannot be read.
+Wrong := Code | Size | Run {
+    str := (&self) -> str {
+        self is {
+            Code => "a code"
+            Size => "the size of a difference"
+            Run => "a run past the end of a block"
+        }
+    }
+}
+
+// A block whose coefficients are all 0, from `at` on. `last` is the first of the one before it.
+block := (
+    data: &mut huffman.Bits
+    dc: &huffman.Table
+    ac: &huffman.Table
+    out: &mut List(i16)
+    at: int
+    last: &mut int
+) -> Option(Wrong) {
+    if data.now.is_low() { data.fill!() }
+    one := data.now.step(dc)
+    mut difference := int(huffman.number(one))
+    if one == 0 {
+        size := data.symbol!(dc) is { Some(size) => size, None => return Some(Code) }
+        if size > 15 { return Some(Size) }
+        difference = data.signed!(size)
+    } else {
+        data.now = data.now.behind(huffman.size(one))
+    }
+    last = (last + difference) % 65_536
+    out[at] = i16.truncate(last)
+    // By itself, and not in `data`, it stays in registers.
+    mut now := data.now
+    mut k := 1
+    while k < 64 {
+        if now.is_low() {
+            data.now = now
+            data.fill!()
+            now = data.now
+        }
+        next := now.step(ac)
+        if next != 0 {
+            now = now.behind(huffman.size(next))
+            k += huffman.zeros(next)
+            if k > 63 {
+                if huffman.zeros(next) == huffman.over { break }
+                return Some(Run)
+            }
+            out[at + int(format.zigzag[k])] = huffman.number(next)
+            k += 1
+            continue
+        }
+        data.now = now
+        found := data.symbol!(ac) is { Some(found) => found, None => return Some(Code) }
+        size := found % 16
+        if size > 0 {
+            k += found / 16
+            if k > 63 { return Some(Run) }
+            out[at + int(format.zigzag[k])] = i16.truncate(data.signed!(size))
+            k += 1
+        } else {
+            // Sixteen zeros, as all else of no size ends the block.
+            if found / 16 != 15 { return None }
+            k += 16
+        }
+        now = data.now
+    }
+    data.now = now
+    None
+}
+
+// Decodes the scan whose data begins at `at` in `src`, and gives where it ends.
+pub decode := (
+    src: &List(u8)
+    at: int
+    of: &mut frame.Frame
+    tables: &frame.Tables
+    scan: &frame.Scan
+) -> Result(int, pace.Fault) {
+    alone := scan.alone()
+    only := &of.parts[scan.members[0].part]
+    (across, down) := { alone => (only.across, only.down), (of.across, of.down) }
+    unit := spots(of, scan)
+    mut from := pace.Pace.new(src, at, tables.interval)
+    mut last: Array(int, 3) = .repeat(0)
+    for row in 0..down {
+        for column in 0..across {
+            if from.unit!()? { last = .repeat(0) }
+            for spot in &unit {
+                // The tables that a scan needs were looked for before it began.
+                Some(dc) := &tables.dc[spot.dc] else => return Err(from.fault("no table"))
+                Some(ac) := &tables.ac[spot.ac] else => return Err(from.fault("no table"))
+                to := spot.first + column * spot.step
+                out := &mut of.parts[spot.part].coefficients
+                if block(&mut from.data, dc, ac, out, to, &mut last[spot.part]) is Some(wrong) {
+                    return Err(from.fault("{wrong} that the data cannot have"))
+                }
+            }
+        }
+        for member in &scan.members {
+            high := { alone => 1, of.parts[member.part].v }
+            render.rows(&mut of.parts[member.part], high, row * high)
+        }
+    }
+    from.finish!()
+}

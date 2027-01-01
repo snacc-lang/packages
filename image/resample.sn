@@ -1,0 +1,242 @@
+use light
+use picture.Picture
+use pixels.(Pixel, Rgba)
+use sheet
+use std.lists
+use std.numbers
+use std.parallel
+
+// Weighs rows and columns of pixels, in linear light and in lanes. Each channel goes by itself, and
+// every sum is taken in the order of its weights, so that the lanes change no bit of it.
+
+// For each place of the new side: the first old one that counts, and where its weights are.
+pub Weights := (first: List(int), start: List(int), all: List(f32)) {
+    // The most that one place has.
+    most := (&self) -> int {
+        mut out := 0
+        for i in 0..self.first.len() {
+            out = numbers.max(out, self.start[i + 1] - self.start[i])
+        }
+        out
+    }
+}
+
+Lanes := Simd(f32, 8)
+// So many rows go at once, each in a lane.
+rows := 8
+
+@Inline(Always)
+four := (from: &List(f32), at: int) -> Simd(f32, 4) { Simd.load(from, at) }
+
+// Columns of eight samples become eight rows of `out`, the first at `to` and each `stride` further.
+turned := (from: &List(f32), width: int, out: &mut List(f32), to: int, stride: int) {
+    for half in [0, 4] {
+        mut x := 0
+        while x < width {
+            at := x * 8 + half
+            (a, b) := four(from, at).zip(four(from, at + 16))
+            (c, d) := four(from, at + 8).zip(four(from, at + 24))
+            (p, q) := a.zip(c)
+            (r, s) := b.zip(d)
+            start := to + half * stride + x
+            p.store(out, start)
+            q.store(out, start + stride)
+            r.store(out, start + stride * 2)
+            s.store(out, start + stride * 3)
+            x += 4
+        }
+    }
+}
+
+// Weighs columns: `from` has eight rows, those of one pixel side by side, and so has `out`.
+@PerLevel
+along := (from: &List(f32), by: &Weights, out: &mut List(f32)) {
+    for x in 0..by.first.len() {
+        mut sum: Lanes = Simd.splat(0)
+        begin := by.start[x]
+        first := by.first[x] - begin
+        for at in begin..by.start[x + 1] {
+            sum += Simd.load(from, (first + at) * rows) * Simd.splat(by.all[at])
+        }
+        sum.store(out, x * rows)
+    }
+}
+
+// Weighs the rows of `from` that begin at `starts`, each by one of `all` from `begin` on.
+@PerLevel
+down := (
+    from: &List(f32)
+    starts: &List(int)
+    all: &List(f32)
+    begin: int
+    width: int
+    out: &mut List(f32)
+) {
+    mut x := 0
+    while x < width {
+        mut one: Lanes = Simd.splat(0)
+        mut two: Lanes = Simd.splat(0)
+        for i in 0..starts.len() {
+            weight: Lanes = Simd.splat(all[begin + i])
+            start := starts[i] + x
+            one += Simd.load(from, start) * weight
+            two += Simd.load(from, start + 8) * weight
+        }
+        one.store(out, x)
+        two.store(out, x + 8)
+        x += 16
+    }
+}
+
+// One channel of 8 bits of a row of words, `by` bits up, in linear light.
+lit := (
+    words: &List(u32)
+    width: int
+    by: int
+    values: &List(f32)
+    out: &mut List(f32)
+    lane: int
+) {
+    for x in 0..width {
+        out[x * rows + lane] = values[int(bits.and(bits.shr(words[x], by), 0xFF))]
+    }
+}
+
+// Brings rows of pixels into linear light, the colors times alpha, each channel by itself.
+Loader(P) := (
+    from: &Picture(P)
+    decoder: &light.Decoder
+    // How many channels there are beside alpha, and whether there is one.
+    colors: int
+    alpha: bool
+    words: List(u32)
+    // For each channel eight rows, those of one pixel side by side.
+    columns: List(List(f32))
+)
+Loader(P: Pixel) {
+    new := (from: &Picture(P), decoder: &light.Decoder) -> Loader(P) {
+        layout := P.layout()
+        colors := { layout.color => 3, 1 }
+        count := { layout.alpha => colors + 1, colors }
+        plain := layout.depth == 8
+        words: List(u32) = List.repeat(0, { plain => from.width, 0 })
+        columns: List(List(f32)) = List.repeat(List.repeat(0, from.width * rows), count)
+        Loader(from, decoder, colors, layout.alpha, words, columns)
+    }
+    // Row `y` of the picture as lane `lane`.
+    load! := (&mut self, y: int, lane: int) {
+        width := self.from.width
+        plain := self.words.len() > 0
+        if plain { sheet.words(&self.from.pixels, y * width, width, &mut self.words) }
+        if plain and not self.alpha {
+            for c in 0..self.colors {
+                lit(&self.words, width, c * 8, &self.decoder.values, &mut self.columns[c], lane)
+            }
+            return
+        }
+        for x in 0..width {
+            pixel := self.from.pixels[y * width + x].rgba()
+            at := x * rows + lane
+            alpha := { self.alpha => f32(pixel.a) / 65_535, 1 }
+            self.columns[0][at] = self.decoder.of(pixel.r) * alpha
+            if self.colors == 3 {
+                self.columns[1][at] = self.decoder.of(pixel.g) * alpha
+                self.columns[2][at] = self.decoder.of(pixel.b) * alpha
+            }
+            if self.alpha { self.columns[self.colors][at] = alpha }
+        }
+    }
+}
+
+// `across` and `vertical` have the weights for the width and the height of the new picture, whose
+// rows are made in `cores` parts at the same time.
+pub resampled(P: Pixel) := (
+    from: &Picture(P)
+    across: &Weights
+    vertical: &Weights
+    curve: light.Curve
+    cores: int
+) -> Picture(P) {
+    width := across.first.len()
+    height := vertical.first.len()
+    decoder := light.Decoder.new(P.layout().depth, curve)
+    parts := numbers.clamp(cores, 1, height)
+    parts == 1 => Picture(width, height, part(from, &decoder, across, vertical, curve, 0, height))
+    mut ranges: List((int, int)) = []
+    for i in 0..parts { ranges.push!((i * height / parts, (i + 1) * height / parts)) }
+    made := parallel.map(&ranges, (range) {
+        (first, end) := range
+        part(from, &decoder, across, vertical, curve, first, end)
+    })
+    mut out: List(P) = []
+    out.reserve!(width * height)
+    for one in &made { out.extend!(one) }
+    Picture(width, height, out)
+}
+
+// The rows of the new picture from `first` up to `end`.
+part(P: Pixel) := (
+    from: &Picture(P)
+    decoder: &light.Decoder
+    across: &Weights
+    vertical: &Weights
+    curve: light.Curve
+    first: int
+    end: int
+) -> List(P) {
+    width := across.first.len()
+    mut loader := Loader.new(from, decoder)
+    channels := loader.columns.len()
+    stride := (width + 15) / 16 * 16
+    // The rows that are still needed, each in the place of one that no longer is.
+    kept := (vertical.most() + rows - 1) / rows * rows + rows
+    mut columns: List(f32) = List.repeat(0, stride * rows)
+    mut ring: List(List(f32)) = List.repeat(List.repeat(0, stride * kept), channels)
+    mut sums: List(List(f32)) = List.repeat(List.repeat(0, stride), channels)
+    mut line: List(List(u16)) = List.repeat(List.repeat(0, stride), channels)
+    // What the weights of one place come to, which is close to 1, is the alpha of a pixel without.
+    mut whole: List(f32) = List.repeat(0, stride)
+    for x in 0..width {
+        for at in across.start[x]..across.start[x + 1] { whole[x] += across.all[at] }
+    }
+    mut alphas: List(f32) = List.repeat(0, stride)
+    mut shown: List(u16) = List.repeat(0, stride)
+    mut scratch := light.Scratch.new(stride)
+    mut out: List(P) = []
+    out.reserve!(width * (end - first))
+    mut loaded := vertical.first[first] / rows * rows
+    for y in first..end {
+        begin := vertical.start[y]
+        count := vertical.start[y + 1] - begin
+        while loaded < vertical.first[y] + count {
+            for lane in 0..numbers.min(rows, from.height - loaded) {
+                loader.load!(loaded + lane, lane)
+            }
+            for c in 0..channels {
+                along(&loader.columns[c], across, &mut columns)
+                turned(&columns, width, &mut ring[c], (loaded % kept) * stride, stride)
+            }
+            loaded += rows
+        }
+        mut starts: List(int) = []
+        for i in 0..count { starts.push!(((vertical.first[y] + i) % kept) * stride) }
+        for c in 0..channels {
+            down(&ring[c], &starts, &vertical.all, begin, width, &mut sums[c])
+        }
+        if loader.alpha {
+            light.alphas(&sums[channels - 1], width, &mut shown)
+        } else {
+            down(&whole, &List.repeat(0, count), &vertical.all, begin, width, &mut alphas)
+            light.alphas(&alphas, width, &mut shown)
+        }
+        for c in 0..loader.colors {
+            by := { loader.alpha => &sums[channels - 1], &alphas }
+            scratch.samples!(&sums[c], by, width, curve, &mut line[c])
+        }
+        last := loader.colors - 1
+        for x in 0..width {
+            out.push!(P.of(Rgba(line[0][x], line[last / 2][x], line[last][x], shown[x])))
+        }
+    }
+    out
+}

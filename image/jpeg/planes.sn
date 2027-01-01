@@ -1,0 +1,96 @@
+use jpeg.ycc
+use picture.Picture
+use pixels.Pixel
+use sheet
+use std.numbers
+
+// The samples of a picture for one row of units at a time, from its pixels to what the blocks take.
+
+// Behind the last row of a plane there is room for a register.
+spare := 32
+
+// A component: its rows are `stride` samples apart, which is what its blocks take.
+pub Plane := (stride: int, samples: List(u8)) {
+    // `wide` samples of a picture become one.
+    new := (width: int, wide: int, high: int) -> Plane {
+        stride := ((width + wide - 1) / wide + 7) / 8 * 8
+        Plane(stride, List.repeat(0, stride * high + spare))
+    }
+}
+
+// `across` and `down` are how many pixels a sample of a color stands for. `blues` and `reds` hold
+// the color of each pixel where that is more than one.
+pub Planes := (
+    across: int
+    down: int
+    line: List(u32)
+    light: Plane
+    blue: Plane
+    red: Plane
+    blues: List(u8)
+    reds: List(u8)
+) {
+    pub new := (width: int, color: bool, across: int, down: int) -> Planes {
+        padded := (width + 15) / 16 * 16 + spare
+        light := Plane.new(width, 1, down * 8)
+        shade := Plane.new({ color => width, 0 }, across, 8)
+        whole: List(u8) = List.repeat(0, { across > 1 => padded * down * 8, 0 })
+        line: List(u32) = List.repeat(0, padded)
+        Planes(across, down, line, light, shade.copy(), shade, whole.copy(), whole)
+    }
+    // The component with this number.
+    pub plane := (&self, at: int) -> &Plane {
+        { at == 0 => &self.light, at == 1 => &self.blue, &self.red }
+    }
+    // Takes the pixels of the unit row `row`. What is behind the last pixel and the last row is
+    // like those, and the rows of a color with fewer samples repeat the last of their own.
+    pub load!(P: Pixel) := (&mut self, from: &Picture(P), row: int) {
+        width := from.width
+        padded := self.line.len()
+        high := self.down * 8
+        first := row * high
+        for y in 0..high {
+            start := numbers.min(first + y, from.height - 1) * width
+            sheet.words(&from.pixels, start, width, &mut self.line)
+            end := self.line[width - 1]
+            for x in width..padded { self.line[x] = end }
+            to := y * self.light.stride
+            if self.blue.stride == 0 {
+                for x in 0..self.light.stride {
+                    self.light.samples[to + x] = u8.truncate(self.line[x])
+                }
+            } else if self.across == 1 {
+                ycc.split(
+                    &self.line
+                    width
+                    &mut self.light.samples
+                    to
+                    &mut self.blue.samples
+                    &mut self.red.samples
+                    to
+                )
+            } else {
+                ycc.split(
+                    &self.line
+                    width
+                    &mut self.light.samples
+                    to
+                    &mut self.blues
+                    &mut self.reds
+                    y * padded
+                )
+            }
+        }
+        if self.across == 1 or self.blue.stride == 0 { return }
+        last := (from.height - 1) / self.down
+        stride := self.blue.stride
+        for y in 0..8 {
+            source := numbers.min(row * 8 + y, last) * self.down
+            one := (source - first) * padded
+            two := (numbers.min(source + self.down - 1, from.height - 1) - first) * padded
+            square := self.down == 2
+            ycc.halved(&self.blues, one, two, square, stride, &mut self.blue.samples, y * stride)
+            ycc.halved(&self.reds, one, two, square, stride, &mut self.red.samples, y * stride)
+        }
+    }
+}

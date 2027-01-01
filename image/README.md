@@ -60,6 +60,8 @@ PNG options are `interlaced`, `form` to store the pixels another way (such as `i
 
 Resizing and drawing work in linear light, so half black and half white is 188 and not 128. Give `.Linear` for samples that are not sRGB, such as heights or masks. Gray from color weighs red, green and blue as JPEG does.
 
+`pic.resized(800, 600, cores = 8)` shares the work among 8 threads and gives the same picture. Without it everything here stays on one core.
+
 Nothing is applied without being asked: gamma and the Exif orientation are reported, and the samples are those of the file.
 
 ## Files that you do not trust

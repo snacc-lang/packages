@@ -1,21 +1,21 @@
 use cursor
 use jpeg.format
+use jpeg.order
+use std.encoding.binary
 use std.numbers
 
 // Writes coefficients with the Huffman codes of the standard.
 
-// For each symbol its code, and how long it is.
-pub Codes := (code: List(int), size: List(int))
+// For each symbol its code, and in the lowest byte how long it is.
+pub Codes := (words: List(u32))
 
 pub codes := (from: &format.Lengths) -> Codes {
-    mut out := Codes(List.repeat(0, 256), List.repeat(0, 256))
-    mut code := 0
+    mut out := Codes(List.repeat(0, 256))
+    mut code: u32 = 0
     mut at := 0
     for length in 1..=16 {
         for _ in 0..int(from.counts[length - 1]) {
-            symbol := int(from.symbols[at])
-            out.code[symbol] = code
-            out.size[symbol] = length
+            out.words[int(from.symbols[at])] = code * 0x100 + u32(length)
             code += 1
             at += 1
         }
@@ -24,53 +24,114 @@ pub codes := (from: &format.Lengths) -> Codes {
     out
 }
 
-pub Writer := (out: List(u8), held: u64, count: int) {
-    pub new := (out: List(u8)) -> Writer { Writer(out, 0, 0) }
-    // The low `size` bits of `value`, at most 16. A byte `FF` of data gets a 0 behind it.
-    put! := (&mut self, value: int, size: int) {
-        mask := bits.shl(1, size) - 1
-        self.held = bits.or(bits.shl(self.held, size), u64.truncate(bits.and(value, mask)))
-        self.count += size
-        while self.count >= 8 {
-            self.count -= 8
-            byte := u8.truncate(bits.shr(self.held, self.count))
-            self.out.push!(byte)
-            if byte == 0xFF { self.out.push!(0) }
+// The most bytes that a block takes: 64 codes of 16 bits with a number of 11 behind each, and a 0
+// behind each byte `FF`.
+pub most := 64 * 27 / 8 * 2
+
+// The bits that wait for a whole word, the last of them lowest, and how many there are. Less than
+// 32 between two symbols.
+Held := (bits: u64, count: int) {
+    @Inline(Always)
+    with := (self, value: u64, size: int) -> Held {
+        Held(bits.or(bits.shl(self.bits, size), value), self.count + size)
+    }
+    @Inline(Always)
+    symbol := (self, code: u32) -> Held {
+        self.with(u64(bits.shr(code, 8)), int(bits.and(code, 0xFF)))
+    }
+    // A run of `zeros` and then `value`, as one symbol and the bits of the value.
+    @Inline(Always)
+    coded := (self, table: &Codes, zeros: int, value: int) -> Held {
+        size := 64 - numbers.leading_zeros({ value < 0 => -value, value })
+        after := self.symbol(table.words[zeros * 16 + size])
+        // Of a negative number the bits are those of one less.
+        number := { value < 0 => value - 1, value }
+        after.with(u64.truncate(bits.and(number, bits.shl(1, size) - 1)), size)
+    }
+}
+
+// `out` is filled up to `len`, and has room behind it.
+pub Writer := (out: List(u8), len: int, held: Held) {
+    pub new := (out: List(u8)) -> Writer {
+        len := out.len()
+        Writer(out, len, Held(0, 0))
+    }
+    // Makes room for `count` blocks, and for what is left in the end.
+    pub reserve! := (&mut self, count: int) {
+        need := self.len + count * most + 16
+        if need > self.out.len() {
+            // By a half at least, so that it seldom happens.
+            size := numbers.max(need, self.len / 2 * 3)
+            self.out.extend!(&List.repeat(0, size - self.out.len()))
+        }
+    }
+    // The first 32 of the bits that are held. A byte `FF` of data gets a 0 behind it.
+    flush! := (&mut self, held: Held) -> Held {
+        left := held.count - 32
+        word := u32.truncate(bits.shr(held.bits, left))
+        none := bits.not(word)
+        if bits.and(bits.and(none -% 0x0101_0101, word), 0x8080_8080) == 0 {
+            binary.put(&mut self.out, self.len, word, .Big)
+            self.len += 4
+            return Held(held.bits, left)
+        }
+        for i in 0..4 { self.byte!(u8.truncate(bits.shr(word, 24 - i * 8))) }
+        Held(held.bits, left)
+    }
+    byte! := (&mut self, byte: u8) {
+        self.out[self.len] = byte
+        self.len += 1
+        if byte == 0xFF {
+            self.out[self.len] = 0
+            self.len += 1
         }
     }
     // The last byte is filled with ones.
     pub finish := (self) -> List(u8) {
         mut last := self
-        if last.count > 0 { last.put!(0x7F, 8 - last.count) }
+        Held(held, count) := last.held
+        rest := (8 - count % 8) % 8
+        all := bits.or(bits.shl(held, rest), u64(bits.shl(1, rest) - 1))
+        for i in 0..(count + rest) / 8 {
+            last.byte!(u8.truncate(bits.shr(all, count + rest - 8 - i * 8)))
+        }
+        last.out.truncate!(last.len)
         replace(&mut last.out, [])
     }
-    // A run of `zeros` and then `value`, as one symbol and the bits of the value.
-    value! := (&mut self, table: &Codes, zeros: int, value: int) {
-        magnitude := { value < 0 => -value, value }
-        size := 64 - numbers.leading_zeros(magnitude)
-        symbol := zeros * 16 + size
-        self.put!(table.code[symbol], table.size[symbol])
-        if size > 0 { self.put!({ value < 0 => value - 1, value }, size) }
-    }
-    // A block of quantized coefficients, row by row. `last` is the first one of the block before
-    // it of the same component.
-    pub block! := (&mut self, coefficients: &List(i16), last: int, dc: &Codes, ac: &Codes) {
-        self.value!(dc, 0, int(coefficients[0]) - last)
-        mut zeros := 0
-        for k in 1..64 {
-            value := int(coefficients[int(format.zigzag[k])])
-            if value == 0 {
-                zeros += 1
-                continue
-            }
+    // The block whose coefficients begin at `from`, row by row. `seen` has a bit for each that is
+    // not 0. `last` is the first one of the block before it of the same component.
+    pub block! := (
+        &mut self
+        coefficients: &List(i16)
+        from: int
+        seen: u64
+        last: int
+        dc: &Codes
+        ac: &Codes
+    ) {
+        mut held := self.held.coded(dc, 0, int(coefficients[from]) - last)
+        if held.count >= 32 { held = self.flush!(held) }
+        // The first one is written.
+        mut rest := bits.and(order.filed(seen), bits.not(1))
+        mut next := 1
+        while rest != 0 {
+            k := numbers.trailing_zeros(rest)
+            rest = bits.and(rest, rest -% 1)
+            mut zeros := k - next
             while zeros > 15 {
-                self.put!(ac.code[0xF0], ac.size[0xF0])
+                held = held.symbol(ac.words[0xF0])
+                if held.count >= 32 { held = self.flush!(held) }
                 zeros -= 16
             }
-            self.value!(ac, zeros, value)
-            zeros = 0
+            held = held.coded(ac, zeros, int(coefficients[from + int(format.zigzag[k])]))
+            if held.count >= 32 { held = self.flush!(held) }
+            next = k + 1
         }
-        if zeros > 0 { self.put!(ac.code[0], ac.size[0]) }
+        if next < 64 {
+            held = held.symbol(ac.words[0])
+            if held.count >= 32 { held = self.flush!(held) }
+        }
+        self.held = held
     }
 }
 

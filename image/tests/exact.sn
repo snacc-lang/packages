@@ -1,0 +1,166 @@
+use image
+use std.compress
+use std.encoding.binary
+use std.hash.crc32
+use std.lists
+
+// What is written and what resizing makes has to stay the same to the byte, on every machine and
+// whatever the lanes do. The sums are those of the first version, whose JPEG files were the ones
+// that `cjpeg` writes.
+
+// Shapes with soft and hard edges and some noise, the same on every run.
+drawn(P: image.Pixel) := (width: int, height: int) -> image.Picture(P) {
+    mut out: List(P) = []
+    mut noise := 12_345
+    for y in 0..height {
+        for x in 0..width {
+            noise = (noise * 1_103_515_245 + 12_345) % 0x8000_0000
+            hard := { (x / 5 + y / 7) % 3 == 0 => 50_000, 9_000 }
+            r := (x * 900 + hard + (noise / 65_536) % 2_000) % 65_536
+            g := (y * 1_500 + hard + (noise / 4_096) % 3_000) % 65_536
+            b := ((x + y) * 700 + (noise / 256) % 40_000) % 65_536
+            a := { (x + y) % 4 == 0 => 65_535, (x * y * 999) % 65_536 }
+            out.push!(P.of(image.Rgba(u16(r), u16(g), u16(b), u16(a))))
+        }
+    }
+    image.Picture(width, height, out)
+}
+
+// The rows of a PNG file without anything but pixels, each behind its filter. How well they are
+// packed is up to `std`.
+rows := (file: &List(u8)) -> List(u8) {
+    // Behind the signature and `IHDR`.
+    size: u32 = binary.read(file, 33, .Big)
+    packed := file.slice(41, 41 + int(size))
+    compress.unpack(&packed, .Zlib).or([])
+}
+
+// The sum of a format over pictures of all widths to 35 and some heights, where registers end.
+sum(P: image.Pixel) := (as: image.Format, _: Option(P)) -> u32 {
+    mut all: List(u8) = []
+    for width in 1..36 {
+        for height in [1, 2, 8, 9, 17] {
+            pic: image.Picture(P) = drawn(width, height)
+            image.print(&pic, as.copy()) is {
+                Ok(bytes) => all.extend!(&{ as is Png(_) => rows(&bytes), bytes })
+                Err(why) => all.push_str!("{why}")
+            }
+        }
+    }
+    crc32.of(&all)
+}
+
+rgb: Option(image.Rgb(u8)) = None
+rgba: Option(image.Rgba(u8)) = None
+gray: Option(image.Gray(u8)) = None
+deep: Option(image.Rgba(u16)) = None
+
+test "JPEG files" {
+    mut sums: List(u32) = []
+    for quality in [1, 30, 75, 92, 100] {
+        for chroma in &[image.Chroma.Full, .Half, .Quarter] {
+            as := image.Format.Jpeg((quality = quality, chroma = chroma.copy()))
+            sums.push!(sum(as, rgb))
+        }
+        sums.push!(sum(.Jpeg((quality = quality)), gray))
+    }
+    sums == [
+        1032618985
+        3793625197
+        2757633189
+        2762529820
+        2434669289
+        3916281156
+        3093493635
+        2604471808
+        938413523
+        814268358
+        1626008092
+        424296379
+        1873552230
+        402791694
+        3656174596
+        324927200
+        3912791699
+        3365281251
+        519552083
+        2528491140
+    ]
+}
+
+test "the other files" {
+    sums := [
+        sum(.Png(), rgb)
+        sum(.Png(), rgba)
+        sum(.Png(), gray)
+        sum(.Png(), deep)
+        sum(.Png((interlaced = True)), rgb)
+        sum(.Qoi, rgb)
+        sum(.Qoi, rgba)
+        sum(.Qoi, gray)
+        sum(.Bmp, rgb)
+        sum(.Pnm, rgb)
+    ]
+    sums == [
+        584205298
+        4208095531
+        2248524475
+        3336826343
+        4204502230
+        3075470251
+        1076935318
+        1318780932
+        728752682
+        2360386513
+    ]
+}
+
+resized(P: image.Pixel) := (curve: image.Curve, _: Option(P)) -> u32 {
+    mut all: List(u8) = []
+    for filter in &[image.Filter.Box, .Triangle, .CatmullRom, .Mitchell, .Lanczos] {
+        for (from, to) in [((31, 17), (15, 8)), ((31, 17), (64, 33)), ((9, 40), (40, 3))] {
+            (width, height) := from
+            (wide, high) := to
+            pic: image.Picture(P) = drawn(width, height)
+            for pixel in &pic.resized(wide, high, filter.copy(), curve.copy()).pixels {
+                c := pixel.rgba()
+                for v in [c.r, c.g, c.b, c.a] {
+                    all.push!(u8.truncate(v / 256))
+                    all.push!(u8.truncate(v))
+                }
+            }
+        }
+    }
+    crc32.of(&all)
+}
+
+test "the same on several cores" {
+    pic: image.Picture(image.Rgba(u8)) = drawn(61, 47)
+    mut same := True
+    for (width, height) in [(30, 23), (200, 90), (7, 1), (61, 200)] {
+        alone := pic.resized(width, height)
+        for cores in [0, 2, 3, 64] {
+            if pic.resized(width, height, cores = cores) != alone { same = False }
+        }
+    }
+    same
+}
+
+test "resized pictures" {
+    sums := [
+        resized(.Srgb, rgb)
+        resized(.Srgb, rgba)
+        resized(.Srgb, gray)
+        resized(.Srgb, deep)
+        resized(.Linear, rgba)
+        resized(.Linear, deep)
+    ]
+    sums == [
+        1212137192
+        3940207244
+        473493794
+        2948594580
+        3993683914
+        3766718134
+    ]
+}

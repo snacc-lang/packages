@@ -44,87 +44,173 @@ pub Sheet := (width: int, height: int, layout: Layout, data: List(u8)) {
             Err(unfit("transparency does not fit: draw the picture on a background first"))
         Ok(self.without_alpha())
     }
-    // The usual pixels take their bytes as they are, which is several times faster than going
-    // through
-    // 16 bits. False where the samples have to be converted.
-    direct(P) := (&self, out: &mut List(P)) -> bool {
-        self.layout.depth != 8 => False
-        data := &self.data
-        count := self.width * self.height
-        color := self.layout.color
-        alpha := self.layout.alpha
-        P is {
-            Rgb(u8) => {
-                if not color or alpha { return False }
-                for i in 0..count { out.push!(Rgb(data[i * 3], data[i * 3 + 1], data[i * 3 + 2])) }
-            }
-            Rgba(u8) => {
-                if not color or not alpha { return False }
-                for i in 0..count {
-                    out.push!(Rgba(data[i * 4], data[i * 4 + 1], data[i * 4 + 2], data[i * 4 + 3]))
-                }
-            }
-            Gray(u8) => {
-                if color or alpha { return False }
-                for i in 0..count { out.push!(Gray(data[i])) }
-            }
-            _ => return False
-        }
-        True
-    }
     pub picture(P: Pixel) := (&self) -> Picture(P) {
         count := self.width * self.height
         mut out: List(P) = []
         out.reserve!(count)
-        self.direct(&mut out) => Picture(self.width, self.height, out)
-        data := &self.data
-        color := self.layout.color
-        alpha := self.layout.alpha
-        if self.layout.depth == 8 {
-            if color and alpha {
-                for i in 0..count {
-                    at := i * 4
-                    out.push!(P.of(Rgba(
-                        u16(data[at]) * 257
-                        u16(data[at + 1]) * 257
-                        u16(data[at + 2]) * 257
-                        u16(data[at + 3]) * 257
-                    )))
-                }
-            } else if color {
-                for i in 0..count {
-                    at := i * 3
-                    out.push!(P.of(Rgba(
-                        u16(data[at]) * 257
-                        u16(data[at + 1]) * 257
-                        u16(data[at + 2]) * 257
-                        65_535
-                    )))
-                }
-            } else if alpha {
-                for i in 0..count {
-                    v := u16(data[i * 2]) * 257
-                    out.push!(P.of(Rgba(v, v, v, u16(data[i * 2 + 1]) * 257)))
-                }
-            } else {
-                for i in 0..count {
-                    v := u16(data[i]) * 257
-                    out.push!(P.of(Rgba(v, v, v, 65_535)))
-                }
-            }
-        } else {
-            channels := self.layout.channels()
-            word := (at: int) -> u16 { u16(data[at]) * 256 + u16(data[at + 1]) }
+        add(&self.data, 0, count, &self.layout, &mut out)
+        Picture(self.width, self.height, out)
+    }
+}
+
+// Adds `count` pixels to `out` whose samples begin at `from`.
+pub add(P: Pixel) := (
+    data: &List(u8)
+    from: int
+    count: int
+    layout: &Layout
+    out: &mut List(P)
+) {
+    direct(data, from, count, layout, out) => return
+    color := layout.color
+    alpha := layout.alpha
+    if layout.depth == 8 {
+        step := layout.channels()
+        for i in 0..count {
+            at := from + i * step
+            r := u16(data[at]) * 257
+            g := { color => u16(data[at + 1]) * 257, r }
+            b := { color => u16(data[at + 2]) * 257, r }
+            a := { alpha => u16(data[at + step - 1]) * 257, 65_535 }
+            out.push!(P.of(Rgba(r, g, b, a)))
+        }
+        return
+    }
+    step := layout.channels() * 2
+    word := (at: int) -> u16 { u16(data[at]) * 256 + u16(data[at + 1]) }
+    for i in 0..count {
+        at := from + i * step
+        r := word(at)
+        g := { color => word(at + 2), r }
+        b := { color => word(at + 4), r }
+        a := { alpha => word(at + step - 2), 65_535 }
+        out.push!(P.of(Rgba(r, g, b, a)))
+    }
+}
+
+// The usual pixels take their bytes as they are, which is several times faster than going through
+// 16 bits. False where the samples have to be converted.
+direct(P) := (
+    data: &List(u8)
+    from: int
+    count: int
+    layout: &Layout
+    out: &mut List(P)
+) -> bool {
+    layout.depth != 8 => False
+    P is {
+        Rgb(u8) => {
+            if not layout.color or layout.alpha { return False }
             for i in 0..count {
-                at := i * channels * 2
-                r := word(at)
-                g := { color => word(at + 2), r }
-                b := { color => word(at + 4), r }
-                a := { alpha => word(at + channels * 2 - 2), 65_535 }
-                out.push!(P.of(Rgba(r, g, b, a)))
+                at := from + i * 3
+                out.push!(Rgb(data[at], data[at + 1], data[at + 2]))
             }
         }
-        Picture(self.width, self.height, out)
+        Rgba(u8) => {
+            if not layout.color or not layout.alpha { return False }
+            for i in 0..count {
+                at := from + i * 4
+                out.push!(Rgba(data[at], data[at + 1], data[at + 2], data[at + 3]))
+            }
+        }
+        Gray(u8) => {
+            if layout.color or layout.alpha { return False }
+            for i in 0..count { out.push!(Gray(data[from + i])) }
+        }
+        _ => return False
+    }
+    True
+}
+
+@Inline(Always)
+byte := (word: u32, at: int) -> u8 { u8.truncate(bits.shr(word, at * 8)) }
+
+// Adds the first `count` pixels of a line, as `words` makes them.
+pub add_words(P: Pixel) := (line: &List(u32), count: int, out: &mut List(P)) {
+    P is {
+        Rgb(u8) => {
+            for i in 0..count {
+                word := line[i]
+                out.push!(Rgb(byte(word, 0), byte(word, 1), byte(word, 2)))
+            }
+        }
+        Rgba(u8) => {
+            for i in 0..count {
+                word := line[i]
+                out.push!(Rgba(byte(word, 0), byte(word, 1), byte(word, 2), byte(word, 3)))
+            }
+        }
+        _ => {
+            for i in 0..count {
+                word := line[i]
+                out.push!(P.of(Rgba(
+                    byte(word, 0).deep()
+                    byte(word, 1).deep()
+                    byte(word, 2).deep()
+                    byte(word, 3).deep()
+                )))
+            }
+        }
+    }
+}
+
+// Whether a format that has 8 bits only, and alpha only if `alpha`, holds a picture. Nothing is
+// rounded away.
+pub fits(P: Pixel) := (from: &Picture(P), kind: Kind, alpha: bool) -> Result((), Error) {
+    unfit := (what: str) -> Error { Error(Some(kind.copy()), -1, Unfit(what)) }
+    checked(from)
+    layout := P.layout()
+    layout.depth != 8 =>
+        Err(unfit("16-bit samples do not fit: convert the picture to 8 bits first"))
+    alpha or not layout.alpha => Ok(())
+    for pixel in &from.pixels {
+        if pixel.rgba().a < 0xFF00 {
+            return Err(unfit("transparency does not fit: draw the picture on a background first"))
+        }
+    }
+    Ok(())
+}
+
+checked(P) := (from: &Picture(P)) {
+    if from.pixels.len() != from.width * from.height {
+        panic("a picture of {from.width} by {from.height} has {from.pixels.len()} pixels")
+    }
+}
+
+@Inline(Always)
+joined := (r: u8, g: u8, b: u8, a: u8) -> u32 {
+    bits.or(
+        bits.or(u32(r), bits.shl(u32(g), 8))
+        bits.or(bits.shl(u32(b), 16), bits.shl(u32(a), 24))
+    )
+}
+
+// The pixels from `from` on as words: red in the lowest byte, then green, blue and alpha. `out` has
+// room for them.
+pub words(P: Pixel) := (pixels: &List(P), from: int, count: int, out: &mut List(u32)) {
+    P is {
+        Rgb(u8) => {
+            for i in 0..count {
+                p := &pixels[from + i]
+                out[i] = joined(p.r, p.g, p.b, 255)
+            }
+        }
+        Rgba(u8) => {
+            for i in 0..count {
+                p := &pixels[from + i]
+                out[i] = joined(p.r, p.g, p.b, p.a)
+            }
+        }
+        Gray(u8) => {
+            for i in 0..count { out[i] = u32(pixels[from + i].v) * 0x1_0101 + 0xFF00_0000 }
+        }
+        _ => {
+            for i in 0..count {
+                c := pixels[from + i].rgba()
+                high := (v: u16) -> u8 { u8.truncate(bits.shr(v, 8)) }
+                out[i] = joined(high(c.r), high(c.g), high(c.b), high(c.a))
+            }
+        }
     }
 }
 
@@ -154,9 +240,7 @@ plain(P) := (pixels: &List(P), out: &mut List(u8)) -> bool {
 
 pub of(P: Pixel) := (from: &Picture(P)) -> Sheet {
     layout := P.layout()
-    if from.pixels.len() != from.width * from.height {
-        panic("a picture of {from.width} by {from.height} has {from.pixels.len()} pixels")
-    }
+    checked(from)
     mut data: List(u8) = []
     data.reserve!(from.pixels.len() * layout.channels() * layout.depth / 8)
     wide := layout.depth == 16

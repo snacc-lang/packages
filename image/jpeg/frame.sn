@@ -19,7 +19,11 @@ pub Component := (
     height: int
     // Taken from the table when the first scan of the component comes.
     steps: List(i32)
+    // Of all blocks in a progressive file, and of one row of units in a sequential one, which
+    // become samples at once.
     coefficients: List(i16)
+    // `wide` times 8 in each row.
+    samples: List(u8)
     // Bit 0 once a scan has brought the first coefficient.
     seen: bool
     last: int
@@ -50,4 +54,7 @@ pub Member := (part: int, dc: int, ac: int)
 
 // The coefficients `from..=to` that a scan brings, and with `high` above 0 only one more bit of
 // them, the bit `low`.
-pub Scan := (members: List(Member), from: int, to: int, high: int, low: int)
+pub Scan := (members: List(Member), from: int, to: int, high: int, low: int) {
+    // Whether it goes block by block through one component, and not unit by unit.
+    pub alone := (&self) -> bool { self.members.len() == 1 }
+}

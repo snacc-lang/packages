@@ -1,15 +1,38 @@
 use cursor
-use pixels.Layout
+use picture.Picture
+use pixels.(Layout, Pixel)
 use problem.(Error, Limits)
-use sheet.Sheet
+use sheet
+use std.encoding.binary
+use std.numbers
 
 // QOI, "the quite OK image format": one pass, no tables, RGB and RGBA of 8 bits.
 
 ending: List(u8) = [0, 0, 0, 0, 0, 0, 0, 1]
 
-// Where a color is kept among the 64 that were seen last.
-slot := (r: u8, g: u8, b: u8, a: u8) -> int {
-    (int(r) * 3 + int(g) * 5 + int(b) * 7 + int(a) * 11) % 64
+// A pixel is one word here: red in the lowest byte, then green, blue and alpha.
+opaque: u32 = 0xFF00_0000
+
+// Where a color is kept among the 64 that were seen last: red * 3 + green * 5 + blue * 7 +
+// alpha * 11, the lowest 6 bits of it. With room between the channels, one product makes all four
+// and their sum, which is its highest byte.
+@Inline(Always)
+slot := (pixel: u32) -> int {
+    word := u64(pixel)
+    apart := bits.and(bits.or(word, bits.shl(word, 32)), 0xFF00_FF00_00FF_00FF)
+    int.truncate(bits.shr(apart *% 0x0300_0700_0005_000B, 56)) % 64
+}
+
+// Each channel but alpha so much further, by itself and around 256.
+@Inline(Always)
+moved := (pixel: u32, r: int, g: int, b: int) -> u32 {
+    part := (v: int) -> u32 { bits.and(u32.truncate(v), 0xFF) }
+    outer := bits.and(pixel, 0xFF_00FF) + part(r) + bits.shl(part(b), 16)
+    inner := bits.and(pixel, 0xFF00) + bits.shl(part(g), 8)
+    bits.or(
+        bits.or(bits.and(outer, 0xFF_00FF), bits.and(inner, 0xFF00))
+        bits.and(pixel, opaque)
+    )
 }
 
 // Width, height and layout, as the first 14 bytes say them.
@@ -25,128 +48,176 @@ pub head := (src: &List(u8)) -> Result((int, int, Layout), Error) {
     Ok((width, height, Layout(True, channels == 4, 8)))
 }
 
-pub read := (src: &List(u8), limits: &Limits) -> Result(Sheet, Error) {
+// So many pixels are made before they go into the picture, or so many at most are written at once.
+batch := 4096
+// The longest run.
+longest := 62
+
+// How many bytes the operation takes that begins with this byte.
+@Inline(Always)
+size := (op: int) -> int { op is { 0xFE => 4, 0xFF => 5, _ => { op / 64 == 2 => 2, 1 } } }
+
+pub read(P: Pixel) := (src: &List(u8), limits: &Limits) -> Result(Picture(P), Error) {
     (width, height, layout) := head(src)?
     mut from := cursor.Cursor(src, 14, .Qoi)
-    channels := layout.channels()
-    limits.room(width, height, channels).map_err((why) { from.fail(why) })?
+    limits.room(width, height, layout.channels()).map_err((why) { from.fail(why) })?
     count := width * height
     // One byte stands for 62 pixels at most, so a size that the file cannot fill is a lie.
-    count / 62 > from.left() => Err(from.fail(.Truncated("the pixels")))
-    mut out: List(u8) = []
-    out.reserve!(count * channels)
+    count / longest > from.left() => Err(from.fail(.Truncated("the pixels")))
+    mut out: List(P) = []
+    out.reserve!(count)
+    mut line: List(u32) = List.repeat(0, batch + longest)
+    mut filled := 0
     mut seen: Array(u32, 64) = .repeat(0)
-    mut r: u8 = 0
-    mut g: u8 = 0
-    mut b: u8 = 0
-    mut a: u8 = 255
+    mut pixel := opaque
+    // A file without alpha may still say one, which counts only for what was seen.
+    shown: u32 = { layout.alpha => 0, opaque }
     mut done := 0
+    mut at := from.at
     while done < count {
-        op := from.byte!("the pixels")?
+        if at + 5 > src.len() {
+            from.at = at
+            op := from.byte!("the pixels")?
+            _ = from.take!(size(op) - 1, "the pixels")?
+        }
+        op := int(src[at])
         mut run := 1
-        if op == 0xFE or op == 0xFF {
-            at := from.take!({ op == 0xFF => 4, 3 }, "the pixels")?
-            r = src[at]
-            g = src[at + 1]
-            b = src[at + 2]
-            if op == 0xFF { a = src[at + 3] }
-        } else if op >= 0xC0 {
-            run = op % 64 + 1
+        if op >= 0xC0 {
+            if op < 0xFE {
+                run = op % 64 + 1
+            } else if op == 0xFE {
+                four: u32 = binary.read(src, at)
+                pixel = bits.or(bits.and(pixel, opaque), bits.shr(four, 8))
+            } else {
+                pixel = binary.read(src, at + 1)
+            }
         } else if op >= 0x80 {
-            second := from.byte!("the pixels")?
             green := op % 64 - 32
-            r +%= u8.truncate(green - 8 + second / 16)
-            g +%= u8.truncate(green)
-            b +%= u8.truncate(green - 8 + second % 16)
+            second := int(src[at + 1])
+            pixel = moved(pixel, green - 8 + second / 16, green, green - 8 + second % 16)
         } else if op >= 0x40 {
-            r +%= u8.truncate((op / 16) % 4 - 2)
-            g +%= u8.truncate((op / 4) % 4 - 2)
-            b +%= u8.truncate(op % 4 - 2)
+            pixel = moved(pixel, (op / 16) % 4 - 2, (op / 4) % 4 - 2, op % 4 - 2)
         } else {
-            value := seen[op]
-            r = u8.truncate(value / 0x100_0000)
-            g = u8.truncate(value / 0x1_0000)
-            b = u8.truncate(value / 0x100)
-            a = u8.truncate(value)
+            pixel = seen[op]
         }
-        if done + run > count { return Err(from.broken("a run past the last pixel")) }
-        seen[slot(r, g, b, a)] = u32(r) * 0x100_0000 + u32(g) * 0x1_0000 + u32(b) * 0x100 + u32(a)
-        for _ in 0..run {
-            out.push!(r)
-            out.push!(g)
-            out.push!(b)
-            if channels == 4 { out.push!(a) }
-        }
+        at += size(op)
+        seen[slot(pixel)] = pixel
         done += run
+        if done > count {
+            from.at = at
+            return Err(from.broken("a run past the last pixel"))
+        }
+        word := bits.or(pixel, shown)
+        line[filled] = word
+        if run > 1 { for i in filled + 1..filled + run { line[i] = word } }
+        filled += run
+        if filled >= batch {
+            sheet.add_words(&line, filled, &mut out)
+            filled = 0
+        }
     }
+    sheet.add_words(&line, filled, &mut out)
+    from.at = at
     end := from.take!(8, "the end marker")?
     for i in 0..8 {
         if src[end + i] != ending[i] { return Err(from.broken("no end marker behind the pixels")) }
     }
-    Ok(Sheet(width, height, layout, out))
+    Ok(Picture(width, height, out))
 }
 
-// `from` has 8 bits. Gray is written as a color.
-pub write := (from: &Sheet) -> Result(List(u8), Error) {
+// How much further a channel is, which wraps around: from 0 to 255 is -1.
+@Inline(Always)
+difference := (now: u32, last: u32, by: int) -> int {
+    int(i8.truncate(bits.shr(now, by)) -% i8.truncate(bits.shr(last, by)))
+}
+
+// What is written: `out` up to `len`, behind which there is room.
+Writer := (out: List(u8), len: int, seen: Array(u32, 64), last: u32, run: int) {
+    @Inline(Always)
+    put! := (&mut self, byte: int) {
+        self.out[self.len] = u8.truncate(byte)
+        self.len += 1
+    }
+    // The pixels so far that were like the one before them.
+    stop! := (&mut self) {
+        if self.run > 0 { self.put!(0xC0 + self.run - 1) }
+        self.run = 0
+    }
+    pixels! := (&mut self, line: &List(u32), count: int) {
+        room := self.len + count * 5 + 1
+        if room > self.out.len() {
+            // By a half at least, so that it seldom happens.
+            more := numbers.max(room, self.len / 2 * 3) - self.out.len()
+            self.out.extend!(&List.repeat(0, more))
+        }
+        for i in 0..count {
+            now := line[i]
+            if now == self.last {
+                self.run += 1
+                if self.run == longest { self.stop!() }
+                continue
+            }
+            if self.run > 0 { self.stop!() }
+            self.pixel!(now)
+            self.last = now
+        }
+    }
+    @Inline(Always)
+    pixel! := (&mut self, now: u32) {
+        last := self.last
+        place := slot(now)
+        if self.seen[place] == now {
+            self.put!(place)
+            return
+        }
+        self.seen[place] = now
+        if bits.shr(bits.xor(now, last), 24) != 0 {
+            self.out[self.len] = 0xFF
+            binary.put(&mut self.out, self.len + 1, now)
+            self.len += 5
+            return
+        }
+        dr := difference(now, last, 0)
+        dg := difference(now, last, 8)
+        db := difference(now, last, 16)
+        if bits.and(bits.or(bits.or(dr + 2, dg + 2), db + 2), -4) == 0 {
+            self.put!(0x40 + (dr + 2) * 16 + (dg + 2) * 4 + db + 2)
+        } else if bits.and(dg + 32, -64) == 0
+                and bits.and(bits.or(dr - dg + 8, db - dg + 8), -16) == 0 {
+            self.put!(0x80 + dg + 32)
+            self.put!((dr - dg + 8) * 16 + db - dg + 8)
+        } else {
+            four := bits.or(bits.shl(now, 8), 0xFE)
+            binary.put(&mut self.out, self.len, four)
+            self.len += 4
+        }
+    }
+}
+
+// Gray is written as a color.
+pub write(P: Pixel) := (from: &Picture(P)) -> Result(List(u8), Error) {
     from.width < 1 or from.height < 1 or from.width > 0xFFFF_FFFF or from.height > 0xFFFF_FFFF =>
         Err(Error(Some(.Qoi), -1, .Unfit("QOI has no picture of this size")))
-    source := from.plain(.Qoi, True)?
-    channels := source.layout.channels()
-    color := source.layout.color
+    sheet.fits(from, .Qoi, True)?
     mut out: List(u8) = []
     out.push_str!("qoif")
     cursor.be32(&mut out, from.width)
     cursor.be32(&mut out, from.height)
-    out.push!({ source.layout.alpha => 4, 3 })
+    out.push!({ P.layout().alpha => 4, 3 })
     out.push!(0)
-    mut seen: Array(u32, 64) = .repeat(0)
-    mut last: u32 = 0x0000_00FF
-    mut run := 0
-    count := from.width * from.height
-    for i in 0..count {
-        at := i * channels
-        r := source.data[at]
-        g := { color => source.data[at + 1], r }
-        b := { color => source.data[at + 2], r }
-        a := { source.layout.alpha => source.data[at + channels - 1], 255 }
-        now := u32(r) * 0x100_0000 + u32(g) * 0x1_0000 + u32(b) * 0x100 + u32(a)
-        if now == last {
-            run += 1
-            if run == 62 or i == count - 1 {
-                out.push!(u8.truncate(0xC0 + run - 1))
-                run = 0
-            }
-            continue
-        }
-        if run > 0 {
-            out.push!(u8.truncate(0xC0 + run - 1))
-            run = 0
-        }
-        place := slot(r, g, b, a)
-        if seen[place] == now {
-            out.push!(u8.truncate(place))
-        } else if u8.truncate(last) != a {
-            out.extend!(&[0xFF, r, g, b, a])
-        } else {
-            // Differences wrap around, so 255 is -1.
-            difference := (new: u8, old: u8) -> int { int(new -% old +% 128) - 128 }
-            dr := difference(r, u8.truncate(last / 0x100_0000))
-            dg := difference(g, u8.truncate(last / 0x1_0000))
-            db := difference(b, u8.truncate(last / 0x100))
-            small := (d: int) -> bool { d >= -2 and d <= 1 }
-            near := (d: int) -> bool { d >= -8 and d <= 7 }
-            if small(dr) and small(dg) and small(db) {
-                out.push!(u8.truncate(0x40 + (dr + 2) * 16 + (dg + 2) * 4 + db + 2))
-            } else if dg >= -32 and dg <= 31 and near(dr - dg) and near(db - dg) {
-                out.push!(u8.truncate(0x80 + dg + 32))
-                out.push!(u8.truncate((dr - dg + 8) * 16 + db - dg + 8))
-            } else {
-                out.extend!(&[0xFE, r, g, b])
-            }
-        }
-        seen[place] = now
-        last = now
+    start := out.len()
+    mut writer := Writer(out, start, .repeat(0), opaque, 0)
+    mut line: List(u32) = List.repeat(0, batch)
+    count := from.pixels.len()
+    mut at := 0
+    while at < count {
+        some := numbers.min(batch, count - at)
+        sheet.words(&from.pixels, at, some, &mut line)
+        writer.pixels!(&line, some)
+        at += some
     }
-    out.extend!(&ending)
-    Ok(out)
+    if writer.run > 0 { writer.stop!() }
+    writer.out.truncate!(writer.len)
+    writer.out.extend!(&ending)
+    Ok(replace(&mut writer.out, []))
 }

@@ -1,56 +1,101 @@
 use png.paeth
+use std.lists
 
 // Filters rows for writing. Each row takes the filter whose bytes are smallest when read as signed
 // numbers, as libpng picks it. Nothing waits for the byte before it, so 32 go at once.
 
 Block := Simd(u8, 32)
+Words := Simd(u16, 16)
 
-// What a byte is guessed to be from the one to the left, the one above and the one above left.
-guess := (filter: int, a: Block, b: Block, c: Block) -> Block {
-    filter is {
-        0 => Simd.splat(0)
-        1 => a
-        2 => b
-        // Half of the sum, without going over.
-        3 => a.and(b) +% a.xor(b).shr(1)
-        _ => paeth.guess(a, b, c)
-    }
+// What stands in front of a row: as many zeros as a pixel has bytes, 8 at most.
+front := 8
+
+// The blocks of a row, 1 for what counts and 0 for what is behind its end.
+mask := {
+    mut out: List(u8) = List.repeat(255, 32)
+    for _ in 0..32 { out.push!(0) }
+    out
 }
 
-// One row filtered into `out`, and how big its bytes are. `pad` holds the row and the row above,
-// each behind `step` zeros and with zeros behind it up to a whole block.
-tried := (
-    pad: &List(u8)
-    up: int
-    here: int
+// Bytes as signed numbers without their sign, each two added.
+@Inline(Always)
+size := (v: Block) -> Words {
+    zero: Block = Simd.splat(0)
+    both: Words = v.min(zero -% v).bits()
+    both.and(Simd.splat(0xFF)) +% both.shr(8)
+}
+
+// Half of the sum, without going over.
+@Inline(Always)
+middle := (a: Block, b: Block) -> Block { a.and(b) +% a.xor(b).shr(1) }
+
+// How big the bytes of a row are behind each of the five filters. `line` holds the row and `above`
+// the one above, both behind `front`.
+@PerLevel
+sizes := (line: &List(u8), above: &List(u8), stride: int, step: int) -> Array(int, 5) {
+    mut out: Array(int, 5) = .repeat(0)
+    mut i := 0
+    while i < stride {
+        mut none: Words = Simd.splat(0)
+        mut left: Words = Simd.splat(0)
+        mut up: Words = Simd.splat(0)
+        mut mean: Words = Simd.splat(0)
+        mut near: Words = Simd.splat(0)
+        // A lane takes 256 from a block at most, so this many do not fill it.
+        end := i + 255 * 32
+        while i < stride and i < end {
+            x: Block = Simd.load(line, front + i)
+            a: Block = Simd.load(line, front + i - step)
+            b: Block = Simd.load(above, front + i)
+            c: Block = Simd.load(above, front + i - step)
+            mut shown: Block = Simd.splat(255)
+            if stride - i < 32 { shown = Simd.load(&mask, 32 - (stride - i)) }
+            none +%= size(x.and(shown))
+            left +%= size((x -% a).and(shown))
+            up +%= size((x -% b).and(shown))
+            mean +%= size((x -% middle(a, b)).and(shown))
+            near +%= size((x -% paeth.guess(a, b, c)).and(shown))
+            i += 32
+        }
+        out[0] += total(none)
+        out[1] += total(left)
+        out[2] += total(up)
+        out[3] += total(mean)
+        out[4] += total(near)
+    }
+    out
+}
+@Inline(Always)
+total := (v: Words) -> int {
+    pairs: Simd(u32, 8) = v.bits()
+    int(pairs.and(Simd.splat(0xFFFF)).sum()) + int(pairs.shr(16).sum())
+}
+
+// The row behind one of the filters.
+@PerLevel
+put := (
+    line: &List(u8)
+    above: &List(u8)
     stride: int
     step: int
     filter: int
     out: &mut List(u8)
-) -> int {
-    mut total := 0
+) {
     mut i := 0
-    zero: Block = Simd.splat(0)
     while i < stride {
-        x: Block = Simd.load(pad, here + i)
-        a: Block = Simd.load(pad, here + i - step)
-        b: Block = Simd.load(pad, up + i)
-        c: Block = Simd.load(pad, up + i - step)
-        mut left := x -% guess(filter, a, b, c)
-        left.store(out, i)
-        // The padding counts for nothing.
-        if stride - i < 32 {
-            rest := stride - i
-            mut mask: Array(u8, 32) = .repeat(0)
-            for k in 0..rest { mask[k] = 255 }
-            left = left.and(Simd(mask))
+        x: Block = Simd.load(line, front + i)
+        a: Block = Simd.load(line, front + i - step)
+        b: Block = Simd.load(above, front + i)
+        guess: Block = filter is {
+            0 => Simd.splat(0)
+            1 => a
+            2 => b
+            3 => middle(a, b)
+            _ => paeth.guess(a, b, Simd.load(above, front + i - step))
         }
-        size := left.min(zero -% left)
-        wide: Simd(u16, 32) = size.truncate()
-        total += int(wide.sum())
+        (x -% guess).store(out, i)
         i += 32
     }
-    total
 }
 
 // The rows of `data`, each behind the byte of its filter. `step` is the bytes of a pixel, and a
@@ -63,6 +108,7 @@ pub filtered := (
     plain: bool
     out: &mut List(u8)
 ) {
+    out.reserve!(rows * (stride + 1))
     if plain {
         for row in 0..rows {
             out.push!(0)
@@ -71,30 +117,22 @@ pub filtered := (
         return
     }
     room := (stride + 31) / 32 * 32
-    // Two rows, each behind 8 zeros, which is the most bytes a pixel has.
-    up := 8
-    here := room + 16
-    mut pad: List(u8) = List.repeat(0, 2 * room + 16)
+    zeros: List(u8) = List.repeat(0, front + room)
+    mut above := zeros.copy()
+    mut line := zeros.copy()
     mut best: List(u8) = List.repeat(0, room)
-    mut trial: List(u8) = List.repeat(0, room)
     for row in 0..rows {
-        for i in 0..stride {
-            pad[up + i] = pad[here + i]
-            pad[here + i] = data[row * stride + i]
-        }
-        mut least := int.max()
+        line.truncate!(front)
+        line.extend_slice!(data, row * stride, (row + 1) * stride)
+        line.extend_slice!(&zeros, 0, front + room - line.len())
+        all := sizes(&line, &above, stride, step)
         mut chosen := 0
-        for filter in 0..5 {
-            size := tried(&pad, up, here, stride, step, filter, &mut trial)
-            if size < least {
-                least = size
-                chosen = filter
-                swap := best
-                best = trial
-                trial = swap
-            }
-        }
+        for filter in 1..5 { if all[filter] < all[chosen] { chosen = filter } }
+        put(&line, &above, stride, step, chosen, &mut best)
         out.push!(u8.truncate(chosen))
         out.extend_slice!(&best, 0, stride)
+        swap := above
+        above = line
+        line = swap
     }
 }

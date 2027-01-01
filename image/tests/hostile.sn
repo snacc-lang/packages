@@ -158,3 +158,15 @@ test "any PNG parts are read without a panic" {
         True
     }) == None
 }
+
+test "a second scan of the same component" {
+    shade := image.Picture(8, 8, List.repeat(image.Gray(u8(90)), 64))
+    file := image.print(&shade, .Jpeg())?
+    mut scan := 0
+    for at in 0..file.len() - 1 {
+        if file[at] == 0xFF and file[at + 1] == 0xDA { scan = at }
+    }
+    twice := file.slice(0, file.len() - 2).concat(&file.slice(scan, file.len()))
+    read(&file) == ""
+    read(&twice).has("a second scan of a component")
+}

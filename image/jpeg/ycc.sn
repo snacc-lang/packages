@@ -1,0 +1,99 @@
+// The colors for writing: RGB as Y, Cb and Cr by the weights of `jccolor.c`, and fewer samples for
+// the last two.
+
+Words := Simd(u16, 16)
+
+@Inline(Always)
+times := (v: Words, by: int) -> Words { v *% Simd.splat(u16.truncate(by)) }
+
+// The whole part of a sum with 16 bits behind the point. `low` is the lower half of the sum, which
+// lanes of 16 bits have to the bit. `high` is the sum by the factors without their lowest 8 bits,
+// which is off by less than half of a whole, and has that half added.
+@Inline(Always)
+whole := (high: Words, low: Words) -> Words { (high -% low.shr(8)).shr(8) }
+
+// What is added to a color: 128, and a half that is rounded down.
+middle := 0x80_7FFF
+
+// The first `width` pixels of a line, red in the lowest byte, as Y from `at` on and as Cb and
+// Cr from `to` on. All have room up to the next multiple of 16.
+@PerLevel
+pub split := (
+    line: &List(u32)
+    width: int
+    ys: &mut List(u8)
+    at: int
+    cbs: &mut List(u8)
+    crs: &mut List(u8)
+    to: int
+) {
+    byte: Words = Simd.splat(0xFF)
+    mut x := 0
+    while x < width {
+        one: Simd(u32, 8) = Simd.load(line, x)
+        two: Simd(u32, 8) = Simd.load(line, x + 8)
+        first: Words = one.bits()
+        second: Words = two.bits()
+        (pairs, rest) := first.unzip(second)
+        r := pairs.and(byte)
+        g := pairs.shr(8)
+        b := rest.and(byte)
+        y := whole(
+            times(r, 77) +% times(g, 150) +% times(b, 29) +% Simd.splat(0x100)
+            times(r, 19_595) +% times(g, 38_470) +% times(b, 7_471) +% Simd.splat(0x8000)
+        )
+        half: Words = Simd.splat(u16.truncate(middle))
+        // The half to round and the 128 in front.
+        more: Words = Simd.splat(0x8100)
+        cb := whole(
+            b.shl(7) -% times(r, 43) -% times(g, 85) +% more
+            b.shl(15) -% times(r, 11_059) -% times(g, 21_709) +% half
+        )
+        cr := whole(
+            r.shl(7) -% times(g, 107) -% times(b, 21) +% more
+            r.shl(15) -% times(g, 27_439) -% times(b, 5_329) +% half
+        )
+        light: Simd(u8, 16) = y.truncate()
+        blue: Simd(u8, 16) = cb.truncate()
+        red: Simd(u8, 16) = cr.truncate()
+        light.store(ys, at + x)
+        blue.store(cbs, to + x)
+        red.store(crs, to + x)
+        x += 16
+    }
+}
+
+// Each two bytes side by side, added.
+@Inline(Always)
+pairs := (row: &List(u8), at: int) -> Words {
+    bytes: Simd(u8, 32) = Simd.load(row, at)
+    both: Words = bytes.bits()
+    both.and(Simd.splat(0xFF)) +% both.shr(8)
+}
+
+// The means of two samples side by side, or of four in a square, of the rows of `full` that begin
+// at `first` and `second`, where `square` says which. The rounding alternates, so that halves
+// do not all go up.
+@PerLevel
+pub halved := (
+    full: &List(u8)
+    first: int
+    second: int
+    square: bool
+    width: int
+    out: &mut List(u8)
+    to: int
+) {
+    low: u32 = { square => 0x2_0001, 0x1_0000 }
+    each: Simd(u32, 8) = Simd.splat(low)
+    bias: Words = each.bits()
+    mut x := 0
+    while x < width {
+        mut sum := pairs(full, first + x * 2)
+        if square { sum +%= pairs(full, second + x * 2) }
+        mean := (sum +% bias).shr({ square => 2, 1 })
+        short: Simd(u8, 16) = mean.truncate()
+        short.store(out, to + x)
+        x += 16
+    }
+}

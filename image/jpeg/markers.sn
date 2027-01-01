@@ -3,6 +3,7 @@ use jpeg.format
 use jpeg.frame
 use jpeg.huffman
 use jpeg.scan
+use jpeg.sequential
 use meta.(Meta, Text)
 use problem.(Error, Limits, Problem)
 use std.lists
@@ -50,7 +51,8 @@ codes := (from: &mut cursor.Cursor, end: int, tables: &mut frame.Tables) -> Resu
             from.src.slice(counts, counts + 16)
             from.src.slice(symbols, symbols + total)
         )
-        Some(table) := huffman.build(&lengths) else =>
+        kind: huffman.Class = { class == 0 => .Dc, .Ac }
+        Some(table) := huffman.build(&lengths, kind) else =>
             return Err(from.broken("a Huffman table with more codes than there are"))
         if class == 0 { tables.dc[id] = Some(table) } else { tables.ac[id] = Some(table) }
     }
@@ -85,7 +87,7 @@ header := (
             if other.id == id { return Err(from.broken("two components with the number {id}")) }
         }
         out.parts.push!(
-            frame.Component(id, h, v, table, 0, 0, 0, 0, 0, 0, [], [], False, 0)
+            frame.Component(id, h, v, table, 0, 0, 0, 0, 0, 0, [], [], [], False, 0)
         )
         out.h = numbers.max(out.h, h)
         out.v = numbers.max(out.v, v)
@@ -112,7 +114,9 @@ header := (
     needed := blocks * 192 + width * height * count
     needed > limits.bytes => Err(from.fail(Large("bytes", needed, limits.bytes)))
     for part in &mut out.parts {
-        part.coefficients = List.repeat(i16(0), part.wide * part.high * 64)
+        rows := { progressive => part.high, part.v }
+        part.coefficients = List.repeat(i16(0), part.wide * rows * 64)
+        if not progressive { part.samples = List.repeat(0, part.wide * part.high * 64) }
     }
     Ok(out)
 }
@@ -174,6 +178,9 @@ begin := (
             Some(steps) := &tables.steps[part.table] else =>
                 return Err(from.broken("a quantization table that was never given"))
             part.steps = steps.copy()
+        }
+        if not of.progressive and part.seen {
+            return Err(from.broken("a second scan of a component that had all of it"))
         }
         if out.from == 0 { part.seen = True }
     }
@@ -240,9 +247,11 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
             if &mut found is Some(of) {
                 wanted := begin(&mut part, of, &tables)?
                 if part.at > end { return Err(from.broken("a scan header longer than it says")) }
-                from.at = scan.decode(src, end, of, &tables, &wanted).map_err((why) {
-                    Error(Some(.Jpeg), why.at, Broken(why.what))
-                })?
+                decoded := {
+                    of.progressive => scan.decode(src, end, of, &tables, &wanted)
+                    sequential.decode(src, end, of, &tables, &wanted)
+                }
+                from.at = decoded.map_err((why) { Error(Some(.Jpeg), why.at, Broken(why.what)) })?
             } else {
                 return Err(from.broken("a scan before the frame"))
             }

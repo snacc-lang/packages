@@ -58,3 +58,107 @@ pub sample := (x: f32, curve: Curve) -> u16 {
         }
     }
 }
+
+// How much the value goes up from each place of `table` to the next.
+rises := {
+    mut out: List(f32) = []
+    for i in 0..steps + 1 { out.push!(table[i + 1] - table[i]) }
+    out
+}
+
+Lanes := Simd(f32, 8)
+// A number of this size has no bits behind the point, and its lowest bits are what was added.
+large: f32 = 0x80_0000
+
+@Inline(Always)
+number := (v: Lanes) -> Simd(i32, 8) {
+    sum: Simd(i32, 8) = (v + Simd.splat(large)).bits()
+    sum.and(Simd.splat(0xFFFF))
+}
+
+// Room for the steps between light and samples of a row.
+pub Scratch := (places: List(i32), beyond: List(f32), low: List(f32), rise: List(f32)) {
+    // `width` is a multiple of 8.
+    pub new := (width: int) -> Scratch {
+        room: List(f32) = List.repeat(0, width)
+        Scratch(List.repeat(0, width), room.copy(), room.copy(), room)
+    }
+    // What `sample` makes of the first `width` colors, each divided by its alpha. Without any alpha
+    // the color is black. All lists have room up to the next multiple of 8.
+    pub samples! := (
+        &mut self
+        colors: &List(f32)
+        alphas: &List(f32)
+        width: int
+        curve: Curve
+        out: &mut List(u16)
+    ) {
+        split(colors, alphas, curve, width, &mut self.beyond, &mut self.places)
+        if curve is Srgb {
+            for x in 0..width {
+                place := int(self.places[x])
+                self.low[x] = table[place]
+                self.rise[x] = rises[place]
+            }
+        }
+        self.joined(curve, width, out)
+    }
+    @PerLevel
+    joined := (&self, curve: Curve, width: int, out: &mut List(u16)) {
+        half: Lanes = Simd.splat(0.5)
+        mut x := 0
+        while x < width {
+            beyond: Lanes = Simd.load(&self.beyond, x)
+            mut value := beyond * Simd.splat(65_535)
+            if curve is Srgb {
+                value = Simd.load(&self.low, x) + Simd.load(&self.rise, x) * beyond
+            }
+            short: Simd(u16, 8) = number((value + half).trunc()).truncate()
+            short.store(out, x)
+            x += 8
+        }
+    }
+}
+
+// The colors without alpha, for sRGB as the place in `table` and what is beyond it.
+@PerLevel
+split := (
+    colors: &List(f32)
+    alphas: &List(f32)
+    curve: Curve
+    width: int
+    beyond: &mut List(f32)
+    places: &mut List(i32)
+) {
+    zero: Lanes = Simd.splat(0)
+    one: Lanes = Simd.splat(1)
+    mut x := 0
+    while x < width {
+        alpha: Lanes = Simd.load(alphas, x)
+        color: Lanes = Simd.load(colors, x)
+        value := zero.lt(alpha).select(color / alpha, zero).max(zero).min(one)
+        if curve is Linear {
+            value.store(beyond, x)
+        } else {
+            at := value.sqrt() * Simd.splat(4096)
+            place := at.trunc()
+            (at - place).store(beyond, x)
+            number(place).store(places, x)
+        }
+        x += 8
+    }
+}
+
+// Alpha as a sample of 16 bits, for the first `width`. There is room up to the next multiple of 8.
+@PerLevel
+pub alphas := (from: &List(f32), width: int, out: &mut List(u16)) {
+    mut x := 0
+    while x < width {
+        alpha: Lanes = Simd.load(from, x)
+        shown := alpha.max(Simd.splat(0)).min(Simd.splat(1))
+        value := (shown * Simd.splat(65_535) + Simd.splat(0.5)).trunc()
+        short: Simd(u16, 8) = number(value).truncate()
+        short.store(out, x)
+        x += 8
+    }
+}

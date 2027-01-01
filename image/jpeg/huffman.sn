@@ -1,19 +1,63 @@
 use jpeg.format
-use std.numbers
+use std.encoding.binary
 
 // Codes of the entropy-coded data, and the bits they stand in.
 
 // How many bits are looked up at once. A longer code is searched length by length.
-near := 9
+near := 10
+places := 1024
+
+// What a table codes: how large differences are, or coefficients behind a run of zeros.
+pub Class := Dc | Ac
 
 // `fast` holds the length and the symbol of the code that a value of `near` bits begins with, or 0.
 // `limit` is for each length the first code that is longer, and `first` where its symbols stand.
-pub Table := (fast: List(u16), limit: List(int), first: List(int), symbols: List(u8))
+// `whole` has for each value of `near` bits all of a code and its number, as `made` puts it.
+pub Table := (
+    fast: Array(u16, places)
+    whole: Array(u32, places)
+    limit: List(int)
+    first: List(int)
+    symbols: List(u8)
+)
+
+// More zeros than a block has room for: it ends here.
+pub over := 64
+
+// A code and the number behind it in one word: in the lowest byte how many bits both take, or 0
+// where they are too long, then how many zeros are in front, and the number in the upper half.
+made := (size: int, zeros: int, number: int) -> u32 {
+    u32(size) + u32(zeros) * 0x100 + u32.truncate(number) *% 0x1_0000
+}
+@Inline(Always)
+pub size := (step: u32) -> int { int(bits.and(step, 0xFF)) }
+@Inline(Always)
+pub zeros := (step: u32) -> int { int(bits.and(bits.shr(step, 8), 0xFF)) }
+@Inline(Always)
+pub number := (step: u32) -> i16 { i16.truncate(bits.shr(step, 16)) }
+
+// What `value`, whose `near` bits begin with a code of `length` bits for `symbol`, says in all.
+step := (value: int, length: int, symbol: int, class: Class) -> u32 {
+    (count, run) := (symbol % 16, symbol / 16)
+    class is Dc and run > 0 => 0
+    class is Ac and count == 0 => { run == 15 => 0, made(length, over, 0) }
+    length + count > near => 0
+    number := bits.shr(value, near - length - count) % bits.shl(1, count)
+    made(length + count, run, extended(number, count))
+}
+
+// A number of `size` bits the way coefficients are written: a first bit of 0 means below 0.
+extended := (value: int, size: int) -> int {
+    size == 0 => 0
+    value < bits.shl(1, size - 1) => value - bits.shl(1, size) + 1
+    value
+}
 
 // `None` when the lengths ask for more codes than there are.
-pub build := (from: &format.Lengths) -> Option(Table) {
+pub build := (from: &format.Lengths, class: Class) -> Option(Table) {
     mut table := Table(
-        List.repeat(u16(0), bits.shl(1, near))
+        Array.repeat(0)
+        Array.repeat(0)
         List.repeat(0, 17)
         List.repeat(0, 17)
         from.symbols.copy()
@@ -27,8 +71,11 @@ pub build := (from: &format.Lengths) -> Option(Table) {
             if code >= bits.shl(1, length) or at >= from.symbols.len() { return None }
             if length <= near {
                 from_code := bits.shl(code, near - length)
-                entry := u16(length * 256 + int(from.symbols[at]))
-                for i in 0..bits.shl(1, near - length) { table.fast[from_code + i] = entry }
+                symbol := int(from.symbols[at])
+                for i in 0..bits.shl(1, near - length) {
+                    table.fast[from_code + i] = u16(length * 256 + symbol)
+                    table.whole[from_code + i] = step(from_code + i, length, symbol, class)
+                }
             }
             code += 1
             at += 1
@@ -40,12 +87,51 @@ pub build := (from: &format.Lengths) -> Option(Table) {
     Some(table)
 }
 
+// The bits that come next, at the upper end of `held`, and how many there are.
+pub Window := (held: u64, count: int) {
+    // The next `count` bits, 1 to 16.
+    @Inline(Always)
+    peek := (self, count: int) -> int { int.truncate(bits.shr(self.held, 64 - count)) }
+    @Inline(Always)
+    pub behind := (self, count: int) -> Window {
+        Window(bits.shl(self.held, count), self.count - count)
+    }
+    // Whether a step can be looked up.
+    @Inline(Always)
+    pub is_low := (self) -> bool { self.count < near }
+    // A code with its number, where a table has both in one, or 0.
+    @Inline(Always)
+    pub step := (self, table: &Table) -> u32 { table.whole[self.peek(near)] }
+}
+
 // Reads bits, the high one of each byte first. A marker or the end of the file stops it, and from
 // there on it gives zeros and counts them, so that one can tell whether any were used.
-pub Bits := (src: &List(u8), at: int, held: u64, count: int, padded: int) {
-    pub new := (src: &List(u8), at: int) -> Bits { Bits(src, at, 0, 0, 0) }
-    fill! := (&mut self) {
-        while self.count <= 48 {
+pub Bits := (src: &List(u8), at: int, now: Window, padded: int) {
+    pub new := (src: &List(u8), at: int) -> Bits { Bits(src, at, Window(0, 0), 0) }
+    // Goes on at `at`, with nothing of what was looked at before.
+    pub restart! := (&mut self, at: int) {
+        self.at = at
+        self.now = Window(0, 0)
+        self.padded = 0
+    }
+    // More than 56 bits, so that a code and the number behind it are there.
+    pub fill! := (&mut self) {
+        Window(held, count) := self.now
+        if self.at + 8 <= self.src.len() {
+            word: u64 = binary.read(self.src, self.at, .Big)
+            // Whether one of the bytes is `FF`.
+            marked := bits.and(bits.and(bits.not(word) -% ones, word), ones *% 0x80)
+            if marked == 0 {
+                more := (63 - count) / 8
+                // What is there of a byte that does not fit comes again with the next word.
+                self.now = Window(bits.or(held, bits.shr(word, count)), count + more * 8)
+                self.at += more
+                return
+            }
+        }
+        mut all := held
+        mut have := count
+        while have <= 56 {
             mut byte: u64 = 0
             mut stuck := self.at >= self.src.len()
             if not stuck {
@@ -60,57 +146,67 @@ pub Bits := (src: &List(u8), at: int, held: u64, count: int, padded: int) {
                 }
             }
             if stuck { self.padded += 8 }
-            self.held = bits.or(bits.shl(self.held, 8), byte)
-            self.count += 8
+            all = bits.or(all, bits.shl(byte, 56 - have))
+            have += 8
         }
-    }
-    // The next `count` bits, at most 16, without taking them.
-    @Inline(Always)
-    peek! := (&mut self, count: int) -> int {
-        if self.count < count { self.fill!() }
-        mask := bits.shl(u64(1), count) - 1
-        int.truncate(bits.and(bits.shr(self.held, self.count - count), mask))
+        self.now = Window(all, have)
     }
     // The next `count` bits as a number, at most 16.
     @Inline(Always)
     pub take! := (&mut self, count: int) -> int {
         count == 0 => 0
-        out := self.peek!(count)
-        self.count -= count
+        if self.now.count < count { self.fill!() }
+        out := self.now.peek(count)
+        self.now = self.now.behind(count)
         out
     }
     // The symbol of the next code, or `None` when no code begins like this.
-    @Inline(Always)
     pub symbol! := (&mut self, table: &Table) -> Option(int) {
-        found := int(table.fast[self.peek!(near)])
+        if self.now.count < 16 { self.fill!() }
+        found := int(table.fast[self.now.peek(near)])
         if found != 0 {
-            self.count -= found / 256
+            self.now = self.now.behind(found / 256)
             return Some(found % 256)
         }
-        long := self.peek!(16)
+        long := self.now.peek(16)
         for length in near + 1..=16 {
             code := bits.shr(long, 16 - length)
             if code < table.limit[length] {
-                self.count -= length
+                self.now = self.now.behind(length)
                 return Some(int(table.symbols[table.first[length] + code]))
             }
         }
         None
     }
-    // A number of `size` bits the way coefficients are written: a first bit of 0 means below 0.
-    @Inline(Always)
-    pub signed! := (&mut self, size: int) -> int {
-        size == 0 => 0
-        value := self.take!(size)
-        value < bits.shl(1, size - 1) => value - bits.shl(1, size) + 1
-        value
-    }
+    // A number of `size` bits.
+    pub signed! := (&mut self, size: int) -> int { extended(self.take!(size), size) }
     // Whether more was read than the file has.
-    pub overrun := (&self) -> bool { self.count < self.padded }
+    pub overrun := (&self) -> bool { self.now.count < self.padded }
     // Where the data goes on when all that was looked ahead and not used is given up. `None` when
     // whole bytes of the file are left over.
-    pub rest := (&self) -> Option(int) {
-        numbers.max(self.count - self.padded, 0) >= 8 => None
+    pub rest! := (&mut self) -> Option(int) {
+        self.fill!()
+        self.now.count - self.padded >= 8 => None
         Some(self.at)
     }
+}
+// The lowest bit of each byte.
+ones: u64 = 0x0101_0101_0101_0101
+
+test "a code and its number in one" {
+    // `0` is a 2 behind no zeros, `10` the end of a block.
+    table := build(
+        &format.Lengths([1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [2, 0]),
+        .Ac
+    ).expect(
+        "a table"
+    )
+    of := (value: int) -> (int, int, int) {
+        one := table.whole[value]
+        (size(one), zeros(one), int(number(one)))
+    }
+    of(0b0110000000) == (3, 0, 3)
+    of(0b0000000000) == (3, 0, -3)
+    of(0b1000000000) == (2, over, 0)
+    of(0b1100000000) == (0, 0, 0)
 }

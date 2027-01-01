@@ -1,0 +1,209 @@
+use std.lists
+
+// From samples to quantized coefficients, with the rounding of `jfdctint.c` and `jcdctmgr.c`.
+
+Row := Simd(i32, 8)
+Short := Simd(i16, 8)
+Bytes := Simd(u8, 16)
+// Four at most travel together: what takes more words than that is copied through memory.
+Four := (x: Short, y: Short, z: Short, w: Short) {
+    // Interleaved halves, which is a third of turning rows into columns.
+    @Inline(Always)
+    woven := (self, b: Four) -> (Four, Four) {
+        (p, q) := self.x.zip(b.x)
+        (r, s) := self.y.zip(b.y)
+        (t, u) := self.z.zip(b.z)
+        (v, w) := self.w.zip(b.w)
+        (Four(p, q, r, s), Four(t, u, v, w))
+    }
+    @Inline(Always)
+    turned := (self, b: Four) -> (Four, Four) {
+        (c, d) := self.woven(b)
+        (e, f) := c.woven(d)
+        e.woven(f)
+    }
+    // The sums and the differences of what stands in the same distance from both ends.
+    @Inline(Always)
+    sums := (self, b: Four) -> Four {
+        Four(self.x +% b.w, self.y +% b.z, self.z +% b.y, self.w +% b.x)
+    }
+    @Inline(Always)
+    differences := (self, b: Four) -> Four {
+        Four(self.x -% b.w, self.y -% b.z, self.z -% b.y, self.w -% b.x)
+    }
+    // The odd rows of a pass.
+    @Inline(Always)
+    odds := (self, more: Row) -> (Row, Row, Row, Row) {
+        y3 := wide(self.w +% self.y)
+        y4 := wide(self.z +% self.x)
+        y5 := (y3 +% y4) *% Simd.splat(9633) +% more
+        w1 := times(self.w +% self.x, -7373)
+        w2 := times(self.z +% self.y, -20995)
+        w3 := y3 *% Simd.splat(-16069) +% y5
+        w4 := y4 *% Simd.splat(-3196) +% y5
+        (
+            times(self.x, 12299) +% w1 +% w4
+            times(self.y, 25172) +% w2 +% w3
+            times(self.z, 16819) +% w2 +% w4
+            times(self.w, 2446) +% w1 +% w3
+        )
+    }
+    // The first pass, along the rows, whose samples are 128 too large: only their sum shows it.
+    @Inline(Always)
+    across := (self, b: Four) -> (Four, Four) {
+        s := self.sums(b)
+        d := self.differences(b)
+        (t10, t13) := (s.x +% s.w, s.x -% s.w)
+        (t11, t12) := (s.y +% s.z, s.y -% s.z)
+        more: Row = Simd.splat(half(11))
+        (y2, y6) := slopes(t13, t12, more)
+        (y1, y3, y5, y7) := d.odds(more)
+        (
+            Four(
+                (t10 +% t11 -% Simd.splat(8 * 128)).shl(2)
+                short(y1, 11)
+                short(y2, 11)
+                short(y3, 11)
+            )
+            Four((t10 -% t11).shl(2), short(y5, 11), short(y6, 11), short(y7, 11))
+        )
+    }
+}
+
+@Inline(Always)
+wide := (v: Short) -> Row { v.truncate() }
+@Inline(Always)
+times := (v: Short, by: i32) -> Row { wide(v) *% Simd.splat(by) }
+
+// What `round` adds before it takes off `by` bits: a half, and a bias that keeps all above 0 and
+// that the lower 16 bits of the result do not show.
+half := (by: int) -> i32 { i32.truncate(0x8000_0000 + bits.shl(1, by - 1)) }
+
+@Inline(Always)
+row := (plane: &List(u8), at: int) -> Bytes { Simd.load(plane, at) }
+
+// The columns of a block of samples.
+@Inline(Always)
+columns := (plane: &List(u8), at: int, stride: int) -> (Four, Four) {
+    (a, _) := row(plane, at).zip(row(plane, at + 4 * stride))
+    (b, _) := row(plane, at + 2 * stride).zip(row(plane, at + 6 * stride))
+    (c, _) := row(plane, at + stride).zip(row(plane, at + 5 * stride))
+    (d, _) := row(plane, at + 3 * stride).zip(row(plane, at + 7 * stride))
+    (e, f) := a.zip(b)
+    (g, h) := c.zip(d)
+    (p, q) := e.zip(g)
+    (r, s) := f.zip(h)
+    (c0, c1) := widened(p)
+    (c2, c3) := widened(q)
+    (c4, c5) := widened(r)
+    (c6, c7) := widened(s)
+    (Four(c0, c1, c2, c3), Four(c4, c5, c6, c7))
+}
+@Inline(Always)
+widened := (v: Bytes) -> (Short, Short) {
+    (low, high) := v.zip(Simd.splat(0))
+    (low.bits(), high.bits())
+}
+
+// The second and the sixth row of a pass, from the differences of the sums.
+@Inline(Always)
+slopes := (outer: Short, inner: Short, more: Row) -> (Row, Row) {
+    z := times(inner +% outer, 4433) +% more
+    (z +% times(outer, 6270), z +% times(inner, -15137))
+}
+
+@Inline(Always)
+short := (v: Row, by: int) -> Short { v.shr(by).truncate() }
+
+// How each coefficient is divided: a number is added that puts all of them above 0, so that
+// cutting off always rounds down, then it is multiplied by a part of 2^32, and `less` is taken from
+// what is above the lowest 32 bits.
+pub Steps := (more: List(i32), by: List(u32), less: List(i16)) {
+    // The coefficients are 8 times as large as the table says.
+    pub of := (table: &List(i32)) -> Steps {
+        mut out := Steps([], [], [])
+        for one in table {
+            step := int(one) * 8
+            less := (most + step - 1) / step
+            // Half a step to round. The rest is what `divided` has too much.
+            out.more.push!(i32(step / 2 + less * step - 1) - above)
+            out.by.push!(u32((bits.shl(1, 32) + step - 1) / step))
+            out.less.push!(i16(less))
+        }
+        // `divided` also looks at what is behind each of them.
+        out.by.push!(0)
+        out
+    }
+}
+// No coefficient is larger.
+most := 0x4000
+above: i32 = 0x1_0000
+
+// A row of coefficients as the whole numbers of steps that they are nearest to, and of two that are
+// as near the one further from 0. `v` has `above` added, whose bit says that it is not negative.
+@Inline(Always)
+divided := (v: Row, steps: &Steps, at: int) -> Short {
+    more: Row = Simd.load(&steps.more, at)
+    value := v +% v.shr(16) +% more
+    here: Simd(u32, 8) = Simd.load(&steps.by, at)
+    next: Simd(u32, 8) = Simd.load(&steps.by, at + 1)
+    // A product fills two lanes, so every other one is made at a time.
+    words: Simd(u64, 4) = value.bits()
+    even := words.mul_halves(here.bits()).shr(32)
+    odd := words.shr(32).mul_halves(next.bits())
+    upper: Simd(u64, 4) = Simd.splat(0xFFFF_FFFF_0000_0000)
+    all: Row = even.or(odd.and(upper)).bits()
+    short: Short = all.truncate()
+    short -% Simd.load(&steps.less, at)
+}
+
+// Writes two rows of a block, and gives a bit for each that is not 0.
+@Inline(Always)
+put := (a: Row, b: Row, steps: &Steps, at: int, out: &mut List(i16), to: int) -> u64 {
+    first := divided(a, steps, at)
+    second := divided(b, steps, at + 8)
+    first.store(out, to + at)
+    second.store(out, to + at + 8)
+    zero: Short = Simd.splat(0)
+    bits.xor(bits.or(first.eq(zero).bits(), bits.shl(second.eq(zero).bits(), 8)), 0xFFFF)
+}
+
+// A row of `count` blocks. The samples of the first begin at `from` and its rows are `stride`
+// apart. Each block takes 64 places of `out` from `to` on, and one of `seen`: which of them are not
+// 0, the first in the lowest bit.
+@PerLevel
+pub blocks := (
+    plane: &List(u8)
+    from: int
+    stride: int
+    count: int
+    steps: &Steps
+    out: &mut List(i16)
+    to: int
+    seen: &mut List(u64)
+) {
+    more: Row = Simd.splat(half(15))
+    // `above`, and 2 to round the last 2 bits away.
+    small: Row = Simd.splat(above * 4 + 2)
+    for x in 0..count {
+        (left, right) := columns(plane, from + x * 8, stride)
+        (once, rest) := left.across(right)
+        (a, b) := once.turned(rest)
+        s := a.sums(b)
+        d := a.differences(b)
+        (t13, t12) := (s.x -% s.w, s.y -% s.z)
+        outer := wide(s.x +% s.w)
+        inner := wide(s.y +% s.z)
+        (y2, y6) := slopes(t13, t12, more)
+        (y1, y3, y5, y7) := d.odds(more)
+        at := to + x * 64
+        one := put((outer +% inner +% small).shr(2), y1.shr(15), steps, 0, out, at)
+        two := put(y2.shr(15), y3.shr(15), steps, 16, out, at)
+        three := put((outer -% inner +% small).shr(2), y5.shr(15), steps, 32, out, at)
+        four := put(y6.shr(15), y7.shr(15), steps, 48, out, at)
+        seen[x] = bits.or(
+            bits.or(one, bits.shl(two, 16))
+            bits.or(bits.shl(three, 32), bits.shl(four, 48))
+        )
+    }
+}
