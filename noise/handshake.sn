@@ -197,7 +197,7 @@ pub Handshake := priv (
     }
     // Whether both have the same key for this connection and heard the same. Constant time.
     pub == := (&self, other: &Self) -> bool {
-        self.fresh == other.fresh and self.state.hash == other.state.hash
+        self.state.chain == other.state.chain and self.state.hash == other.state.hash
     }
     // The same for every one, so that it tells nothing.
     pub hash := (&self) -> int { 0 }
@@ -386,4 +386,14 @@ test "a fresh key of low order next to a shared key" {
         }
         second.read(&message) == Err(gcm.Unauthentic)
     }
+}
+test "two sides of one handshake are equal after each message" {
+    shared := () -> keys.Key(32) { keys.Key.from(&List.repeat(7, 32)).expect("32 bytes") }
+    mut first := Handshake.nn([Psk(0, Some(shared()))], &Same(3))
+    mut second := Handshake.answer_nn([Psk(0, Some(shared()))], &Same(4))
+    third := Handshake.answer_nn([Psk(0, Some(shared()))], &Same(5))
+    second.read(&first.write()) == Ok([])
+    first == second and second != third
+    first.read(&second.write()) == Ok([])
+    first == second and first != third
 }
