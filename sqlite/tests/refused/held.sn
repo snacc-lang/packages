@@ -1,0 +1,12 @@
+// cannot borrow `copy`
+use sqlite
+
+main := (sys: System) -> Result {
+    db := sqlite.memory()?
+    mut copy := sqlite.memory()?
+    mut going := db.backup(&mut copy)?
+    // SQLite says that this copy may not be used until the backup is over.
+    sys.stdout.print("{copy.last_id()}")
+    _ = going.step()?
+    Ok(())
+}

@@ -121,8 +121,8 @@ add := (db: &sqlite.Database, names: &List(str)) -> Result((), sqlite.Error) {
 ```
 
 ## Blobs, backup and functions
-- `db.blob(table, column, row, write = True)` has `len`, `read(at, count)`, `write(at, bytes)`, `move_to(row)` and `close`. Its length is fixed: make room with `sqlite.Zeros`. Outside of a transaction, `close` is where a write is committed, and only it says when that failed.
-- `db.backup(&other)` gives a `Backup` with `step(pages = -1)`, `remaining` and `pages`.
+- `db.blob(table, column, row, write = True)` has `len`, `read(at, count)`, `write(at, bytes)`, `move_to(row)` and `close`. Its length is fixed: make room with `sqlite.Zeros`. After `close`, `len` is 0 and the rest say that the blob is closed. Outside of a transaction, `close` is where a write is committed, and only it says when that failed.
+- `db.backup(&mut other)` gives a `Backup` with `step(pages = -1)`, `remaining` and `pages`. `other` cannot be used until the backup is dropped, so it has to be `mut`, which earlier versions did not ask for.
 - `db.add_function(name, value)` takes a value of any type with `call: (&self, args: &List(sqlite.Value)) -> Result(sqlite.Value, str)`, and `add_aggregate` one with `start`, `step` and `end`. What the function needs it holds in its fields. A view or trigger of the file cannot call it.
 
 ```parts

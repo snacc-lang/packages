@@ -34,3 +34,25 @@ test "a wait that SQLite cannot count is the longest that it can" {
     waits: int = db.one("pragma busy_timeout")?
     waits == int(i32.max())
 }
+test "rows that are over leave their statement to those that came after" {
+    db := sqlite.memory()?
+    find := db.prepare("select value from json_each('[1, 2, 3, 4]') where value >= ?")?
+    mut seen: List(int) = []
+    {
+        from := 1
+        mut first: sqlite.Rows(int) = find.rows(from)?
+        while first.next() is Some(one) { _ = one? }
+        next := 2
+        mut second: sqlite.Rows(int) = find.rows(next)?
+        if second.next() is Some(one) { seen.push(one?) }
+        _ = first
+        while second.next() is Some(one) { seen.push(one?) }
+    }
+    seen == [2, 3, 4]
+    // Rows that are dropped in the middle give the statement back.
+    {
+        mut half: sqlite.Rows(int) = find.rows(1)?
+        _ = half.next()
+    }
+    find.all(3)? == [3, 4]
+}

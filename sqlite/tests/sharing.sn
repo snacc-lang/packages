@@ -51,5 +51,22 @@ pub tasked := (all: &tasks.Tasks, dir: &fs.Dir) -> Result(str) {
     }
     both: (int, int) = shared.one("select count(*), count(distinct who * 100 + n) from t")?
     (rows, kinds) := both
+    // What a statement changed is not what another task did at the same time.
+    shared.run("create table one(x); insert into one values(0);")?
+    for done in all.over(&workers, 8, (who) -> Result((), sqlite.Error) {
+        writes := who % 2 == 0
+        change := shared.prepare({
+            writes => "update one set x = x"
+            "update one set x = x where 0"
+        })?
+        wanted := { writes => 1, 0 }
+        for _ in 0..20_000 {
+            got := change.exec()?
+            if got != wanted { panic("{got} rows changed, and it was {wanted}") }
+        }
+        Ok(())
+    }) {
+        done?
+    }
     Ok("{rows} {kinds}")
 }

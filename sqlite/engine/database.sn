@@ -124,13 +124,16 @@ pub Database := priv (
     pub is_autocommit := (&self) -> bool { linked.autocommit(self.conn) != 0 }
     // How many statements exist, with those that are kept.
     pub statements := (&self) -> int {
-        mut at := linked.next_stmt(self.conn, handles.Stmt(0))
-        mut count := 0
-        while at.at != 0 {
-            count += 1
-            at = linked.next_stmt(self.conn, at)
-        }
-        count
+        // Under the lock, so that no other task ends a statement that the walk stands on.
+        self.locked((conn) {
+            mut at := linked.next_stmt(conn, handles.Stmt(0))
+            mut count := 0
+            while at.at != 0 {
+                count += 1
+                at = linked.next_stmt(conn, at)
+            }
+            count
+        })
     }
 
     // Starts a transaction, or a savepoint inside of one. It is rolled back when it is dropped
@@ -151,8 +154,9 @@ pub Database := priv (
     ) -> Result(blob.Blob, errors.Error) {
         blob.new(self, &table, &column, row, write)
     }
-    // Copies all of this database into another, page by page.
-    pub backup := (&self, into: &Database) -> Result(backup.Backup, errors.Error) {
+    // Copies all of this database into another, page by page. The other one cannot be used until
+    // the backup is dropped, as SQLite asks for.
+    pub backup := (&self, into: &mut Database) -> Result(backup.Backup, errors.Error) {
         backup.new(self, into)
     }
 
@@ -207,8 +211,8 @@ test "nothing of SQLite is left, in whatever order things are dropped" {
         tx := db.begin()?
         _ = db.exec("update person set age = times(21)")?
         piece := db.blob("person", "full_name", 1)?
-        copy := opening.memory()?
-        going := db.backup(&copy)?
+        mut copy := opening.memory()?
+        going := db.backup(&mut copy)?
         _ = going
         _ = names
         one: str = kept.one()?

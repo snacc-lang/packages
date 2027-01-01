@@ -14,8 +14,9 @@ use std.strings
 
 // An open blob.
 pub Blob := priv (db: &database.Database, piece: handles.Piece, open: bool) {
-    // How many bytes it has. Writing cannot change that: make room with `Zeros`.
-    pub len := (&self) -> int { int(linked.blob_bytes(self.piece)) }
+    // How many bytes it has, and 0 once it is closed. Writing cannot change that: make room with
+    // `Zeros`.
+    pub len := (&self) -> int { { self.open => int(linked.blob_bytes(self.piece)), 0 } }
     // `count` bytes from byte `at` on.
     pub read := (&self, at: int, count: int) -> Result(List(u8), errors.Error) {
         self.inside(at, count)?
@@ -39,6 +40,7 @@ pub Blob := priv (db: &database.Database, piece: handles.Piece, open: bool) {
     }
     // The same column of another row, which is cheaper than to open it.
     pub move_to := (&self, row: int) -> Result((), errors.Error) {
+        self.held()?
         self.db.locked((db) {
             int(linked.blob_reopen(self.piece, row)) != 0 => Err(errors.of(db, &""))
             Ok(())
@@ -55,9 +57,15 @@ pub Blob := priv (db: &database.Database, piece: handles.Piece, open: bool) {
     }
     // Whoever wants to know that a write was committed calls `close`.
     pub drop := (&mut self) { _ = self.close() }
+    // SQLite frees the handle when it closes it: whatever hands it over asks this first.
+    held := (&self) -> Result((), errors.Error) {
+        self.open => Ok(())
+        Err(errors.Parameter("this blob is closed", ""))
+    }
     inside := (&self, at: int, count: int) -> Result((), errors.Error) {
+        self.held()?
         size := self.len()
-        self.open and at >= 0 and count >= 0 and at <= size - count => Ok(())
+        at >= 0 and count >= 0 and at <= size - count => Ok(())
         why := "{count} bytes at {at} are not inside a blob of {size}"
         Err(errors.Parameter(why, ""))
     }
@@ -105,7 +113,12 @@ test "a blob is read and written in pieces" {
     one.move_to(2)?
     one.len() == 2
     one.close()?
-    one.read(0, 1) is Err(_)
+    // SQLite has freed the handle: nothing may ask it anything.
+    one.len() == 0
+    one.move_to(1) is Err(gone) and gone.str() == "this blob is closed"
+    one.read(0, 1) is Err(read) and read.str() == "this blob is closed"
+    one.write(0, &"a".bytes()) is Err(_)
+    one.close() is Ok(_)
     kept: List(u8) = db.one("select data from f where id = 1")?
     kept == [0, 0, 'a', 'b', 'c', 0, 0, 0]
     db.blob("f", "data", 9) is Err(why) and why.str().has("no such rowid")

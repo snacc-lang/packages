@@ -47,7 +47,7 @@ pub Backup := priv (
 }
 pub(engine) new := (
     from: &database.Database
-    into: &database.Database
+    into: &mut database.Database
 ) -> Result(Backup, errors.Error) {
     main := "main"
     Some(name) := c.Text.from(&main) else => panic("no name")
@@ -61,9 +61,9 @@ pub(engine) new := (
 
 test "a database is copied page by page" {
     db := sample.people()?
-    copy := opening.memory()?
+    mut copy := opening.memory()?
     {
-        mut going := db.backup(&copy)?
+        mut going := db.backup(&mut copy)?
         while not going.step(1)? {
             if going.remaining() >= going.pages() { panic("nothing was copied") }
         }

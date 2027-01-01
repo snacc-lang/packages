@@ -31,10 +31,13 @@ pub Statement := priv (
     release: Release
 ) {
     pub drop := (&mut self) {
-        _ = linked.reset(self.stmt)
-        _ = linked.clear(self.stmt)
+        // One that is lent stays as it is: other rows of the same statement may be read by now.
         self.release is {
-            Kept => self.db.give(self.stmt, linked.sql(self.stmt).address)
+            Kept => {
+                _ = linked.reset(self.stmt)
+                _ = linked.clear(self.stmt)
+                self.db.give(self.stmt, linked.sql(self.stmt).address)
+            }
             Lent(_) => ()
         }
     }
@@ -70,10 +73,12 @@ pub Statement := priv (
             why := "the statement gives rows: ask for them with `all`, `get` or `rows`"
             return Err(errors.Column(why, self.sql.copy()))
         }
-        db := self.db.connection()
-        before := linked.total_changes(db)
-        _ = self.step()?
-        { linked.total_changes(db) == before => Ok(0), Ok(linked.changes(db)) }
+        // In one hold of the lock, since another task can change rows at this connection.
+        self.db.locked((db) {
+            before := linked.total_changes(db)
+            _ = self.step()?
+            { linked.total_changes(db) == before => Ok(0), Ok(linked.changes(db)) }
+        })
     }
     // All rows, each as an `R`.
     pub all(R, P) := (&self, params: &P = &()) -> Result(List(R), errors.Error) {
@@ -160,6 +165,8 @@ pub Rows(R) := priv (from: Statement, plan: row.Plan(R), waiting: bool, over: bo
         if out is Err(_) { self.over = True }
         Some(out)
     }
+    // Only rows that are not over are still the ones that their statement reads.
+    pub drop := (&mut self) { if not self.over { self.from.finish() } }
 }
 
 // The same SQL many times over: each statement of a script, one after the other.
