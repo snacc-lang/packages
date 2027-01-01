@@ -1,3 +1,4 @@
+use std.big
 use std.encoding.binary
 use std.encoding.problem
 use std.lists
@@ -8,6 +9,8 @@ use value.Head
 
 // The byte of `null`.
 pub null: u8 = 0xF6
+// That of `undefined`.
+pub undefined: u8 = 0xF7
 // The length in the first byte of a short text, or -1.
 pub short := (first: u8) -> int {
     { first >= 0x60 and first < 0x78 => int(first) - 0x60, -1 }
@@ -25,12 +28,17 @@ pub data := (out: &mut List(u8), value: &List(u8)) {
 // An item that holds no other ones, or the head of one that does.
 pub put := (out: &mut List(u8), head: &Head) {
     head is {
-        Nil => out.push!(0xF6)
+        Nil => out.push!(null)
+        Undefined => out.push!(undefined)
+        Simple(n) => {
+            if not push_simple(out, n) { panic("`Writer` looks at simple values") }
+        }
         Flag(b) => out.push!({ b => 0xF5, 0xF4 })
         Signed(n) => {
             if n < 0 { lead(out, 1, u64(-1 - n)) } else { lead(out, 0, u64(n)) }
         }
         Unsigned(n) => lead(out, 0, n)
+        Negative(n) => lead(out, 1, n)
         Double(x) => float(out, x)
         Single(x) => float(out, f64(x))
         Items(n) => lead(out, 4, u64(n))
@@ -41,8 +49,20 @@ pub put := (out: &mut List(u8), head: &Head) {
         End => out.push!(0xFF)
     }
 }
-// The head at `at`.
-pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
+// The first byte of an item as its two parts, and the number that it or those behind it have.
+// `more` is 24 to 27 for one in 1, 2, 4 or 8 bytes, and 31 where a length stays open or ends.
+pub Start := (major: int, more: int, n: u64) {
+    // The number of a start that is one of a float.
+    pub number := (&self) -> f64 {
+        self.more is {
+            25 => half(int(self.n))
+            26 => f64(f32.from_bits(u32.truncate(self.n)))
+            _ => f64.from_bits(self.n)
+        }
+    }
+}
+// The start of the item at `at`, which goes behind it.
+pub start := (src: &List(u8), at: &mut int) -> Result(Start, problem.Problem) {
     Some(first) := src.get(at) else => return Err(missing())
     at += 1
     major := int(first) / 32
@@ -55,17 +75,20 @@ pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
         for i in 0..size { n = n * 256 + u64(src[at + i]) }
         at += size
     }
-    // 31 opens a length, or ends it.
-    open := more == 31
-    more >= 28 and not (open and ((major >= 2 and major <= 5) or major == 7)) => Err(bad(first))
+    more >= 28 and (more < 31 or major < 2 or major == 6) => Err(bad(first))
+    // 3.3: no second form for those that fit the first byte.
+    major == 7 and more == 24 and n < 32 => Err(
+        problem.Expected("a simple value from 32 to 255", n.str())
+    )
+    Ok(Start(major, more, n))
+}
+// The head at `at`.
+pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
+    begun := start(src, at)?
+    (major, n, open) := (begun.major, begun.n, begun.more == 31)
     major is {
         0 => Ok(int.from(n) is { Some(i) => Signed(i), None => Unsigned(n) })
-        1 => {
-            Some(i) := int.from(n) else => return Err(
-                problem.OutOfRange("-1 - {n}", "int")
-            )
-            Ok(Signed(-1 - i))
-        }
+        1 => Ok(int.from(n) is { Some(i) => Signed(-1 - i), None => Negative(n) })
         2 => {
             bytes := { open => chunks(src, at, 2)?, taken(src, at, n)? }
             Ok(Octets(bytes))
@@ -78,27 +101,29 @@ pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
         4 => Ok(Items({ open => -1, bounded(n)? }))
         5 => Ok(Entries({ open => -1, bounded(n)? }))
         6 => Ok(Label(n))
-        _ => more is {
-            20 => Ok(Flag(False))
-            21 => Ok(Flag(True))
-            // `undefined` is nothing too.
-            22 => Ok(Nil)
-            23 => Ok(Nil)
-            25 => Ok(Double(half(int(n))))
+        _ => begun.more is {
+            25 | 27 => Ok(Double(begun.number()))
             26 => Ok(Single(f32.from_bits(u32.truncate(n))))
-            27 => Ok(Double(f64.from_bits(n)))
             31 => Ok(End)
-            _ => Err(bad(first))
+            _ => n is {
+                20 => Ok(Flag(False))
+                21 => Ok(Flag(True))
+                22 => Ok(Nil)
+                23 => Ok(Undefined)
+                _ => Ok(Simple(u8(n)))
+            }
         }
     }
 }
-bad := (first: u8) -> problem.Problem { problem.Expected("an item", "the byte {first}") }
+// -1 - `n`, which is how CBOR has what is below 0: it may be below every `int`.
+pub below := (n: u64) -> str { "-{big.Int.from_u64(n) + big.Int.new(1)}" }
+pub bad := (first: u8) -> problem.Problem { problem.Expected("an item", "the byte {first}") }
 bounded := (n: u64) -> Result(int, problem.Problem) {
     Some(out) := int.from(n) else => return Err(cut())
     Ok(out)
 }
 // The bytes that a length of `n` claims.
-taken := (src: &List(u8), at: &mut int, n: u64) -> Result(List(u8), problem.Problem) {
+pub taken := (src: &List(u8), at: &mut int, n: u64) -> Result(List(u8), problem.Problem) {
     from := claimed(src, at, n)?
     Ok(src.slice(from, at))
 }
@@ -107,19 +132,10 @@ chunks := (src: &List(u8), at: &mut int, major: int) -> Result(List(u8), problem
     mut out: List(u8) = []
     while {
         Some(first) := src.get(at) else => return Err(cut())
-        at += 1
-        if first == 0xFF { break }
-        more := int(first) % 32
-        if int(first) / 32 != major or more >= 28 { return Err(bad(first)) }
-        mut n := u64(more)
-        if more >= 24 {
-            size := bits.shl(1, more - 24)
-            if size > src.len() - at { return Err(cut()) }
-            n = 0
-            for i in 0..size { n = n * 256 + u64(src[at + i]) }
-            at += size
-        }
-        part := taken(src, at, n)?
+        if first == 0xFF { at += 1, break }
+        piece := start(src, at)?
+        if piece.major != major or piece.more == 31 { return Err(bad(first)) }
+        part := taken(src, at, piece.n)?
         // Each part of a text is UTF-8 by itself.
         if major == 3 and not str.from(&part).is_utf8() { return Err(problem.BadUtf8) }
         out.extend!(&part)
@@ -127,42 +143,50 @@ chunks := (src: &List(u8), at: &mut int, major: int) -> Result(List(u8), problem
     Ok(out)
 }
 // The major type and its number, as short as it goes.
-lead := (out: &mut List(u8), major: int, n: u64) {
+lead := (out: &mut List(u8), major: int, n: u64) { lead_as(out, major, n, least(n)) }
+// The least `more` of a start that holds `n`. Below 24 it is the number itself.
+pub least := (n: u64) -> int {
+    n < 24 => int(n)
+    n < 0x100 => 24
+    n < 0x1_0000 => 25
+    n < 0x1_0000_0000 => 26
+    27
+}
+// The same with this `more`, which has to hold `n`, or is 31.
+pub lead_as := (out: &mut List(u8), major: int, n: u64, more: int) {
     top := u8(major * 32)
-    if n < 24 {
-        out.push!(top + u8(n))
-    } else if n < 0x100 {
-        out.push!(top + 24)
-        out.push!(u8(n))
-    } else if n < 0x1_0000 {
-        out.push!(top + 25)
-        binary.push(out, u16(n), binary.Big)
-    } else if n < 0x1_0000_0000 {
-        out.push!(top + 26)
-        binary.push(out, u32(n), binary.Big)
-    } else {
-        out.push!(top + 27)
-        binary.push(out, n, binary.Big)
+    more is {
+        24 => out.extend!(&[top + 24, u8(n)])
+        25 => { out.push!(top + 25), binary.push(out, u16(n), binary.Big) }
+        26 => { out.push!(top + 26), binary.push(out, u32(n), binary.Big) }
+        27 => { out.push!(top + 27), binary.push(out, n, binary.Big) }
+        31 => out.push!(top + 31)
+        _ => out.push!(top + u8(n))
     }
 }
-// The shortest of the three widths that holds the number.
-float := (out: &mut List(u8), x: f64) {
-    if x != x {
-        out.push!(0xF9)
-        binary.push(out, u16(0x7E00), binary.Big)
-        return
-    }
+// Whether there is such a simple value, which is written then.
+pub push_simple := (out: &mut List(u8), n: u8) -> bool {
+    n >= 24 and n < 32 => False
+    lead(out, 7, u64(n))
+    True
+}
+// The shortest of the three widths that holds the number, as the `more` of its start.
+pub width := (x: f64) -> int {
+    x != x => 25
     narrow := f32(x)
-    if f64(narrow) != x {
-        out.push!(0xFB)
-        binary.push(out, x.bits(), binary.Big)
-    } else if shortened(narrow) is Some(short) {
-        out.push!(0xF9)
-        binary.push(out, short, binary.Big)
-    } else {
-        out.push!(0xFA)
-        binary.push(out, narrow.bits(), binary.Big)
+    f64(narrow) != x => 27
+    { shortened(narrow) is Some(_) => 25, 26 }
+}
+float := (out: &mut List(u8), x: f64) { float_as(out, x, width(x)) }
+// The same in this width, which has to hold it.
+pub float_as := (out: &mut List(u8), x: f64, more: int) {
+    narrow := f32(x)
+    n := more is {
+        25 => { x != x => 0x7E00, u64(shortened(narrow).expect("a width that holds it")) }
+        26 => { x != x => 0x7FC0_0000, u64(narrow.bits()) }
+        _ => { x != x => 0x7FF8_0000_0000_0000, x.bits() }
     }
+    lead_as(out, 7, n, more)
 }
 // The 16 bits of a number that has them.
 shortened := (x: f32) -> Option(u16) {

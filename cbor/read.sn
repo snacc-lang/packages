@@ -1,4 +1,5 @@
 use members
+use shown
 use std.date
 use std.encoding.problem
 use std.encoding.record
@@ -6,6 +7,7 @@ use std.maps
 use std.strings
 use value.(Head, Value)
 use wire
+use write
 
 // Items read into a type. What a length claims is held against the bytes that are there before
 // anything is made, and nesting against `depth`: the input is not trusted.
@@ -122,7 +124,9 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         T is Rc(I) => Ok(Rc(self.read!()?))
         if T is Option(Option(_)) { @panic(nulls) }
         if T is Option(I) {
-            if self.src.get(self.at) == Some(wire.null) {
+            // `undefined` is nothing too.
+            next := self.src.get(self.at)
+            if next == Some(wire.null) or next == Some(wire.undefined) {
                 self.at += 1
                 return Ok(None)
             }
@@ -144,6 +148,9 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
                 if T.from(n) is Some(out) { return Ok(out) }
                 return Err(self.fault(start, problem.OutOfRange(n.str(), T.name)))
             }
+            if head is Negative(n) {
+                return Err(self.fault(start, problem.OutOfRange(wire.below(n), T.name)))
+            }
             return Err(self.expected(start, "an integer", &head))
         }
         if T is Float {
@@ -152,6 +159,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
             if head is Single(x) { return Ok(T(x)) }
             if head is Unsigned(n) { return Ok(T(f64(n))) }
             if head is Signed(n) { return Ok(T(f64(n))) }
+            if head is Negative(n) { return Ok(T(-1.0 - f64(n))) }
             return Err(self.expected(start, "a number", &head))
         }
         if T is str {
@@ -233,7 +241,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
             }
             if bare and not several {
                 head := self.next!()?
-                if not (head is Nil) { return Err(self.expected(start, "null", &head)) }
+                if not (head is Nil | Undefined) { return Err(self.expected(start, "null", &head)) }
             }
             got: Result(T, problem.Fault) = self.payload!(@v.name)
             got is Err(fault) and several => return Err(fault.in_field(&written))
@@ -335,9 +343,12 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         head := self.head!()?
         head is {
             Nil => Ok(Null)
+            Undefined => Ok(Value.Undefined)
+            Simple(n) => Ok(Value.Simple(n))
             Flag(b) => Ok(Bool(b))
             Signed(n) => Ok(Int(n))
             Unsigned(n) => Ok(Uint(n))
+            Negative(n) => Ok(Value.Negative(n))
             Double(x) => Ok(Float(x))
             Single(x) => Ok(Float(f64(x)))
             Chars(text) => Ok(Text(text))
@@ -365,15 +376,23 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
                 self.open!()?
                 mut left := count
                 mut out: List((Value, Value)) = []
-                mut seen: maps.Set(str) = maps.Set.new()
+                mut texts: maps.Set(str) = maps.Set.new()
+                mut others: maps.Set(str) = maps.Set.new()
                 while self.more!(&mut left) {
                     at := self.at
                     key := self.item!()?
-                    if key is Text(text) {
-                        if seen.has(text) {
-                            return Err(self.fault(at, problem.Duplicate(text.copy())))
+                    // Two are the same when they are written the same, whatever they are. Most are
+                    // text, which needs no writing.
+                    twice := {
+                        key is Text(text) => not texts.push!(text.copy())
+                        not others.push!(write.name(&key))
+                    }
+                    if twice {
+                        what := key is {
+                            Text(text) => text
+                            _ => shown.print(&write.name(&key).bytes(), 0, self.depth).or("a key")
                         }
-                        _ = seen.push!(text.copy())
+                        return Err(self.fault(at, problem.Duplicate(what)))
                     }
                     self.item!() is {
                         Ok(one) => out.push!((key, one))

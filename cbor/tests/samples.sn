@@ -1,0 +1,38 @@
+use cbor
+use std.encoding.hex
+use std.encoding.json
+
+// The examples of RFC 8949, appendix A.
+
+@json.Ignored
+Sample := (hex: str, roundtrip: bool, decoded: Option(json.Raw), diagnostic: Option(str))
+// What it cannot hold as the file has it: a big number is a tag and its bytes, and 24 is no simple
+// value since RFC 8949.
+big := ["c249010000000000000000", "c349010000000000000000"]
+gone := "f818"
+test "appendix A" {
+    all: List(Sample) = json.parse(use "appendix_a.json")?
+    all.len() == 82
+    for one in &all {
+        bytes := hex.parse(&one.hex)?
+        item: Result(cbor.Value, cbor.Error) = cbor.parse(&bytes)
+        if one.hex == gone { item is Err(_), continue }
+        // `roundtrip` is for whoever writes the shortest form.
+        cbor.print(&item?)? == bytes or not one.roundtrip
+        cbor.is_deterministic(&bytes) == one.roundtrip
+        text := cbor.print_diag(&bytes)?
+        cbor.parse_diag(&text) == Ok(bytes.copy())
+        cbor.parse_diag(&cbor.print_diag(&bytes, indent = 2)?) == Ok(bytes.copy())
+        if one.diagnostic is Some(wanted) {
+            // The other files of the group leave out which width a number had.
+            text == wanted or text == "{wanted}_2" or text == "{wanted}_3"
+            if one.roundtrip { cbor.parse_diag(wanted) == Ok(bytes) }
+        } else if one.decoded is Some(wanted) and one.roundtrip and not big.has(&one.hex) {
+            // One number has several texts.
+            if f64.parse(&wanted.str()) is Some(x) { f64.parse(&text) == Some(x), continue }
+            read: json.Value = json.parse(wanted.str())?
+            again: json.Value = json.parse(text)?
+            again == read
+        }
+    }
+}

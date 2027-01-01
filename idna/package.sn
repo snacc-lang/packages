@@ -1,14 +1,16 @@
+use bidi
+use context
+use forms
+use mapping
 use punycode
 use std.lists
+use std.numbers
 use std.package
 use std.strings
 use std.unicode
 
 // Host names with letters of every script, as they go over the wire: `bücher.de` is
-// `xn--bcher-kva.de`. A part of UTS 46: case is folded, the wide forms of ASCII and the other
-// dots are read, and a label holds letters, marks, digits and `-`. It does not normalize: a text
-// has to be in NFC, as what people type is. It checks neither direction nor joiners, and says
-// nothing about labels that look alike.
+// `xn--bcher-kva.de`. UTS 46 of Unicode 18, without its transition from IDNA2003, which is over.
 
 about := package.About("snacc/idna", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
 
@@ -17,132 +19,151 @@ about := package.About("snacc/idna", version = "0.1.0", snacc = "0.1", license =
 pub encode_label := punycode.print
 pub decode_label := punycode.parse
 
-// What a label may not be.
-pub Problem := Empty | Long | Hyphen | Mark | Character(int) | Punycode {
+// What is wrong with a name.
+pub Problem :=
+        Empty |
+        LongLabel |
+        LongName |
+        BadUtf8 |
+        // Only with `strict`.
+        Hyphen |
+        Mark |
+        Character(int) |
+        // One that is right in other places.
+        Place(int) |
+        Direction |
+        Punycode {
     pub str := (&self) -> str {
         self is {
-            Empty => "an empty label"
-            Long => "a label has at most 63 bytes, and a name 253"
-            Hyphen => "a label does not begin or end with `-`, nor have `--` as third and fourth"
-            Mark => "a label does not begin with a mark"
-            Character(code) => "a name does not have the character U+{code}"
-            Punycode => "this is no label behind `xn--`"
+            Empty => "is empty"
+            LongLabel => "has more than {most} bytes as it goes over the wire"
+            LongName => "the name has more than {whole} bytes as it goes over the wire"
+            BadUtf8 => "the name is no text: it is not UTF-8"
+            Hyphen => "begins or ends with `-`, or has `--` as third and fourth"
+            Mark => "begins with a mark, which needs a letter in front of it"
+            Character(code) => "has {shown(code)}, which no name can have"
+            Place(code) => "has {shown(code)} where it may not stand"
+            Direction => "has letters from right to left with others that do not go with them"
+            Punycode => "begins with `xn--`, and what follows is not what a name becomes"
         }
     }
 }
-// The name in ASCII, lower case. A dot at the end stays.
-pub ascii := (name: &str) -> Result(str, Problem) {
-    mut out: List(str) = []
-    parts := labels(name)?
-    for part in &parts {
-        if part.bytes().all((c) { c < 128 }) {
-            out.push!(part.copy())
-        } else {
-            Some(coded) := punycode.print(part) else => return Err(Long)
-            out.push!("xn--{coded}")
-        }
-        if out[out.len() - 1].len() > 63 { return Err(Long) }
-    }
-    all := out.join(".")
-    all.len() > 253 and not (all.len() == 254 and all.ends_with(".")) => Err(Long)
-    Ok(all)
-}
-// The name as people read it.
-pub display := (name: &str) -> Result(str, Problem) {
-    Ok(labels(name)?.join("."))
-}
-// The labels, folded and checked, those behind `xn--` decoded. An empty one can end the list.
-labels := (name: &str) -> Result(List(str), Problem) {
-    name.len() > 1024 => Err(Long)
-    mut mapped: List(u8) = []
-    codes := punycode.points(name)
-    for code in &codes {
-        mut c := code
-        // Wide forms, and the dots of East Asia.
-        if c >= 0xFF01 and c <= 0xFF5E { c -= 0xFEE0 }
-        if c == 0x3002 or c == 0xFF61 { c = '.' }
-        c = folded(c)
-        if not mapped.push_rune!(c) { return Err(Problem.Character(c)) }
-    }
-    mut parts := str.from(&mapped).split(".").strs()
-    for i in 0..parts.len() {
-        if parts[i] == "" {
-            if i + 1 == parts.len() and i > 0 { continue }
-            return Err(Empty)
-        }
-        if parts[i].starts_with("xn--") {
-            Some(plain) := punycode.parse(parts[i].slice(4, parts[i].len())) else => return Err(
-                Problem.Punycode
-            )
-            // It has to stand for something that needs it, and be the way to write it.
-            if plain.bytes().all((c) { c < 128 }) or ascii_of(&plain) != parts[i] {
-                return Err(Problem.Punycode)
-            }
-            checked(&plain, True)?
-            parts[i] = plain
-        } else {
-            checked(&parts[i], False)?
+// `label` counts from 1, and is None where it is the whole name.
+pub Error := (label: Option(int), problem: Problem) {
+    pub str := (&self) -> str {
+        self.label is {
+            Some(number) => "label {number} {self.problem}"
+            None => self.problem.str()
         }
     }
-    Ok(parts)
 }
-// Simple case folding, but the final sigma stays, as UTS 46 has it without its transition.
-folded := (c: int) -> int { { c == 0x3C2 => c, unicode.fold(c) } }
-ascii_of := (plain: &str) -> str {
-    punycode.print(plain) is { Some(coded) => "xn--{coded}", None => "" }
-}
-checked := (label: &str, decoded: bool) -> Result((), Problem) {
-    label.starts_with("-") or label.ends_with("-") => Err(Hyphen)
-    codes := punycode.points(label)
-    // The third and fourth character, not byte.
-    codes.len() >= 4 and codes[2] == '-' and codes[3] == '-' => Err(Hyphen)
-    for i in 0..codes.len() {
-        c := codes[i]
-        if c < 128 {
-            // `_` stands in names of services.
-            is_plain := u8(c).is_letter() or u8(c).is_digit() or c == '-' or c == '_'
-            if not is_plain { return Err(Problem.Character(c)) }
-            continue
-        }
-        // What is decoded was not folded.
-        if decoded and folded(c) != c { return Err(Problem.Character(c)) }
-        kind := unicode.category(c)
-        is_mark := kind is Mn | Mc
-        if is_mark and i == 0 { return Err(Mark) }
-        if not (is_mark or kind is Ll | Lo | Lm | Nd) { return Err(Problem.Character(c)) }
+// How a message names a character: one that nobody can see stays a number.
+shown := (code: int) -> str {
+    digits := numbers.print(code, 16).upper().pad_start(4, "0")
+    is_seen := unicode.category(code) is {
+        Cc | Cf | Cs | Co | Cn | Zs | Zl | Zp | Mn | Me => False
+        _ => True
     }
-    Ok(())
+    { is_seen => "`{str.from_rune(code).or("")}` (U+{digits})", "U+{digits}" }
 }
 
-test "there and back" {
-    for (plain, wire) in [
-        ("bücher.de", "xn--bcher-kva.de")
-        ("münchen.example.", "xn--mnchen-3ya.example.")
-        ("例え.テスト", "xn--r8jz45g.xn--zckzah")
-        ("παράδειγμα.δοκιμή", "xn--hxajbheg2az3al.xn--jxalpdlp")
-        ("_srv.example.com", "_srv.example.com")
-    ] {
-        ascii(plain) == Ok(wire.copy()) and display(wire) == Ok(plain.copy())
+// How long a label and a name can be, RFC 1035, 2.3.4, without a dot at the end.
+most := 63
+whole := 253
+// What is longer stands for no name, however it is written, and the work would grow.
+limit := 4096
+
+// The name as it goes over the wire: in ASCII, and in lower case. A dot at the end stays. It takes
+// what browsers take, and `_`, which names of services have. With `strict` it is what somebody can
+// register, IDNA2008: no symbols, no `_`, and `-` only inside.
+pub ascii := (name: &str, strict: bool = False) -> Result(str, Error) {
+    mut out: List(str) = []
+    for label in &labels(name, strict)? {
+        if label.bytes().all((c) { c < 128 }) {
+            out.push!(label.copy())
+        } else {
+            out.push!("xn--{punycode.print(label).or("")}")
+        }
+        if out[out.len() - 1].len() > most { return Err(Error(Some(out.len()), LongLabel)) }
     }
-    ascii("BÜCHER。ＤＥ") == Ok("xn--bcher-kva.de")
-    ascii("д--z") == Ok("xn----z-mdd")
+    all := out.join(".")
+    all.len() > whole + { all.ends_with(".") => 1, 0 } => Err(Error(None, LongName))
+    Ok(all)
 }
-test "what a name may not be" {
-    for (name, why) in [
-        ("", Problem.Empty)
-        ("a..b", Problem.Empty)
-        ("-a.de", Problem.Hyphen)
-        ("ab--c", Problem.Hyphen)
-        ("a b", Problem.Character(32))
-        ("a/b", Problem.Character('/'))
-        ("☃.net", Problem.Character(0x2603))
-        ("\xCC\x81a", Problem.Mark)
-        ("a\xFF", Problem.Character(0xFFFD))
-        ("xn--abc-", Problem.Punycode)
-        ("xn--99999999999", Problem.Punycode)
-    ] {
-        ascii(name) == Err(why)
+// The name as people read it, with the same rules. Two names can look alike: a program that shows
+// one to be trusted has to look at that.
+pub display := (name: &str, strict: bool = False) -> Result(str, Error) {
+    Ok(labels(name, strict)?.join("."))
+}
+
+// The labels, mapped and checked, those behind `xn--` decoded. An empty one can end the list.
+labels := (name: &str, strict: bool) -> Result(List(str), Error) {
+    name.len() > limit => Err(Error(None, LongName))
+    not name.is_utf8() => Err(Error(None, BadUtf8))
+    mut mapped: List(int) = []
+    for code in &punycode.points(name) { mapping.put(&mut mapped, code) }
+    mut parts: List(List(int)) = [[]]
+    for code in &forms.composed(&mapped) {
+        if code == '.' { parts.push!([]) } else { parts[parts.len() - 1].push!(code) }
     }
-    ascii("a".repeat(64)) == Err(Problem.Long)
-    ascii("") is Err(problem) and problem.str() == "an empty label"
+    count := parts.len()
+    for i in 0..count {
+        wrong := (problem: Problem) -> Error { Error(Some(i + 1), problem) }
+        // The root of all names.
+        if parts[i].len() == 0 and i > 0 and i + 1 == count { continue }
+        if begins(&parts[i]) {
+            Some(plain) := decoded(&parts[i]) else => return Err(wrong(Problem.Punycode))
+            parts[i] = plain
+        }
+        checked(&parts[i], strict).map_err(wrong)?
+    }
+    if parts.any(bidi.is_turned) {
+        Some(at) := parts.find((one) { not bidi.is_right(one) }) else => return Ok(texts(&parts))
+        return Err(Error(Some(at + 1), Direction))
+    }
+    Ok(texts(&parts))
+}
+texts := (parts: &List(List(int))) -> List(str) { parts.map(text) }
+text := (label: &List(int)) -> str {
+    mut out: List(u8) = []
+    // What is no character was refused before.
+    for code in label { _ = out.push_rune!(code) }
+    str.from(&out)
+}
+// Whether it begins with `xn--`.
+begins := (label: &List(int)) -> bool {
+    label.len() >= 4 and label[0] == 'x' and label[1] == 'n' and label[2] == '-' and label[3] == '-'
+}
+// What stands behind `xn--`: something that needs it, and that is written as it has to be.
+decoded := (label: &List(int)) -> Option(List(int)) {
+    label.any((code) { code >= 128 }) => None
+    plain := punycode.points(&punycode.parse(&text(&label.slice(4, label.len())))?)
+    plain.all((code) { code < 128 }) or begins(&plain) => None
+    // It was not mapped, so it may not need it.
+    forms.composed(&plain) != plain => None
+    Some(plain)
+}
+// UTS 46, 4.1, for what is in NFC.
+checked := (label: &List(int), strict: bool) -> Result((), Problem) {
+    label.len() == 0 => Err(Empty)
+    last := label.len() - 1
+    if strict {
+        is_third := label.len() >= 4 and label[2] == '-' and label[3] == '-'
+        if label[0] == '-' or label[last] == '-' or is_third { return Err(Hyphen) }
+    }
+    unicode.category(label[0]) is Mn | Mc | Me => Err(Mark)
+    for (at, code) in label.enumerate() {
+        is_known := {
+            code < 128 => {
+                byte := u8(code)
+                is_lower := byte >= 'a' and byte <= 'z'
+                is_lower or byte.is_digit() or byte == '-' or (byte == '_' and not strict)
+            }
+            mapping.kind(code) is { Valid => True, Symbol => not strict, Refused => False }
+        }
+        if not is_known { return Err(Problem.Character(code)) }
+        is_right := context.joins_there(label, at) and (not strict or context.is_placed(label, at))
+        if not is_right { return Err(Place(code)) }
+    }
+    Ok(())
 }

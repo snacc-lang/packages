@@ -1,0 +1,89 @@
+use jwt
+use std.compress
+use std.encoding.json
+use std.lists
+use std.testing
+
+// The examples of the RFCs, and the files of Wycheproof.
+
+Sample := (name: str, key: json.Raw, token: str)
+test "the examples of RFC 7515, RFC 7520 and RFC 8037" {
+    all: List(Sample) = json.parse(use "samples.json")?
+    all.len() == 9
+    source := testing.entropy(1)
+    for one in &all {
+        verifier := jwt.Verifier.from_jwk(&one.key.str())?
+        payload := jwt.open(&one.token, &verifier)?
+        // The private half of the same JWK makes tokens that the public one takes.
+        signer := jwt.Signer.from_jwk(&one.key.str())?
+        signer.algorithm() == verifier.algorithm()
+        made := jwt.seal(&payload, &signer, &source)
+        jwt.open(&made, &verifier) == Ok(payload.copy())
+        jwt.open(&made, &signer.verifier()) == Ok(payload)
+    }
+}
+
+@json.Ignored
+Case := (
+    @json.Key("tcId")
+    id: int
+    // Some are in the form of JSON, which is not read here.
+    jws: json.Value
+    result: str
+)
+@json.Ignored
+Group := (private: json.Raw, public: Option(json.Raw), tests: List(Case))
+@json.Ignored
+File := (@json.Key("testGroups") groups: List(Group)) {
+    // The numbers of those that are not judged as the file says.
+    odd := (&self, keys: (&Group) -> List(json.Raw)) -> List(int) {
+        mut out: List(int) = []
+        for group in &self.groups {
+            these := keys(group)
+            for one in &group.tests {
+                if held(&these, &one.jws) != (one.result == "valid") { out.push!(one.id) }
+            }
+        }
+        out
+    }
+}
+@json.Ignored
+Listed := (keys: List(json.Raw))
+unpacked := (packed: &str) -> File {
+    bytes := compress.unpack(&packed.bytes()).expect("gzip")
+    json.parse(str.from(&bytes)).expect("the file")
+}
+// Whether one of these keys takes the token.
+held := (keys: &List(json.Raw), token: &json.Value) -> bool {
+    String(text) := token else => return False
+    for key in keys {
+        Ok(verifier) := jwt.Verifier.from_jwk(&key.str()) else => continue
+        if jwt.open(text, &verifier) is Ok(_) { return True }
+    }
+    False
+}
+test "JSON Web Signature of Wycheproof" {
+    file := unpacked(use "json_web_signature_test.json.gz")
+    file.groups.fold(0, (sum, group) { sum + group.tests.len() }) == 401
+    found := file.odd((group) {
+        [{ group.public is { Some(key) => key, None => group.private.copy() } }]
+    })
+    // 346 and 350: a token of PS384, and the key says PS256. 347 and 351: the key says `ES521`,
+    // which
+    // is no algorithm. 367 and 370: the same text as 357, which is valid. 372 and 373: a `?` in the
+    // Base64, and the signature is over the text without it.
+    found == [346, 347, 350, 351, 367, 370, 372, 373]
+}
+test "JSON Web Key of Wycheproof" {
+    file := unpacked(use "json_web_key_test.json.gz")
+    file.groups.fold(0, (sum, group) { sum + group.tests.len() }) == 26
+    found := file.odd((group) {
+        text := { group.public is { Some(key) => key.str(), None => group.private.str() } }
+        listed: Listed = json.parse(text).expect("keys")
+        Listed(keys) := listed
+        keys
+    })
+    // 1 and 4 are about sets with a secret in them, which a `KeySet` leaves out: here each key is
+    // tried. 7 is a weak key of a chip (ROCA), for which nothing looks.
+    found == [1, 4, 7]
+}

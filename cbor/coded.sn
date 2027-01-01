@@ -1,0 +1,50 @@
+use std.encoding.base32
+use std.encoding.base64
+use std.encoding.hex
+use std.encoding.problem
+use std.strings
+
+// Bytes as somebody writes them by hand, in the strings with a prefix of diagnostic notation.
+
+// Bytes that are written in hexadecimal and so on.
+pub parse := (prefix: &str, text: &str) -> Result(List(u8), problem.Problem) {
+    wrong := (what: str) -> problem.Problem { problem.Expected(what, text.copy()) }
+    plain := bare(text, prefix == "h").ok_or(wrong("the end of a comment"))?
+    prefix is {
+        "h" => hex.parse(&plain).ok().ok_or(wrong("two digits of base 16 for each byte"))
+        "b64" => {
+            one := plain.replace("-", "+").replace("_", "/")
+            full := "{one}{"=".repeat((4 - one.len() % 4) % 4)}"
+            base64.parse(&full).ok().ok_or(wrong("base 64"))
+        }
+        "b32" => {
+            full := "{plain}{"=".repeat((8 - plain.len() % 8) % 8)}"
+            base32.parse(&full).ok().ok_or(wrong("base 32"))
+        }
+        "h32" => {
+            full := "{plain}{"=".repeat((8 - plain.len() % 8) % 8)}"
+            base32.parse(&full, base32.Hex).ok().ok_or(wrong("base 32 with the digits first"))
+        }
+        _ => Err(problem.Expected(
+            "`h`, `b64`, `b32`, `h32` or `float` in front of `'`"
+            prefix.copy()
+        ))
+    }
+}
+// Without blanks and comments, of which Base64 has only those to the end of a line: `/` is a digit
+// there.
+bare := (text: &str, slashes: bool) -> Option(str) {
+    mut out: List(u8) = []
+    mut at := 0
+    while text.get(at) is Some(c) {
+        if c == '#' {
+            at = text.find("\n", at).or(text.len())
+        } else if c == '/' and slashes {
+            at = text.find("/", at + 1)? + 1
+        } else {
+            if not c.is_space() { out.push!(c) }
+            at += 1
+        }
+    }
+    Some(str.from(&out))
+}

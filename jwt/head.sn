@@ -1,0 +1,29 @@
+use std.encoding.base64
+use std.encoding.json
+use std.strings
+
+// What a token says about itself before it is checked: nothing to trust, but `kid` says which key
+// to try.
+pub Header := (alg: str, kid: Option(str), typ: Option(str))
+
+// The header of a token, unchecked. None when it has none.
+pub header := (token: &str) -> Option(Header) {
+    (first, _) := token.cut(".")?
+    (found, _) := unpacked(&first)?
+    Some(found)
+}
+// The first part of a token, and whether it has `crit`. None also for a `kid` or `typ` that is no
+// text: who looks for a key must not take that for a token without one.
+pub(package) unpacked := (part: &str) -> Option((Header, bool)) {
+    text := str.from(&base64.parse(part, url = True).ok()?)
+    value: json.Value = json.parse(text).ok()?
+    member := (name: str) -> Option(Option(str)) {
+        value.get(&name) is {
+            None => Some(None)
+            Some(String(found)) => Some(Some(found))
+            Some(_) => None
+        }
+    }
+    found := Header(member("alg")??, member("kid")?, member("typ")?)
+    Some((found, value.get("crit") is Some(_)))
+}

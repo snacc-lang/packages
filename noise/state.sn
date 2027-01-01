@@ -1,0 +1,158 @@
+use std.crypto.chacha
+use std.crypto.gcm
+use std.crypto.hkdf
+use std.crypto.keys
+use std.crypto.sha2
+use std.lists
+use std.secret.Secret
+
+// The state of a handshake and the keys that come out of it, section 5 of the specification.
+
+// The algorithm that seals.
+pub Cipher := ChaCha20 | Aes256 {
+    pub(handshake) name := (&self) -> str {
+        self is { ChaCha20 => "ChaChaPoly", Aes256 => "AESGCM" }
+    }
+}
+// Why a message does not open.
+pub Error := gcm.Error
+
+// The algorithm with its key.
+Aead := Aes(gcm.Cipher) | ChaCha(keys.Key(32)) {
+    seal := (&self, nonce: &List(u8), message: &List(u8), associated: &List(u8)) -> List(u8) {
+        self is {
+            Aes(cipher) => {
+                cipher.seal(&gcm.Nonce.from(nonce).expect("12 bytes"), message, associated)
+            }
+            ChaCha(key) => {
+                chacha.seal(key, &chacha.Nonce.from(nonce).expect("12 bytes"), message, associated)
+            }
+        }
+    }
+    open := (
+        &self
+        nonce: &List(u8)
+        sealed: &List(u8)
+        associated: &List(u8)
+    ) -> Result(List(u8), Error) {
+        self is {
+            Aes(cipher) => {
+                cipher.open(&gcm.Nonce.from(nonce).expect("12 bytes"), sealed, associated)
+            }
+            ChaCha(key) => {
+                chacha.open(key, &chacha.Nonce.from(nonce).expect("12 bytes"), sealed, associated)
+            }
+        }
+    }
+}
+// One key with the number of its next message.
+pub(session, handshake) Keyed := (cipher: Cipher, with: Aead, key: keys.Key(32), count: int) {
+    pub(session, handshake) new := (cipher: Cipher, key: keys.Key(32)) -> Keyed {
+        with := cipher is {
+            ChaCha20 => ChaCha(keys.Key.from(key.reveal()).expect("32 bytes"))
+            Aes256 => Aes(gcm.Cipher.new(&key))
+        }
+        Keyed(cipher, with, key, 0)
+    }
+    // 12.3 and 12.4: four zeros, and then the number, in one order or the other.
+    nonce := (&self, number: int) -> List(u8) {
+        mut out: List(u8) = [0, 0, 0, 0]
+        for i in 0..8 {
+            by := { self.cipher == ChaCha20 => i, 7 - i }
+            out.push!(u8.truncate(bits.shr(number, 8 * by)))
+        }
+        out
+    }
+    pub(session, handshake) seal! := (
+        &mut self
+        message: &List(u8)
+        associated: &List(u8)
+    ) -> List(u8) {
+        out := self.with.seal(&self.nonce(self.count), message, associated)
+        self.count += 1
+        out
+    }
+    pub(session, handshake) open! := (
+        &mut self
+        sealed: &List(u8)
+        associated: &List(u8)
+    ) -> Result(List(u8), Error) {
+        out := self.with.open(&self.nonce(self.count), sealed, associated)?
+        self.count += 1
+        Ok(out)
+    }
+    // 11.3: what the largest number makes of 32 zeros.
+    pub(session, handshake) rekey! := (&mut self) {
+        all := Secret.from(self.with.seal(&self.nonce(-1), &List.repeat(0, 32), &[]))
+        next := Keyed.new(self.cipher.copy(), part(all.reveal(), 0))
+        count := self.count
+        self = next
+        self.count = count
+    }
+}
+// What both sides know so far, 5.2.
+pub(handshake) State := (
+    cipher: Cipher
+    chain: keys.Key(32)
+    hash: List(u8)
+    keyed: Option(Keyed)
+) {
+    // `name` is that of the protocol, 5.2.
+    pub(handshake) new := (cipher: Cipher, name: &str) -> State {
+        mut hash := name.bytes()
+        if hash.len() > 32 { hash = sha2.sha256(&hash).bytes() }
+        while hash.len() < 32 { hash.push!(0) }
+        State(cipher, keys.Key.from(&hash).expect("32 bytes"), hash, None)
+    }
+    pub(handshake) mix! := (&mut self, bytes: &List(u8)) {
+        mut sum := sha2.Sha256.new()
+        sum.push!(&self.hash)
+        sum.push!(bytes)
+        self.hash = sum.finish().bytes()
+    }
+    // A key that both had before, 9.2.
+    pub(handshake) share! := (&mut self, key: &keys.Key(32)) {
+        all: keys.Key(96) = hkdf.of(sha2.Sha256.new, key.reveal(), self.chain.reveal(), &[])
+        self.chain = part(all.reveal(), 0)
+        self.mix!(part(all.reveal(), 32).reveal())
+        self.keyed = Some(Keyed.new(self.cipher.copy(), part(all.reveal(), 64)))
+    }
+    pub(handshake) agree! := (&mut self, secret: &keys.Key(32)) {
+        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, secret.reveal(), self.chain.reveal(), &[])
+        (chain, key) := halves(&both)
+        self.chain = chain
+        self.keyed = Some(Keyed.new(self.cipher.copy(), key))
+    }
+    // The keys for what the initiator and the responder say after the handshake.
+    pub(handshake) split := (&self) -> (Keyed, Keyed) {
+        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, &[], self.chain.reveal(), &[])
+        (first, second) := halves(&both)
+        (Keyed.new(self.cipher.copy(), first), Keyed.new(self.cipher.copy(), second))
+    }
+    pub(handshake) seal! := (&mut self, message: &List(u8)) -> List(u8) {
+        out := &mut self.keyed is {
+            Some(it) => it.seal!(message, &self.hash)
+            None => message.copy()
+        }
+        self.mix!(&out)
+        out
+    }
+    pub(handshake) open! := (&mut self, sealed: &List(u8)) -> Result(List(u8), Error) {
+        out := &mut self.keyed is {
+            Some(it) => it.open!(sealed, &self.hash)?
+            None => sealed.copy()
+        }
+        self.mix!(sealed)
+        Ok(out)
+    }
+}
+// The key in the 32 bytes from `from`.
+part := (bytes: &List(u8), from: int) -> keys.Key(32) {
+    keys.Key.from(Secret.from(bytes.slice(from, from + 32)).reveal()).expect("32 bytes")
+}
+halves := (both: &keys.Key(64)) -> (keys.Key(32), keys.Key(32)) {
+    (
+        part(both.reveal(), 0)
+        part(both.reveal(), 32)
+    )
+}

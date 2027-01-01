@@ -1,0 +1,198 @@
+use std.encoding.hex
+use std.encoding.problem
+use std.lists
+use std.strings
+use wire
+
+// Bytes as diagnostic notation, RFC 8949, 8: what an item is, and how it was written where there
+// was a shorter way.
+
+// Goes over the bytes, and never makes the items.
+Shower := (src: &List(u8), at: int, left: int, depth: int, indent: int, out: List(u8)) {
+    start! := (&mut self) -> Result(wire.Start, problem.Fault) {
+        from := self.at
+        wire.start(self.src, &mut self.at).map_err((what) { problem.Fault.new(from, what) })
+    }
+    // `_0` to `_3` behind what took more bytes than it had to, RFC 8949, 8.1.
+    mark! := (&mut self, start: &wire.Start) {
+        if start.more >= 24 and start.more != wire.least(start.n) {
+            self.out.push_str!("_{start.more - 24}")
+        }
+    }
+    // Between two items of a list or of a map.
+    line! := (&mut self, level: int) {
+        if self.indent == 0 { return }
+        self.out.push!('\n')
+        self.out.push_str!(" ".repeat(self.indent * level))
+    }
+    item! := (&mut self, level: int) -> Result((), problem.Fault) {
+        from := self.at
+        start := self.start!()?
+        start.major is {
+            0 => {
+                self.out.push_str!(start.n.str())
+                self.mark!(&start)
+                Ok(())
+            }
+            1 => {
+                self.out.push_str!(wire.below(start.n))
+                self.mark!(&start)
+                Ok(())
+            }
+            2 => self.string!(&start, from)
+            3 => self.string!(&start, from)
+            4 => self.many!(&start, level, 1)
+            5 => self.many!(&start, level, 2)
+            6 => {
+                if self.left <= 0 { return Err(self.deep()) }
+                self.left -= 1
+                self.out.push_str!(start.n.str())
+                self.mark!(&start)
+                self.out.push!('(')
+                self.item!(level)?
+                self.out.push!(')')
+                self.left += 1
+                Ok(())
+            }
+            _ => {
+                self.simple!(&start, from)?
+                Ok(())
+            }
+        }
+    }
+    deep := (&self) -> problem.Fault { problem.Fault.new(self.at, problem.TooDeep(self.depth)) }
+    // A list, or a map, whose items come in twos.
+    many! := (&mut self, start: &wire.Start, level: int, each: int) -> Result((), problem.Fault) {
+        self.left <= 0 => Err(self.deep())
+        self.left -= 1
+        self.out.push!({ each == 1 => '[', '{' })
+        is_open := start.more == 31
+        if is_open { self.out.push!('_') } else { self.mark!(start) }
+        is_marked := is_open or self.out[self.out.len() - 1].is_digit()
+        if is_marked and self.indent == 0 { self.out.push!(' ') }
+        mut count: u64 = 0
+        while {
+            if is_open and self.src.get(self.at) == Some(0xFF) {
+                self.at += 1
+                break
+            }
+            if not is_open and count == start.n { break }
+            if count > 0 { self.out.push_str!({ self.indent == 0 => ", ", "," }) }
+            self.line!(level + 1)
+            self.item!(level + 1)?
+            if each == 2 {
+                self.out.push_str!(": ")
+                self.item!(level + 1)?
+            }
+            count += 1
+        }
+        if count > 0 { self.line!(level) }
+        self.out.push!({ each == 1 => ']', '}' })
+        self.left += 1
+        Ok(())
+    }
+    // Bytes or text, in one piece or in several.
+    string! := (&mut self, start: &wire.Start, from: int) -> Result((), problem.Fault) {
+        start.more != 31 => self.piece!(start, from)
+        if self.src.get(self.at) == Some(0xFF) {
+            self.at += 1
+            self.out.push_str!({ start.major == 2 => "''_", "\"\"_" })
+            return Ok(())
+        }
+        self.out.push_str!("(_ ")
+        mut is_first := True
+        while self.src.get(self.at) != Some(0xFF) {
+            if not is_first { self.out.push_str!(", ") }
+            is_first = False
+            at := self.at
+            part := self.start!()?
+            if part.major != start.major or part.more == 31 {
+                return Err(problem.Fault.new(at, wire.bad(self.src[at])))
+            }
+            self.piece!(&part, at)?
+        }
+        self.at += 1
+        self.out.push!(')')
+        Ok(())
+    }
+    piece! := (&mut self, start: &wire.Start, from: int) -> Result((), problem.Fault) {
+        wrong := (what: problem.Problem) -> problem.Fault { problem.Fault.new(from, what) }
+        all := wire.taken(self.src, &mut self.at, start.n).map_err(wrong)?
+        if start.major == 2 {
+            self.out.push_str!("h'{hex.print(&all)}'")
+        } else {
+            text := str.from(&all)
+            if not text.is_utf8() { return Err(wrong(problem.BadUtf8)) }
+            self.text!(&text)
+        }
+        self.mark!(start)
+        Ok(())
+    }
+    text! := (&mut self, text: &str) {
+        self.out.push!('"')
+        for c in text.chars() {
+            code := c.rune(0).or(0)
+            c is {
+                "\"" => self.out.push_str!("\\\"")
+                "\\" => self.out.push_str!("\\\\")
+                "\n" => self.out.push_str!("\\n")
+                "\r" => self.out.push_str!("\\r")
+                "\t" => self.out.push_str!("\\t")
+                _ => {
+                    // Those of the second block drive a terminal too.
+                    if code < 0x20 or (code >= 0x7F and code < 0xA0) {
+                        self.out.push_str!("\\u00{hex.print(&[u8(code)])}")
+                    } else {
+                        self.out.push_str!(&c)
+                    }
+                }
+            }
+        }
+        self.out.push!('"')
+    }
+    simple! := (&mut self, start: &wire.Start, from: int) -> Result((), problem.Fault) {
+        if start.more >= 25 and start.more <= 27 {
+            self.float!(start)
+            return Ok(())
+        }
+        start.more == 31 => Err(problem.Fault.new(from, wire.bad(0xFF)))
+        start.n is {
+            20 => self.out.push_str!("false")
+            21 => self.out.push_str!("true")
+            22 => self.out.push_str!("null")
+            23 => self.out.push_str!("undefined")
+            n => self.out.push_str!("simple({n})")
+        }
+        Ok(())
+    }
+    float! := (&mut self, start: &wire.Start) {
+        x := start.number()
+        if x != x {
+            // Which of the many it is, unless it is the plain one of its width.
+            plain: u64 = start.more is {
+                25 => 0x7E00
+                26 => 0x7FC0_0000
+                _ => 0x7FF8_0000_0000_0000
+            }
+            if start.n != plain {
+                size := bits.shl(1, start.more - 24)
+                self.out.push_str!("float'{hex.print(&self.src.slice(self.at - size, self.at))}'")
+                return
+            }
+        }
+        self.out.push_str!({
+            x != x => "NaN"
+            x == f64.inf() => "Infinity"
+            x == -f64.inf() => "-Infinity"
+            x.str()
+        })
+        if start.more != wire.width(x) { self.out.push_str!("_{start.more - 24}") }
+    }
+}
+// The one item of `src`.
+pub print := (src: &List(u8), indent: int, depth: int) -> Result(str, problem.BinaryError) {
+    mut it: Shower = Shower(src, 0, depth, depth, indent, [])
+    it.item!(0).map_err((fault) { fault.binary() })?
+    it.at < src.len() => Err(problem.BinaryError(it.at, "", problem.Expected("the end", "more")))
+    Ok(str.from(&it.out))
+}

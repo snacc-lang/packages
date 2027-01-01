@@ -1,0 +1,55 @@
+use std.sort
+use std.unicode
+use tables.forms
+use tables.names
+
+// How `make/main.sn` packs numbers into text, and how they are looked up. Everything here but
+// `value` and `start` runs while compiling.
+
+// The numbers of a table.
+pub numbers := (lines: &List(str)) -> List(int) {
+    mut out: List(int) = []
+    for line in lines {
+        mut number := 0
+        mut shift := 0
+        for sign in line {
+            digit := int({ sign > 92 => sign - 1, sign }) - 40
+            number += bits.shl(digit % 32, shift)
+            if digit >= 32 { shift += 5 } else { out.push!(number), number = 0, shift = 0 }
+        }
+    }
+    out
+}
+// One that could be below 0.
+pub signed := (n: int) -> int { { n % 2 == 0 => n / 2, -(n + 1) / 2 } }
+
+// The most that the value of a run can be, and one more.
+most := 0x100_0000
+// A table of runs: where each begins, and the value that its code points have. Both are in one
+// number, as so many are fewer bytes in a program.
+pub runs := (lines: &List(str)) -> List(int) {
+    all := numbers(lines)
+    mut out: List(int) = []
+    mut start := 0
+    for i in 0..all.len() / 2 {
+        start += all[2 * i]
+        out.push!(start * most + all[2 * i + 1])
+    }
+    out
+}
+// The run that a code point is in, as its start and its value.
+pub run := (table: &List(int), code: int) -> (int, int) {
+    found := table[table.partition_point((one) { one / most <= code }) - 1]
+    (found / most, found % most)
+}
+// The value of a code point.
+pub value := (table: &List(int), code: int) -> int {
+    (_, out) := run(table, code)
+    out
+}
+
+// A program asks both for the same character. To change one is to change the other: `make/main.sn`
+// says how.
+test "the tables are of the Unicode that `std` has" {
+    names.version == unicode.version and forms.version == unicode.version
+}

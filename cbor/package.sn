@@ -1,4 +1,6 @@
 use read
+use scanned
+use shown
 use std.date
 use std.encoding.hex
 use std.encoding.problem
@@ -25,6 +27,8 @@ pub Absent := record.Absent
 pub Value := value.Value
 // What is wrong, with its byte and the way through the value.
 pub Error := problem.BinaryError
+// What is wrong with diagnostic notation, with its line and column.
+pub DiagError := problem.Error
 
 // Deterministic, as RFC 8949 has it in 4.2: the shortest form of each number and length, and the
 // pairs of a map in the order of their bytes. An error is a text that is no UTF-8 or a date without
@@ -45,6 +49,25 @@ pub first(T) := (src: &List(u8), depth: int = 128) -> Result(Option((T, int)), E
     Some(end) := read.extent(src, depth)? else => return Ok(None)
     value: T = parse(&src.slice(0, end), depth)?
     Ok(Some((value, end)))
+}
+
+// Whether these bytes are one item as `print` writes it. False also for what is no CBOR. For a
+// protocol that wants it, where a second form of a signed message would be another message.
+pub is_deterministic := (src: &List(u8), depth: int = 128) -> bool {
+    got: Result(Value, Error) = parse(src, depth)
+    got is Ok(item) and print(&item) == Ok(src.copy())
+}
+
+// Bytes as diagnostic notation, to look at or to compare in a test: `{"a": [1, h'02']}`. Nothing
+// is lost, and what was written longer than it had to be says so: `1_0`, `[_ 1]`. With an
+// `indent` each item stands on a line of its own.
+pub print_diag := (src: &List(u8), indent: int = 0, depth: int = 128) -> Result(str, Error) {
+    shown.print(src, indent, depth)
+}
+// The bytes of diagnostic notation, for a test. Whatever `print_diag` writes comes back as it was,
+// and it takes what is wrong in CBOR in the same way, such as a key that comes twice.
+pub parse_diag := (src: &str, depth: int = 128) -> Result(List(u8), DiagError) {
+    scanned.parse(src, depth)
 }
 
 round(T) := (value: &T) -> Result(T, Error) {

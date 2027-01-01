@@ -1,0 +1,54 @@
+use forms
+use packed
+use std.lists
+use std.unicode
+use tables.names
+
+// Characters that are only right beside others, RFC 5892, appendix A.
+
+joins := packed.runs(&names.joins)
+// How a letter holds on to those beside it, in the order of `make/main.sn`.
+Join := Alone | Left | Both | Through | Right | Cause
+order := [Alone, Left, Both, Through, Right, Cause]
+join := (code: int) -> Join { order[packed.value(&joins, code)].copy() }
+
+// The sign of a script of India that takes the vowel away has this number as a mark.
+virama := 9
+// Whether the joiner at `at`, if it is one, does something there. Nobody sees them, so that a name
+// with one more would look the same. A.1 and A.2.
+pub joins_there := (label: &List(int), at: int) -> bool {
+    is_apart := label[at] == 0x200C
+    not is_apart and label[at] != 0x200D => True
+    at > 0 and forms.mark(label[at - 1]) == virama => True
+    not is_apart => False
+    // U+200C also between two letters that would hold on to each other.
+    mut left := at - 1
+    while left >= 0 and join(label[left]) == Through { left -= 1 }
+    mut right := at + 1
+    while right < label.len() and join(label[right]) == Through { right += 1 }
+    left >= 0
+        and join(label[left]) is Left | Both
+        and right < label.len()
+        and join(label[right]) is Right | Both
+}
+// Whether the sign at `at` stands where IDNA2008 has it. A.3 to A.9.
+pub is_placed := (label: &List(int), at: int) -> bool {
+    script := (place: int) -> str { label.get(place).map(unicode.script).or("") }
+    code := label[at]
+    code is {
+        // The dot of Catalan, as in `l·l`.
+        0xB7 => label.get(at - 1) == Some('l') and label.get(at + 1) == Some('l')
+        0x375 => script(at + 1) == "Greek"
+        0x5F3 | 0x5F4 => script(at - 1) == "Hebrew"
+        // The dot of Katakana.
+        0x30FB => label.any((it) { unicode.script(it) is "Hiragana" | "Katakana" | "Han" })
+        _ => {
+            // The digits of Arabic and those of Persian, of which some look the same.
+            is_arabic := code >= 0x660 and code <= 0x669
+            is_persian := code >= 0x6F0 and code <= 0x6F9
+            is_arabic => not label.any((it) { it >= 0x6F0 and it <= 0x6F9 })
+            is_persian => not label.any((it) { it >= 0x660 and it <= 0x669 })
+            True
+        }
+    }
+}

@@ -4,9 +4,14 @@
 // `Object` of -1 goes to an `End`.
 pub Head :=
         Nil |
+        Undefined |
+        // One of the numbers that have no meaning of their own.
+        Simple(u8) |
         Flag(bool) |
         Signed(int) |
         Unsigned(u64) |
+        // -1 minus this, below what `int` holds.
+        Negative(u64) |
         Double(f64) |
         Single(f32) |
         Chars(str) |
@@ -19,9 +24,12 @@ pub Head :=
     pub name := (&self) -> str {
         self is {
             Nil => "null"
+            Undefined => "undefined"
+            Simple(_) => "a simple value"
             Flag(_) => "a bool"
             Signed(_) => "an integer"
             Unsigned(_) => "an integer"
+            Negative(_) => "an integer"
             Double(_) => "a float"
             Single(_) => "a float"
             Chars(_) => "a text"
@@ -36,16 +44,22 @@ pub Head :=
 // Any item, also what no type says.
 pub Value :=
         Null |
+        // What a program in JavaScript says for nothing at all.
+        Undefined |
         Bool(bool) |
         Int(int) |
         // Above what `int` holds.
         Uint(u64) |
+        // -1 minus this, below what `int` holds.
+        Negative(u64) |
         Float(f64) |
         Text(str) |
         Bytes(List(u8)) |
         Array(List(Value)) |
         Object(List((Value, Value))) |
-        Tagged(u64, Rc(Value)) {
+        Tagged(u64, Rc(Value)) |
+        // A number from 0 to 19 or from 32 to 255 that somebody gave a meaning.
+        Simple(u8) {
     // The value under this name in a map.
     pub get := (&self, name: &str) -> Option(&Value) {
         self is Object(pairs) => {

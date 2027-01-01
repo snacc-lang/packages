@@ -1,3 +1,4 @@
+use shown
 use std.date
 use std.encoding.problem
 use std.encoding.record
@@ -142,17 +143,27 @@ pub write(T) := (value: &T, out: &mut Writer) {
 write_map(K: Eq, V) := (map: &maps.Map(K, V), out: &mut Writer) {
     wire.put(&mut out.bytes, &Head.Entries(map.len()))
     mut starts: List(int) = []
+    mut keys: List(int) = []
     for i in 0..map.len() {
         starts.push!(out.bytes.len())
         write(&map.keys()[i], out)
+        keys.push!(out.bytes.len() - starts[i])
         write(&map.values()[i], out)
         if out.failed() { out.in_item!(i), return }
     }
-    order(&mut out.bytes, &starts)
+    // A map has no key twice.
+    _ = order(&mut out.bytes, &starts, &keys)
 }
 write_value := (value: &Value, out: &mut Writer) {
     value is {
         Null => wire.put(&mut out.bytes, &Head.Nil)
+        Undefined => wire.put(&mut out.bytes, &Head.Undefined)
+        Negative(n) => wire.put(&mut out.bytes, &Head.Negative(n))
+        Simple(n) => {
+            if not wire.push_simple(&mut out.bytes, n) {
+                out.fails!(problem.Expected("a simple value below 24 or above 31", n.str()))
+            }
+        }
         Bool(b) => write(&b, out)
         Int(n) => write(&n, out)
         Uint(n) => write(&n, out)
@@ -163,14 +174,18 @@ write_value := (value: &Value, out: &mut Writer) {
         Object(pairs) => {
             wire.put(&mut out.bytes, &Head.Entries(pairs.len()))
             mut starts: List(int) = []
+            mut keys: List(int) = []
             for i in 0..pairs.len() {
                 starts.push!(out.bytes.len())
                 (key, held) := &pairs[i]
                 write_value(key, out)
+                keys.push!(out.bytes.len() - starts[i])
                 write_value(held, out)
                 if out.failed() { out.in_item!(i), return }
             }
-            order(&mut out.bytes, &starts)
+            if order(&mut out.bytes, &starts, &keys) is Some(key) {
+                out.fails!(problem.Duplicate(shown.print(&key, 0, int.max()).or("a key")))
+            }
         }
         Tagged(tag, inner) => {
             wire.put(&mut out.bytes, &Head.Label(tag))
@@ -178,28 +193,42 @@ write_value := (value: &Value, out: &mut Writer) {
         }
     }
 }
-// Puts the pairs that begin at `starts` and reach to the end in the order of their bytes. No key
-// is the beginning of another one, so the values decide nothing.
-order := (out: &mut List(u8), starts: &List(int)) {
-    mut ordered := True
+// Puts the pairs that begin at `starts` and reach to the end in the order of their bytes, and gives
+// a key that is there twice. No key is the beginning of another one, so the values decide nothing.
+// `keys` is how long each key is.
+order := (out: &mut List(u8), starts: &List(int), keys: &List(int)) -> Option(List(u8)) {
+    mut is_ordered := True
     for i in 1..starts.len() {
-        mut a := starts[i - 1]
-        mut b := starts[i]
-        while a < starts[i] and b < out.len() and out[a] == out[b] { a += 1, b += 1 }
-        if a < starts[i] and b < out.len() and out[a] > out[b] { ordered = False, break }
+        mut same := 0
+        (a, b) := (starts[i - 1], starts[i])
+        while same < keys[i] and out[a + same] == out[b + same] { same += 1 }
+        if same == keys[i] { return Some(out.slice(b, b + same)) }
+        if out[a + same] > out[b + same] { is_ordered = False, break }
     }
-    if ordered { return }
-    mut all: List(str) = []
+    is_ordered => None
+    mut all: List((str, int)) = []
     for i in 0..starts.len() {
         end := { i + 1 < starts.len() => starts[i + 1], out.len() }
-        all.push!(str.from_slice(out, starts[i], end))
+        all.push!((str.from_slice(out, starts[i], end), keys[i]))
     }
     all.sort!()
     out.truncate!(starts[0])
-    for one in &all { out.push_str!(one) }
+    mut next: List(int) = []
+    for (one, _) in &all {
+        next.push!(out.len())
+        out.push_str!(one)
+    }
+    // Now they are in order, and what is twice stands side by side.
+    order(out, &next, &all.map((one) { (_, size) := one, size }))
 }
 // Where the field of this name stands when they go by the length of their names, and then by their
 // bytes.
 rank := (names: &List(str), name: str) -> int {
     names.count((other) { (other.len(), other.copy()) < (name.len(), name.copy()) })
+}
+// A key of a map as its bytes. It was read from some, so nothing is wrong with it.
+pub name := (key: &Value) -> str {
+    mut out := Writer([], None)
+    write_value(key, &mut out)
+    str.from(&out.bytes)
 }

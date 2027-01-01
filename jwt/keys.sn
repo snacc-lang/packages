@@ -1,0 +1,188 @@
+use jwk
+use std.crypto.constant
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.crypto.hmac
+use std.crypto.rsa
+use std.crypto.sha2
+use std.encoding.record
+use std.random
+use std.secret
+
+// The keys of each algorithm. A key has one algorithm, and nothing that a token says changes it.
+
+// A key for `HS256`, `HS384` or `HS512`: at least as many bytes as the hash gives, RFC 7518, 3.2,
+// and bytes that nobody can guess. No password.
+pub Secret(least: int) := priv (content: secret.Secret(List(u8))) {
+    // None for fewer than `least` bytes: 32, 48 or 64.
+    pub from := (bytes: &List(u8)) -> Option(Secret(least)) {
+        bytes.len() < least => None
+        Some(Secret(secret.Secret.from(bytes.copy())))
+    }
+    // Never the secret.
+    pub str := (&self) -> str { "Secret" }
+    // Constant time.
+    pub == := (&self, other: &Self) -> bool { self.content == other.content }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    again := (&self) -> Secret(least) {
+        Secret(secret.Secret.from(self.content.reveal().copy()))
+    }
+}
+// What signs, and with that the algorithm.
+pub Signer :=
+        @record.Key("HS256")
+        Hs256(Secret(32)) |
+        @record.Key("HS384")
+        Hs384(Secret(48)) |
+        @record.Key("HS512")
+        Hs512(Secret(64)) |
+        @record.Key("ES256")
+        Es256(ecdsa.PrivateKey256) |
+        @record.Key("ES384")
+        Es384(ecdsa.PrivateKey384) |
+        @record.Key("ES512")
+        Es512(ecdsa.PrivateKey521) |
+        @record.Key("EdDSA")
+        EdDsa(ed25519.PrivateKey) |
+        @record.Key("RS256")
+        Rs256(rsa.PrivateKey) |
+        @record.Key("RS384")
+        Rs384(rsa.PrivateKey) |
+        @record.Key("RS512")
+        Rs512(rsa.PrivateKey) |
+        @record.Key("PS256")
+        Ps256(rsa.PrivateKey) |
+        @record.Key("PS384")
+        Ps384(rsa.PrivateKey) |
+        @record.Key("PS512")
+        Ps512(rsa.PrivateKey) {
+    // From a private JWK, or one of a secret, which is `HS256` when it has no `alg`. An RSA key
+    // without one is `RS256`.
+    pub from_jwk := (text: &str) -> Result(Signer, jwk.Error) { jwk.signer_of(text) }
+    // The `alg` of its tokens.
+    pub algorithm := (&self) -> str { named(self) }
+    // What checks its tokens. For a secret that is the same secret again.
+    pub verifier := (&self) -> Verifier {
+        self is {
+            Hs256(key) => Verifier.Hs256(key.again())
+            Hs384(key) => Verifier.Hs384(key.again())
+            Hs512(key) => Verifier.Hs512(key.again())
+            Es256(key) => Verifier.Es256(key.public())
+            Es384(key) => Verifier.Es384(key.public())
+            Es512(key) => Verifier.Es512(key.public())
+            EdDsa(key) => Verifier.EdDsa(key.public())
+            Rs256(key) => Verifier.Rs256(key.public())
+            Rs384(key) => Verifier.Rs384(key.public())
+            Rs512(key) => Verifier.Rs512(key.public())
+            Ps256(key) => Verifier.Ps256(key.public())
+            Ps384(key) => Verifier.Ps384(key.public())
+            Ps512(key) => Verifier.Ps512(key.public())
+        }
+    }
+    pub(package) signature := (&self, bytes: &List(u8), source: &random.Source) -> List(u8) {
+        self is {
+            Hs256(key) => hmac.of(sha2.Sha256.new, key.content.reveal(), bytes).bytes()
+            Hs384(key) => hmac.of(sha2.Sha384.new, key.content.reveal(), bytes).bytes()
+            Hs512(key) => hmac.of(sha2.Sha512.new, key.content.reveal(), bytes).bytes()
+            Es256(key) => key.sign(bytes, source).bytes()
+            Es384(key) => key.sign(bytes, source).bytes()
+            Es512(key) => key.sign(bytes, source).bytes()
+            EdDsa(key) => key.sign(bytes).bytes()
+            Rs256(key) => key.sign_pkcs1(bytes, rsa.Hash.Sha256).bytes()
+            Rs384(key) => key.sign_pkcs1(bytes, rsa.Hash.Sha384).bytes()
+            Rs512(key) => key.sign_pkcs1(bytes, rsa.Hash.Sha512).bytes()
+            Ps256(key) => key.sign(bytes, rsa.Hash.Sha256, source).bytes()
+            Ps384(key) => key.sign(bytes, rsa.Hash.Sha384, source).bytes()
+            Ps512(key) => key.sign(bytes, rsa.Hash.Sha512, source).bytes()
+        }
+    }
+}
+// What checks: the caller says with it which algorithm it expects.
+pub Verifier :=
+        @record.Key("HS256")
+        Hs256(Secret(32)) |
+        @record.Key("HS384")
+        Hs384(Secret(48)) |
+        @record.Key("HS512")
+        Hs512(Secret(64)) |
+        @record.Key("ES256")
+        Es256(ecdsa.PublicKey256) |
+        @record.Key("ES384")
+        Es384(ecdsa.PublicKey384) |
+        @record.Key("ES512")
+        Es512(ecdsa.PublicKey521) |
+        @record.Key("EdDSA")
+        EdDsa(ed25519.PublicKey) |
+        @record.Key("RS256")
+        Rs256(rsa.PublicKey) |
+        @record.Key("RS384")
+        Rs384(rsa.PublicKey) |
+        @record.Key("RS512")
+        Rs512(rsa.PublicKey) |
+        @record.Key("PS256")
+        Ps256(rsa.PublicKey) |
+        @record.Key("PS384")
+        Ps384(rsa.PublicKey) |
+        @record.Key("PS512")
+        Ps512(rsa.PublicKey) {
+    // From a JWK, where a missing `alg` is as for a `Signer`.
+    pub from_jwk := (text: &str) -> Result(Verifier, jwk.Error) { jwk.verifier_of(text) }
+    // The `alg` of the tokens that it checks.
+    pub algorithm := (&self) -> str { named(self) }
+    // Whether a token with this `alg` is for this key. RFC 9864 calls EdDSA with this curve
+    // `Ed25519`, which is the same signature.
+    pub(package, jwk) fits := (&self, name: &str) -> bool {
+        name == named(self) or (self is EdDsa(_) and name == "Ed25519")
+    }
+    pub(package) verifies := (&self, bytes: &List(u8), signature: &List(u8)) -> bool {
+        self is {
+            Hs256(key) => {
+                same(&hmac.of(sha2.Sha256.new, key.content.reveal(), bytes).bytes(), signature)
+            }
+            Hs384(key) => {
+                same(&hmac.of(sha2.Sha384.new, key.content.reveal(), bytes).bytes(), signature)
+            }
+            Hs512(key) => {
+                same(&hmac.of(sha2.Sha512.new, key.content.reveal(), bytes).bytes(), signature)
+            }
+            Es256(key) => {
+                ecdsa.Signature256.from(signature) is Some(it) and key.verifies(bytes, &it)
+            }
+            Es384(key) => {
+                ecdsa.Signature384.from(signature) is Some(it) and key.verifies(bytes, &it)
+            }
+            Es512(key) => {
+                ecdsa.Signature521.from(signature) is Some(it) and key.verifies(bytes, &it)
+            }
+            EdDsa(key) => {
+                ed25519.Signature.from(signature) is Some(it) and key.verifies(bytes, &it)
+            }
+            Rs256(key) => pkcs1(key, bytes, signature, rsa.Hash.Sha256)
+            Rs384(key) => pkcs1(key, bytes, signature, rsa.Hash.Sha384)
+            Rs512(key) => pkcs1(key, bytes, signature, rsa.Hash.Sha512)
+            Ps256(key) => pss(key, bytes, signature, rsa.Hash.Sha256)
+            Ps384(key) => pss(key, bytes, signature, rsa.Hash.Sha384)
+            Ps512(key) => pss(key, bytes, signature, rsa.Hash.Sha512)
+        }
+    }
+}
+// The name of the algorithm as RFC 7518 and RFC 8037 have it.
+named(T) := (key: &T) -> str {
+    for v in @T.variants { if v.has(key) { return @record.name(v.attr(), v.name) } }
+    panic("a key is one of the variants")
+}
+same := (sum: &List(u8), signature: &List(u8)) -> bool {
+    constant.equal_bytes(sum, signature).reveal()
+}
+pkcs1 := (
+    key: &rsa.PublicKey
+    bytes: &List(u8)
+    signature: &List(u8)
+    hash: rsa.Hash
+) -> bool {
+    rsa.Signature.from(signature) is Some(it) and key.verifies_pkcs1(bytes, &it, hash)
+}
+pss := (key: &rsa.PublicKey, bytes: &List(u8), signature: &List(u8), hash: rsa.Hash) -> bool {
+    rsa.Signature.from(signature) is Some(it) and key.verifies(bytes, &it, hash)
+}

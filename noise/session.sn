@@ -1,0 +1,73 @@
+use state.(Error, Keyed)
+use std.crypto.gcm
+use std.crypto.keys
+use std.crypto.x25519
+use stream
+
+// What both sides have after a handshake.
+
+// What stands next to a message when somebody gives nothing.
+none: List(u8) = []
+
+// What both sides have after the handshake.
+pub Session := (
+    sender: Sender
+    receiver: Receiver
+    // The same on both sides, and never the same twice: for a password or a signature over it.
+    hash: List(u8)
+    their: Option(x25519.PublicKey)
+)
+// Seals what goes to the other side, in order.
+pub Sender := priv (keyed: Keyed) {
+    pub(handshake) new := (keyed: Keyed) -> Sender { Sender(keyed) }
+    // Whether both have the same key and are at the same message. Constant time.
+    pub == := (&self, other: &Self) -> bool {
+        self.keyed.key == other.keyed.key and self.keyed.count == other.keyed.count
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // 16 bytes longer. Panics for more than 65,519 bytes.
+    pub seal! := (&mut self, message: &List(u8), associated: &List(u8) = &none) -> List(u8) {
+        if message.len() > stream.most - 16 {
+            panic("a message of Noise has at most {stream.most - 16} bytes, not {message.len()}")
+        }
+        self.keyed.seal!(message, associated)
+    }
+    // Another key, which does not lead back to this one. The receiver has to do it at the same
+    // place.
+    pub rekey! := (&mut self) { self.keyed.rekey!() }
+}
+// Opens what the other side sealed, in the same order.
+pub Receiver := priv (keyed: Keyed) {
+    pub(handshake) new := (keyed: Keyed) -> Receiver { Receiver(keyed) }
+    // Whether both have the same key and are at the same message. Constant time.
+    pub == := (&self, other: &Self) -> bool {
+        self.keyed.key == other.keyed.key and self.keyed.count == other.keyed.count
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // After an error it still waits for the same message.
+    pub open! := (
+        &mut self
+        sealed: &List(u8)
+        associated: &List(u8) = &none
+    ) -> Result(List(u8), Error) {
+        sealed.len() > stream.most => Err(gcm.Unauthentic)
+        self.keyed.open!(sealed, associated)
+    }
+    // See `Sender`.
+    pub rekey! := (&mut self) { self.keyed.rekey!() }
+}
+
+// 3: nothing longer than 65,535 bytes is a message of Noise.
+test "a message that is too long does not open" {
+    keyed := () -> Keyed { Keyed.new(.ChaCha20, keys.Key.from(&List.repeat(1, 32)).expect("32")) }
+    mut to := Receiver(keyed())
+    // `Sender.seal!` refuses to make one.
+    mut one := keyed()
+    long := one.seal!(&List.repeat(0, stream.most - 15), &[])
+    to.open!(&long) == Err(gcm.Unauthentic)
+    mut two := keyed()
+    fits := two.seal!(&List.repeat(0, stream.most - 16), &[])
+    to.open!(&fits) is Ok(_)
+}

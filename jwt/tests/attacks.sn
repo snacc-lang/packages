@@ -1,0 +1,217 @@
+use jwt
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.crypto.hmac
+use std.crypto.sha2
+use std.encoding.base64
+use std.encoding.json
+use std.lists
+use std.strings
+use std.testing
+use std.time
+
+// What somebody tries who wants in.
+
+Claims := (sub: str, exp: int, iss: Option(str) = None, aud: Option(str) = None)
+@json.Ignored
+Seen := (sub: str)
+secret(least: int) := (byte: u8) -> jwt.Secret(least) {
+    jwt.Secret.from(&List.repeat(byte, 64)).expect("64 bytes")
+}
+small := () -> jwt.Signer { jwt.Signer.Hs256(secret(1)) }
+// A token with this header and payload, signed by `small`.
+signed := (header: &str, payload: &str) -> str {
+    text :=
+        "{base64.print(&header.bytes(), url = True)}.{base64.print(&payload.bytes(), url = True)}"
+    mac := hmac.of(sha2.Sha256.new, &List.repeat(1, 64), &text.bytes()).bytes()
+    "{text}.{base64.print(&mac, url = True)}"
+}
+why := (token: &str, checks: &jwt.Checks) -> str {
+    got: Result(Seen, jwt.Problem) = jwt.verify(token, &small().verifier(), checks)
+    got is { Ok(_) => "", Err(problem) => problem.str() }
+}
+open := (token: &str) -> Result(List(u8), jwt.Problem) { jwt.open(token, &small().verifier()) }
+
+test "each algorithm signs for its own key alone" {
+    source := testing.entropy(7)
+    signers := () -> List(jwt.Signer) {
+        fixed := testing.entropy(9)
+        [
+            jwt.Signer.Hs256(secret(1))
+            jwt.Signer.Hs384(secret(1))
+            jwt.Signer.Hs512(secret(1))
+            jwt.Signer.Es256(ecdsa.PrivateKey256.random(&fixed))
+            jwt.Signer.Es384(ecdsa.PrivateKey384.random(&fixed))
+            jwt.Signer.Es512(ecdsa.PrivateKey521.random(&fixed))
+            jwt.Signer.EdDsa(ed25519.PrivateKey.random(&fixed))
+        ]
+    }
+    verifiers := signers().map((one) { one.verifier() })
+    for (i, signer) in signers().enumerate() {
+        token := jwt.sign(&Claims("ada", 1000), signer, &source)?
+        for (k, verifier) in verifiers.enumerate() {
+            got := jwt.open(&token, verifier)
+            if i == k {
+                got is Ok(_)
+            } else {
+                got == Err(jwt.Problem.Algorithm(signer.algorithm()))
+            }
+        }
+    }
+    other := jwt.Signer.Hs256(secret(2))
+    open(&jwt.sign(&Claims("ada", 1000), &other, &source)?) == Err(jwt.Problem.Forged)
+}
+test "the claims are held against the checks" {
+    claims := Claims("ada", 1000, Some("me"), Some("you"))
+    token := jwt.sign(&claims, &small(), &testing.entropy(1))?
+    now := 500 * time.second
+    late := 1000 * time.second
+    got: Result(Claims, jwt.Problem) = jwt.verify(
+        &token
+        &small().verifier()
+        &jwt.Checks(now, Some("me"), Some("you"))
+    )
+    got == Ok(claims)
+    why(&token, &jwt.Checks(now, Some("me"), Some("you"))) == ""
+    why(&token, &jwt.Checks(late, Some("me"), Some("you"))).has("expired")
+    why(&token, &jwt.Checks(late, Some("me"), Some("you"), leeway = time.second)) == ""
+    why(&token, &jwt.Checks(now, Some("him"), Some("you"))).has("`iss`")
+    why(&token, &jwt.Checks(now, None, Some("them"))).has("somebody else")
+    why(&token, &jwt.Checks(now, None, None)).has("somebody else")
+    why(&token, &jwt.Checks(now, None, Some("you"), kind = Some("at+jwt"))).has("`typ`")
+    why(&token, &jwt.Checks(now, None, Some("you"), kind = Some("application/jwt"))) == ""
+}
+test "a header that is not what it seems" {
+    plain := "\{\"sub\":\"ada\"\}"
+    open(&signed("\{\"alg\":\"HS256\"\}", plain)) is Ok(_)
+    for name in ["none", "None", "nOnE", "", "hs256", "HS256 ", "HS512", "RS256", "ES256"] {
+        token := signed("\{\"alg\":\"{name}\"\}", plain)
+        open(&token) == Err(jwt.Problem.Algorithm(name.copy()))
+    }
+    // Twice, also where one of them is written in another way, and what has another type.
+    for header in [
+        "\{\"alg\":\"HS256\",\"alg\":\"none\"\}"
+        "\{\"alg\":\"none\",\"\\u0061lg\":\"HS256\"\}"
+        "\{\"alg\":\"HS256\",\"kid\":\"a\",\"kid\":\"b\"\}"
+        "\{\"alg\":\"HS256\",\"kid\":7\}"
+        "\{\"alg\":\"HS256\",\"kid\":null\}"
+        "\{\"alg\":\"HS256\",\"typ\":[]\}"
+        "\{\"alg\":[\"HS256\"]\}"
+        "\{\"alg\":null\}"
+        "\{\"Alg\":\"HS256\"\}"
+        "\{\}"
+        "[\"HS256\"]"
+        "\"HS256\""
+        "\{\"alg\":\"HS256\"\} \{\}"
+        "\{\"alg\":\"HS256\"\}\x00"
+        ""
+    ] {
+        open(&signed(header, plain)) == Err(jwt.Problem.Malformed)
+        jwt.header(&signed(header, plain)) == None
+    }
+    for crit in ["[\"b64\"]", "[]", "null", "false", "\"exp\""] {
+        open(&signed("\{\"alg\":\"HS256\",\"crit\":{crit}\}", plain)) == Err(jwt.Problem.Critical)
+    }
+    // A key that the token brings along is never looked at.
+    jwk := "\{\"kty\":\"oct\",\"k\":\"{"A".repeat(43)}\"\}"
+    open(&signed("\{\"alg\":\"HS256\",\"jwk\":{jwk}\}", plain)) is Ok(_)
+}
+test "what is no token" {
+    for text in [
+        ""
+        "."
+        ".."
+        "..."
+        "a.b.c"
+        "e30.e30."
+        "e30.e30"
+        "e30.e30.e30.e30.e30"
+        " e30.e30.e30"
+        ".".repeat(100_000)
+    ] {
+        open(text) == Err(jwt.Problem.Malformed)
+    }
+    // One signature has one form: with the bits that Base64 leaves over, or with `=`, it is none.
+    token := signed("\{\"alg\":\"HS256\"\}", "\{\}")
+    open(&"{token}=") == Err(jwt.Problem.Malformed)
+    open(&"{token}\n") == Err(jwt.Problem.Malformed)
+    last := token[token.len() - 1]
+    changed := "{token.view(0, token.len() - 1)}{str.from(&[last + 1])}"
+    open(&changed) != open(&token)
+}
+test "claims that are not what they seem" {
+    told := (payload: str) -> str {
+        why(&signed("\{\"alg\":\"HS256\"\}", &payload), &jwt.Checks(5 * time.second, None, None))
+    }
+    told("\{\"sub\":\"a\",\"exp\":5.5\}") == ""
+    told("\{\"sub\":\"a\",\"exp\":5\}").has("expired")
+    told("\{\"sub\":\"a\"\}").has("no `exp`")
+    told("\{\"sub\":\"a\",\"exp\":null\}").has("no `exp`")
+    told("\{\"sub\":\"a\",\"exp\":9,\"nbf\":6\}").has("not valid yet")
+    told("\{\"sub\":\"a\",\"exp\":9,\"aud\":[]\}").has("somebody else")
+    told("\{\"sub\":\"a\",\"exp\":9,\"aud\":7\}").has("somebody else")
+    // It says which one.
+    told("\{\"sub\":\"a\",\"exp\":\"9\"\}").has("exp: ")
+    for payload in [
+        "\{\"sub\":\"a\",\"exp\":1,\"exp\":9\}"
+        "\{\"sub\":\"a\",\"exp\":1,\"\\u0065xp\":9\}"
+        "\{\"sub\":\"a\",\"exp\":9,\"sub\":\"b\"\}"
+        "\{\"sub\":\"a\",\"exp\":1e999\}"
+        "[]"
+        "\xFF"
+        ""
+    ] {
+        told(payload).has("the claims cannot be read")
+    }
+}
+test "ES256 in other forms" {
+    source := testing.entropy(3)
+    key := ecdsa.PrivateKey256.random(&source)
+    verifier := jwt.Verifier.Es256(key.public())
+    head := "{base64.print(&"\{\"alg\":\"ES256\"\}".bytes(), url = True)}.e30"
+    signature := key.sign(&head.bytes(), &source)
+    with := (bytes: &List(u8)) -> Result(List(u8), jwt.Problem) {
+        jwt.open(&"{head}.{base64.print(bytes, url = True)}", &verifier)
+    }
+    with(&signature.bytes()) == Ok("\{\}".bytes())
+    mut long := signature.bytes()
+    long.push!(0)
+    for other in [signature.der(), List.repeat(0, 64), List.repeat(255, 64), [], long] {
+        with(&other) == Err(jwt.Problem.Forged)
+    }
+}
+test "a `kid` that is no text makes no token" {
+    bad := str.from(&[255])
+    testing.panics(() {
+        jwt.seal(&[1], &small(), &testing.entropy(1), id = Some(bad.copy()))
+    }) is Some(_)
+}
+test "secrets that are too short" {
+    one: Option(jwt.Secret(32)) = jwt.Secret.from(&List.repeat(1, 31))
+    two: Option(jwt.Secret(64)) = jwt.Secret.from(&List.repeat(1, 63))
+    one == None and two == None
+}
+test "a secret that does not show" {
+    // The signature is in the token for everybody to read, and Base64 writes it.
+    token := testing.secret(
+        32
+        (secret) {
+            key := jwt.Secret.from(secret).expect("32 bytes")
+            jwt.seal(&[1, 2, 3], &jwt.Signer.Hs256(key), &testing.entropy(1))
+        }
+        open = ["std.encoding.base64.print"]
+    )
+    token.split(".").len() == 3
+}
+test "a secret that checks" {
+    forged := "eyJhbGciOiJIUzI1NiJ9.e30.{"A".repeat(43)}"
+    // Base64 divides, and only what the token says, which is no secret.
+    not testing.secret(
+        32
+        (secret) {
+            key := jwt.Secret.from(secret).expect("32 bytes")
+            jwt.open(&forged, &jwt.Verifier.Hs256(key)) is Ok(_)
+        }
+        open = ["std.encoding.base64.bytes"]
+    )
+}

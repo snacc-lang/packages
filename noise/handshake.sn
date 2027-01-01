@@ -1,0 +1,347 @@
+use session.(Receiver, Sender, Session)
+use state.(Cipher, Error, State)
+use std.crypto.gcm
+use std.crypto.keys
+use std.crypto.x25519
+use std.lists
+use std.random
+use std.sort
+use std.strings
+use stream
+
+// A handshake: its patterns and its messages, sections 5, 7 and 9 of the specification.
+
+// Who knows the key of whom. NK: the initiator that of the responder, and the initiator has none.
+// XX: nobody anything before, and both have one. IK: as NK, and the initiator has one too.
+pub Pattern := NK | XX | IK {
+    shape := (&self) -> Shape { self is { NK => Shape.NK, XX => Shape.XX, IK => Shape.IK } }
+}
+// E and S send a key, `Shared` takes in one that both had before, and the others agree on a secret.
+// The first letter is the key of the initiator.
+Step := E | S | EE | ES | SE | SS | Shared(place: int)
+// The patterns with NN, where nobody has a key that says who they are. It has names of its own on
+// the outside, so that no `answer` is without a key by mistake.
+Shape := NN | NK | XX | IK {
+    name := (&self) -> str { self is { NN => "NN", NK => "NK", XX => "XX", IK => "IK" } }
+    // What each message does.
+    steps := (&self) -> List(List(Step)) {
+        self is {
+            NN => [[E], [E, EE]]
+            NK => [[E, ES], [E, EE]]
+            XX => [[E], [E, EE, S, ES], [S, SE]]
+            IK => [[E, ES, S, SS], [E, EE, SE]]
+        }
+    }
+    handshake := (
+        &self
+        cipher: Cipher
+        begins: bool
+        own: Option(x25519.PrivateKey)
+        their: Option(x25519.PublicKey)
+        source: &random.Source
+        prologue: &List(u8)
+        psks: List(Psk)
+    ) -> Handshake {
+        mut steps := self.steps()
+        mut places := psks.map((one) { one.place })
+        places.sort!()
+        last := steps.len()
+        for (i, place) in places.enumerate() {
+            if place < 0 or place > last {
+                panic("a shared key of {self.name()} has a place from 0 to {last}, not {place}")
+            }
+            if i > 0 and places[i - 1] == place { panic("two shared keys have place {place}") }
+            // 9.4: 0 is in front of the first message, and the others are behind theirs.
+            if place == 0 {
+                steps[0].insert!(0, Shared(0))
+            } else {
+                steps[place - 1].push!(Shared(place))
+            }
+        }
+        named := places.map((place) { "psk{place}" }).join("+")
+        mut state := State.new(
+            cipher.copy()
+            &"Noise_{self.name()}{named}_25519_{cipher.name()}_SHA256"
+        )
+        state.mix!(prologue)
+        // What was known before.
+        if self is NK | IK {
+            known := {
+                begins => their.copy().expect("a key").bytes()
+                &own is { Some(key) => key.public().bytes(), None => [] }
+            }
+            state.mix!(&known)
+        }
+        Handshake(
+            state
+            steps
+            begins
+            begins
+            False
+            x25519.PrivateKey.random(source)
+            own
+            psks
+            None
+            their
+        )
+    }
+}
+// 32 random bytes that both sides had before, section 9. `place` says when they come in: 0 in
+// front of the first message, and another number behind that message. Both sides have to say the
+// same places. Without a `key` it comes later, by `share!`.
+pub Psk := (place: int, key: Option(keys.Key(32)) = None)
+
+// What stands next to a message when somebody gives nothing.
+none: List(u8) = []
+
+piece := (bytes: &List(u8), from: int, count: int) -> Result(List(u8), Error) {
+    bytes.len() < from + count => Err(gcm.TooShort)
+    Ok(bytes.slice(from, from + count))
+}
+// Ongoing. The two sides take turns with `write!` and `read!`, and the initiator begins.
+pub Handshake := priv (
+    state: State
+    left: List(List(Step))
+    begins: bool
+    is_mine: bool
+    is_broken: bool
+    fresh: x25519.PrivateKey
+    own: Option(x25519.PrivateKey)
+    psks: List(Psk)
+    // The keys of the other side, as they come.
+    heard: Option(x25519.PublicKey)
+    known: Option(x25519.PublicKey)
+) {
+    // An initiator without a key of its own, who knows that of the responder. None for a key of low
+    // order, which no honest side has: everybody can compute the secret.
+    pub nk := (
+        their: x25519.PublicKey
+        source: &random.Source
+        prologue: &List(u8) = &none
+        cipher: Cipher = ChaCha20
+        psks: List(Psk) = []
+    ) -> Option(Handshake) {
+        out := Shape.NK.handshake(cipher, True, None, Some(their), source, prologue, psks)
+        out.secret(&ES) is None => None
+        Some(out)
+    }
+    // An initiator who learns the key of the responder.
+    pub xx := (
+        own: x25519.PrivateKey
+        source: &random.Source
+        prologue: &List(u8) = &none
+        cipher: Cipher = ChaCha20
+        psks: List(Psk) = []
+    ) -> Handshake { Shape.XX.handshake(cipher, True, Some(own), None, source, prologue, psks) }
+    // An initiator who knows the key of the responder. None as above.
+    pub ik := (
+        own: x25519.PrivateKey
+        their: x25519.PublicKey
+        source: &random.Source
+        prologue: &List(u8) = &none
+        cipher: Cipher = ChaCha20
+        psks: List(Psk) = []
+    ) -> Option(Handshake) {
+        out := Shape.IK.handshake(cipher, True, Some(own), Some(their), source, prologue, psks)
+        out.secret(&ES) is None => None
+        Some(out)
+    }
+    // An initiator without a key, where the responder has none either: only the shared keys say who
+    // is there, and everybody who has them can be both. Panics without one.
+    pub nn := (
+        psks: List(Psk)
+        source: &random.Source
+        prologue: &List(u8) = &none
+        cipher: Cipher = ChaCha20
+    ) -> Handshake { bare(psks, True, source, prologue, cipher) }
+    // The responder of `nn`.
+    pub answer_nn := (
+        psks: List(Psk)
+        source: &random.Source
+        prologue: &List(u8) = &none
+        cipher: Cipher = ChaCha20
+    ) -> Handshake { bare(psks, False, source, prologue, cipher) }
+    // The responder of each other pattern.
+    pub answer := (
+        pattern: Pattern
+        own: x25519.PrivateKey
+        source: &random.Source
+        prologue: &List(u8) = &none
+        cipher: Cipher = ChaCha20
+        psks: List(Psk) = []
+    ) -> Handshake {
+        pattern.shape().handshake(cipher, False, Some(own), None, source, prologue, psks)
+    }
+
+    // The key of a `Psk` that was made without one. Panics when none waits at this place.
+    pub share! := (&mut self, place: int, key: keys.Key(32)) {
+        waits := self.psks.find((one) { one.place == place and one.key is None })
+        Some(at) := waits else => panic("no shared key is missing at place {place}")
+        self.psks[at].key = Some(key)
+    }
+    // Before a message goes or comes, so that none is half done.
+    needs := (&self, steps: &List(Step)) {
+        for step in steps { if step is Shared(place) { _ = self.psk(place) } }
+    }
+    psk := (&self, place: int) -> &keys.Key(32) {
+        for one in &self.psks {
+            if one.place == place and one.key is Some(key) { return &key }
+        }
+        panic("the shared key of place {place} is still missing: `share!` gives it")
+    }
+    // 9.2: with shared keys the fresh ones go into the key too, or two sessions could have one.
+    public! := (&mut self, key: &List(u8)) {
+        self.state.mix!(key)
+        if self.psks.len() > 0 { self.state.agree!(&keys.Key.from(key).expect("32 bytes")) }
+    }
+    // Whether both have the same key for this connection and heard the same. Constant time.
+    pub == := (&self, other: &Self) -> bool {
+        self.fresh == other.fresh and self.state.hash == other.state.hash
+    }
+    // The same for every one, so that it tells nothing.
+    pub hash := (&self) -> int { 0 }
+    // The next message, with a payload in it. Panics out of turn, and after a message that did not
+    // open.
+    pub write! := (&mut self, payload: &List(u8) = &none) -> List(u8) {
+        if self.left.len() == 0 { panic("this handshake is over: `finish!` gives its keys") }
+        if self.is_broken { panic("this handshake failed: begin a new one") }
+        if not self.is_mine { panic("it is the turn of the other side: `read!` its message") }
+        self.needs(&self.left[0])
+        steps := self.next!()
+        mut out: List(u8) = []
+        for step in steps {
+            step is {
+                E => {
+                    key := self.fresh.public().bytes()
+                    self.public!(&key)
+                    out.extend!(&key)
+                }
+                S => out.extend!(&self.state.seal!(&self.mine().public().bytes()))
+                Shared(place) => self.state.share!(self.psk(place))
+                _ => {
+                    secret := self.secret(step).expect("no key of low order gets here")
+                    self.state.agree!(&secret)
+                }
+            }
+        }
+        out.extend!(&self.state.seal!(payload))
+        if out.len() > stream.most {
+            panic("a message of Noise has at most {stream.most} bytes, not {out.len()}")
+        }
+        out
+    }
+    // The payload of the message that came. After an error the handshake is over.
+    pub read! := (&mut self, message: &List(u8)) -> Result(List(u8), Error) {
+        // The other side decides what comes when, so none of it is a mistake of this program.
+        self.left.len() == 0 => Err(gcm.Unauthentic)
+        is_due := not self.is_broken and not self.is_mine
+        self.is_broken = True
+        not is_due or message.len() > stream.most => Err(gcm.Unauthentic)
+        self.needs(&self.left[0])
+        steps := self.next!()
+        agrees := steps.any((step) { step is EE | ES | SE | SS })
+        mut at := 0
+        for step in steps {
+            step is {
+                E => {
+                    key := piece(message, at, 32)?
+                    at += 32
+                    self.public!(&key)
+                    self.heard = x25519.PublicKey.from(&key)
+                    // What follows looks at the others. Here this side would only find out while it
+                    // writes, where it can tell nobody.
+                    if not agrees and self.secret(&EE) is None {
+                        return Err(gcm.Unauthentic)
+                    }
+                }
+                S => {
+                    count := { self.state.keyed is Some(_) => 48, 32 }
+                    key := self.state.open!(&piece(message, at, count)?)?
+                    at += count
+                    self.known = x25519.PublicKey.from(&key)
+                }
+                Shared(place) => self.state.share!(self.psk(place))
+                _ => {
+                    secret := self.secret(step).ok_or(gcm.Unauthentic)?
+                    self.state.agree!(&secret)
+                }
+            }
+        }
+        out := self.state.open!(&message.slice(at, message.len()))?
+        self.is_broken = False
+        Ok(out)
+    }
+    next! := (&mut self) -> List(Step) {
+        self.is_mine = not self.is_mine
+        self.left.remove!(0)
+    }
+    mine := (&self) -> &x25519.PrivateKey {
+        &self.own is { Some(key) => key, None => panic("no key of its own") }
+    }
+    // None for a key of low order, with which everybody would have the same secret.
+    secret := (&self, step: &Step) -> Option(keys.Key(32)) {
+        // Of the initiator, and of the responder.
+        first := step is EE | ES
+        second := step is EE | SE
+        (is_fresh, is_heard) := { self.begins => (first, second), (second, first) }
+        key := { is_heard => &self.heard, &self.known }
+        key is Some(their) => {
+            is_fresh => self.fresh.shared(their)
+            self.mine().shared(their)
+        }
+        None
+    }
+    // The key of the other side, once it is known. **Look at it**: after XX, and for the responder
+    // of IK, anybody can be there.
+    pub their := (&self) -> Option(x25519.PublicKey) { self.known.copy() }
+    // What follows the handshake, once and only after its last message.
+    pub finish! := (&mut self) -> Option(Session) {
+        self.left.len() > 0 or self.is_broken => None
+        // Two with the same keys would seal two messages with one number.
+        self.is_broken = True
+        (first, second) := self.state.split()
+        (sends, hears) := { self.begins => (first, second), (second, first) }
+        Some(Session(
+            Sender.new(sends)
+            Receiver.new(hears)
+            self.state.hash.copy()
+            self.known.copy()
+        ))
+    }
+}
+bare := (
+    psks: List(Psk)
+    begins: bool
+    source: &random.Source
+    prologue: &List(u8)
+    cipher: Cipher
+) -> Handshake {
+    if psks.len() == 0 { panic("NN without a shared key lets everybody in: give a `Psk`") }
+    NN.handshake(cipher, begins, None, None, source, prologue, psks)
+}
+
+Same := (byte: u8) {
+    bytes := (&self, count: int) -> List(u8) { List.repeat(self.byte, count) }
+    seed := (&self) -> u64 { 0 }
+}
+// Somebody who has the shared key can send a fresh one of low order that opens. With nothing else
+// agreed in the first message, this side would only find out while it writes.
+test "a fresh key of low order next to a shared key" {
+    shared := () -> keys.Key(32) { keys.Key.from(&List.repeat(7, 32)).expect("32 bytes") }
+    zeros: List(u8) = List.repeat(0, 32)
+    for (name, answers) in [("NN", True), ("XX", False)] {
+        mut state := State.new(.ChaCha20, &"Noise_{name}psk0_25519_ChaChaPoly_SHA256")
+        state.mix!(&[])
+        state.share!(&shared())
+        state.mix!(&zeros)
+        state.agree!(&keys.Key.from(&zeros)?)
+        mut message := zeros.copy()
+        message.extend!(&state.seal!(&[]))
+        psks := [Psk(0, Some(shared()))]
+        mut second := {
+            answers => Handshake.answer_nn(psks, &Same(4))
+            Handshake.answer(.XX, x25519.PrivateKey.random(&Same(2)), &Same(4), psks = psks)
+        }
+        second.read!(&message) == Err(gcm.Unauthentic)
+    }
+}

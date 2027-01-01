@@ -1,12 +1,16 @@
 use noise
+use std.crypto.keys
 use std.crypto.x25519
 use std.encoding.hex
 use std.encoding.json
+use std.lists
 
 // The samples of cacophony and of snow for the patterns and the ciphers that are here.
 
 Case := (
     pattern: str
+    // Each shared key with its place.
+    psks: List((int, str))
     cipher: str
     prologue: str
     initiator: Side
@@ -15,18 +19,46 @@ Case := (
     // What is in each, and what goes over the wire.
     messages: List(List(str))
 ) {
-    started := (&self, prologue: &List(u8)) -> noise.Handshake {
-        cipher := { self.cipher == "ChaCha20" => noise.ChaCha20, noise.Aes256 }
-        source := Same(bytes(&self.initiator.ephemeral))
-        their := key(&self.responder.key).public()
-        self.pattern is {
-            "NK" => noise.Handshake.nk(their, &source, prologue, cipher).expect("a good key")
-            "XX" => noise.Handshake.xx(key(&self.initiator.key), &source, prologue, cipher)
-            _ => {
-                own := key(&self.initiator.key)
-                noise.Handshake.ik(own, their, &source, prologue, cipher).expect("a good key")
-            }
+    // Both sides.
+    started := (&self) -> (noise.Handshake, noise.Handshake) {
+        prologue := bytes(&self.prologue)
+        cipher := () -> noise.Cipher { { self.cipher == "ChaCha20" => .ChaCha20, .Aes256 } }
+        psks := () -> List(noise.Psk) {
+            self.psks.map((one) {
+                (place, key) := one
+                noise.Psk(place, Some(shared(key)))
+            })
         }
+        one := Same(bytes(&self.initiator.ephemeral))
+        two := Same(bytes(&self.responder.ephemeral))
+        their := () -> x25519.PublicKey { key(&self.responder.key).public() }
+        first := self.pattern is {
+            "NN" => noise.Handshake.nn(psks(), &one, &prologue, cipher())
+            "NK" => {
+                noise.Handshake.nk(their(), &one, &prologue, cipher(), psks()).expect("a good key")
+            }
+            "XX" => {
+                noise.Handshake.xx(key(&self.initiator.key), &one, &prologue, cipher(), psks())
+            }
+            _ => noise.Handshake.ik(
+                key(&self.initiator.key)
+                their()
+                &one
+                &prologue
+                cipher()
+                psks()
+            ).expect("a good key")
+        }
+        self.pattern == "NN" => {
+            (first, noise.Handshake.answer_nn(psks(), &two, &prologue, cipher()))
+        }
+        pattern := self.pattern is {
+            "NK" => noise.Pattern.NK
+            "XX" => noise.Pattern.XX
+            _ => noise.Pattern.IK
+        }
+        own := key(&self.responder.key)
+        (first, noise.Handshake.answer(pattern, own, &two, &prologue, cipher(), psks()))
     }
 }
 Side := (ephemeral: str, key: str, their: str = "")
@@ -41,23 +73,15 @@ Same := (all: List(u8)) {
     }
     seed := (&self) -> u64 { 0 }
 }
+shared := (src: &str) -> keys.Key(32) { keys.Key.from(&bytes(src)).expect("32 bytes") }
 key := (src: &str) -> x25519.PrivateKey { x25519.PrivateKey.from(&bytes(src)).expect("a key") }
 test "samples of cacophony and snow" {
     all: List(Case) = json.parse(&use "noise.json")?
-    all.len() == 12
+    all.len() == 38
     for one in &all {
-        prologue := bytes(&one.prologue)
-        pattern := one.pattern is { "NK" => noise.NK, "XX" => noise.XX, _ => noise.IK }
-        cipher := { one.cipher == "ChaCha20" => noise.ChaCha20, noise.Aes256 }
-        source := Same(bytes(&one.responder.ephemeral))
-        mut first := one.started(&prologue)
-        mut second := noise.Handshake.answer(
-            pattern
-            key(&one.responder.key)
-            &source
-            &prologue
-            cipher
-        )
+        (first_side, second_side) := one.started()
+        mut first := first_side
+        mut second := second_side
         steps := { one.pattern == "XX" => 3, 2 }
         for i in 0..steps {
             (payload, wire) := (bytes(&one.messages[i][0]), bytes(&one.messages[i][1]))

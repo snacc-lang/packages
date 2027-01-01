@@ -1,0 +1,159 @@
+use packed
+use std.compress
+use std.lists
+use std.numbers
+use std.sort
+use std.strings
+use tables.forms
+
+// Normalization Form C, UAX 15: one way to write each letter with its marks. It belongs in
+// `std.unicode`, and is here until that has it.
+
+marks := packed.runs(&forms.marks)
+// A code point and the one or two that it is made of, each in 21 bits.
+pairs := joined(&packed.numbers(&forms.pairs))
+joined := (all: &List(int)) -> List(int) {
+    mut out: List(int) = []
+    mut code := 0
+    for i in 0..all.len() / 3 {
+        code += all[3 * i]
+        out.push!(triple(code, code + packed.signed(all[3 * i + 1]), all[3 * i + 2]))
+    }
+    out
+}
+// The same the other way round, for those that are made again.
+whole := turned(&packed.numbers(&forms.order))
+turned := (all: &List(int)) -> List(int) {
+    mut out: List(int) = []
+    mut at := 0
+    for step in all {
+        at += packed.signed(step)
+        (code, first, second) := parts(pairs[at])
+        out.push!(triple(first, second, code))
+    }
+    out
+}
+size := 0x20_0000
+triple := (a: int, b: int, c: int) -> int { (a * size + b) * size + c }
+parts := (all: int) -> (int, int, int) { (all / size / size, (all / size) % size, all % size) }
+
+// Syllables of Korean are worked out, chapter 3.12 of the standard.
+syllables := 0xAC00
+leads := 0x1100
+vowels := 0x1161
+tails := 0x11A7
+lead_count := 19
+vowel_count := 21
+tail_count := 28
+
+// The code points of `all` in NFC.
+pub composed := (all: &List(int)) -> List(int) {
+    // Nothing below the first mark goes with another one.
+    all.all((code) { code < 0x300 }) => all.copy()
+    mut out: List(int) = []
+    for code in all { split(&mut out, code) }
+    arrange(&mut out)
+    join(out)
+}
+// What a code point is made of in the end, behind what is there.
+split := (out: &mut List(int), code: int) {
+    at := code - syllables
+    if at >= 0 and at < lead_count * vowel_count * tail_count {
+        out.push!(leads + at / (vowel_count * tail_count))
+        out.push!(vowels + (at / tail_count) % vowel_count)
+        if at % tail_count > 0 { out.push!(tails + at % tail_count) }
+        return
+    }
+    Some((_, first, second)) := found(&pairs, code * size * size, size * size) else => {
+        out.push!(code)
+        return
+    }
+    // The second is never made of others.
+    split(out, first)
+    if second > 0 { out.push!(second) }
+}
+// The entry from `low` up to `range` more.
+found := (table: &List(int), low: int, range: int) -> Option((int, int, int)) {
+    at := table.partition_point((one) { one < low })
+    one := table.get(at)?
+    one - low >= range => None
+    Some(parts(one))
+}
+// The number of a mark, which says where it goes, and 0 for what is none.
+pub mark := (code: int) -> int { packed.value(&marks, code) }
+// Marks that do not touch each other come in the order of their numbers.
+arrange := (all: &mut List(int)) {
+    mut i := 0
+    while i < all.len() {
+        if mark(all[i]) == 0 { i += 1, continue }
+        mut end := i
+        while end < all.len() and mark(all[end]) > 0 { end += 1 }
+        // Stable, and not slow for a long row of marks, which somebody could send.
+        ordered := all.slice(i, end).sorted_on((code) { mark(code) })
+        for (k, code) in ordered.enumerate() { all[i + k] = code }
+        i = end
+    }
+}
+join := (all: List(int)) -> List(int) {
+    mut out: List(int) = []
+    // Where the letter stands that marks go to, and the number of the mark before this one.
+    mut base := -1
+    mut before := 0
+    for code in &all {
+        kind := mark(code)
+        // One with the same number in between is in the way, and so is a letter.
+        is_free := base >= 0 and (before < kind or (before == 0 and base == out.len() - 1))
+        if is_free and pair(out[base], code) is Some(made) {
+            out[base] = made
+            continue
+        }
+        if kind == 0 { base = out.len() }
+        before = kind
+        out.push!(code)
+    }
+    out
+}
+pair := (first: int, second: int) -> Option(int) {
+    (lead, vowel) := (first - leads, second - vowels)
+    lead >= 0 and lead < lead_count and vowel >= 0 and vowel < vowel_count =>
+        Some(syllables + (lead * vowel_count + vowel) * tail_count)
+    (at, tail) := (first - syllables, second - tails)
+    is_open := at >= 0 and at < lead_count * vowel_count * tail_count and at % tail_count == 0
+    is_open and tail > 0 and tail < tail_count => Some(first + tail)
+    (_, _, code) := found(&whole, triple(first, second, 0), size)?
+    Some(code)
+}
+
+coded := (text: &str) -> List(int) {
+    text.split(" ").map((one) { numbers.parse(&one.str(), 16).expect("a code") })
+}
+test "NormalizationTest of Unicode" {
+    bytes := compress.unpack(&(use "tests/NormalizationTest.txt.gz").bytes()).expect("gzip")
+    text := str.from(&bytes)
+    text.starts_with("# NormalizationTest-{forms.version}.txt")
+    mut count := 0
+    mut listed := List.repeat(False, 0x110000)
+    mut is_first := False
+    for line in text.lines() {
+        if line.starts_with("@Part") { is_first = line.starts_with("@Part1") }
+        if line.starts_with("#") or line.starts_with("@") or line == "" { continue }
+        all := line.split(";").strs()
+        (c2, c4) := (coded(&all[1]), coded(&all[3]))
+        // The first three are one text, and the two others another one.
+        good := composed(&coded(&all[0])) == c2
+            and composed(&c2) == c2
+            and composed(&coded(&all[2])) == c2
+            and composed(&c4) == c4
+            and composed(&coded(&all[4])) == c4
+        if not good { panic(line) }
+        if is_first { listed[coded(&all[0])[0]] = True }
+        count += 1
+    }
+    count > 20_000
+    // What the first part does not list stays as it is.
+    mut wrong := 0
+    for code in 0..0x110000 {
+        if not listed[code] and composed(&[code]) != [code] { wrong += 1 }
+    }
+    wrong == 0
+}

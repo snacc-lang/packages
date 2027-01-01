@@ -6,15 +6,43 @@ Signed tokens for snacc: JWT (RFC 7519) as compact JWS (RFC 7515), with the advi
 snacc package add https://github.com/snacc-lang/packages --dir jwt
 ```
 
+Your own server makes a token and takes it back:
+
+```
+use jwt
+use std.encoding.json
+use std.time
+
+Claims := (sub: str, exp: int, iss: str)
+
+give := (sys: &System, name: str, key: &jwt.Signer) -> Result(str) {
+    end := (sys.clock.now() + time.hour) / time.second
+    Ok(jwt.sign(&Claims(name, end, "me"), key, &sys.random)?)
+}
+who := (sys: &System, token: str, key: &jwt.Verifier) -> Result(str) {
+    checks := jwt.Checks(at = sys.clock.now(), issuer = Some("me"), audience = None)
+    claims: Claims = jwt.verify(&token, key, &checks)?
+    Ok(claims.sub)
+}
+```
+
+Somebody else makes them, and publishes the keys (often at `/.well-known/jwks.json`):
+
 ```
 use jwt
 use std.encoding.json
 
 @json.Ignored
-Claims := (sub: str, exp: int)
+Claims := (sub: str)
 
-who := (sys: &System, token: str, key: &jwt.Verifier) -> Result(str) {
-    checks := jwt.Checks(at = sys.clock.now(), issuer = Some("me"), audience = Some("shop"))
+who := (sys: &System, token: str, published: str) -> Result(str) {
+    keys := jwt.KeySet.parse(&published)?
+    key := keys.find(&token).ok_or("no key of the issuer fits this token")?
+    checks := jwt.Checks(
+        at = sys.clock.now()
+        issuer = Some("https://login.example.com")
+        audience = Some("shop")
+    )
     claims: Claims = jwt.verify(&token, key, &checks)?
     Ok(claims.sub)
 }
@@ -22,45 +50,73 @@ who := (sys: &System, token: str, key: &jwt.Verifier) -> Result(str) {
 
 | | |
 |---|---|
-| `jwt.sign(&claims, &signer)` | the token of a record |
+| `jwt.sign(&claims, &signer, &sys.random)` | the token of a record |
 | `jwt.verify(&token, &verifier, &checks)` | its claims, or a `Problem` |
-| `jwt.header(&token)` | `alg`, `kid` and `typ` before anything is checked, to find the key |
-| `jwt.seal(&bytes, &signer)`, `jwt.open(&token, &verifier)` | the same for a payload that is no claims |
-| `jwt.keys(&text)` | the keys of a JWK Set as an issuer publishes it, each a `Jwk` with `id` and `key`: take the one that `jwt.header` names |
+| `jwt.seal(&bytes, &signer, &sys.random)`, `jwt.open(&token, &verifier)` | the same for a payload that is no claims. `open` checks no time and no name |
+| `jwt.header(&token)` | `alg`, `kid` and `typ`, before anything is checked |
+| `signer.verifier()`, `signer.algorithm()` | the key that checks its tokens, and its `alg` |
+| `jwt.Signer.from_jwk(&text)`, `jwt.Verifier.from_jwk(&text)` | one key in JSON, or a `KeyError` that names the member |
+| `jwt.KeySet.parse(&text)`, `set.print()`, `set.find(&token)` | the keys of an issuer |
 
-- A `Signer` or `Verifier` is a key of one algorithm: `Hs256`, `Es256`, `EdDsa` or `Rs256`. **The key says the algorithm.** A token that names another one is refused, and there is no `none`.
-- A key for `Hs256` is a `jwt.Secret` of at least 32 bytes, so no public key passes for one.
-- `exp` and `nbf` are JSON numbers, which some issuers write with a fraction (`1.5e9`, `1700000000.0`). An `int` field refuses that: say `f64` where you do not control the issuer.
+## Which key
+
+A `Signer` or `Verifier` is a key of one algorithm, and **the key says the algorithm**. A token that names another one is refused, and there is no `none`.
+
+| | Key | |
+|---|---|---|
+| `Hs256`, `Hs384`, `Hs512` | `jwt.Secret.from(&bytes)`, at least 32, 48 or 64 | for one program that both makes and checks them |
+| `EdDsa` | `std.crypto.ed25519` | for others to check, if you may choose |
+| `Es256`, `Es384`, `Es512` | `std.crypto.ecdsa` | |
+| `Ps256`, `Ps384`, `Ps512` | `std.crypto.rsa` | |
+| `Rs256`, `Rs384`, `Rs512` | `std.crypto.rsa` | what most issuers use |
+
+A secret is random bytes and no password: whoever has one token can try passwords on it.
+
+## Good to know
+
 - A token needs an `exp`, unless `expiry = False`. One with an `aud` needs that `audience`. `kind` asks for a `typ`, and `leeway` allows for clocks that differ.
-- Encrypted tokens (JWE), writing a JWK and other algorithms such as `PS256` are not here.
+- `exp` and `nbf` are seconds, and JSON numbers that some issuers write with a fraction (`1.5e9`). An `int` field refuses that: say `f64` where you do not control the issuer.
+- Do not remember a token by its text to refuse it a second time. Of an ECDSA signature anybody can make a second one that is right too. Put a `jti` in the claims.
+- Everybody can read the claims. They are signed and not encrypted.
+- It reads a token of any length, in a time that grows with it. A limit belongs to the server that receives it.
+- A `KeySet` leaves out what checks no token here, like a key with `"use": "enc"`, and says why in `skipped`. An RSA key without an `alg` is `RS256`.
+- A `KeySet` with RSA keys cannot be printed, since `std.crypto.rsa` does not give out its numbers.
+- Encrypted tokens (JWE), the JSON form of JWS, `ES256K` and Ed448 are not here.
 
 Every name, in one test:
 
 ```test
 use jwt
+use std.crypto.ed25519
 use std.lists
 use std.testing
 
 Claims := (sub: str, exp: int)
 
 test "jwt" {
-    secret := jwt.Secret.from(&List.repeat(1, 32))?
+    secret: jwt.Secret(32) = jwt.Secret.from(&List.repeat(1, 32))?
     signer := jwt.Signer.Hs256(secret)
-    other := jwt.Secret.from(&List.repeat(1, 32))?
-    verifier := jwt.Verifier.Hs256(other)
-    token := jwt.sign(&Claims("ada", 1000), &signer).or("")
+    verifier := signer.verifier()
+    source := testing.entropy(1)
+    token := jwt.sign(&Claims("ada", 1000), &signer, &source)?
     head: jwt.Header = jwt.header(&token)?
-    head.alg == "HS256"
+    head.alg == signer.algorithm()
     checks := jwt.Checks(at = 0, issuer = None, audience = None)
     got: Result(Claims, jwt.Problem) = jwt.verify(&token, &verifier, &checks)
-    got is Ok(claims) and claims.sub == "ada"
-    raw := jwt.seal(&[1, 2], &signer)
+    got == Ok(Claims("ada", 1000))
+    raw := jwt.seal(&[1, 2], &signer, &source)
     jwt.open(&raw, &verifier) == Ok([1, 2])
     jwt.open("x", &verifier) == Err(jwt.Problem.Malformed)
-    set := "\{\"keys\": []\}"
-    found: List(jwt.Jwk) = jwt.keys(set).or([])
-    found.len() == 0
+
+    public := jwt.Signer.EdDsa(ed25519.PrivateKey.random(&source))
+    text := jwt.KeySet([jwt.Jwk(Some("a"), public.verifier())]).print()?
+    set := jwt.KeySet.parse(&text)?
+    signed := jwt.seal(&[3], &public, &source, id = Some("a"))
+    jwt.open(&signed, set.find(&signed)?) == Ok([3])
+    read: Result(jwt.Verifier, jwt.KeyError) = jwt.Verifier.from_jwk("\{\"kty\": \"oct\"\}")
+    read is Err(why) and why.str() == "`k` of the JWK is missing"
+    jwt.Signer.from_jwk("\{\"kty\": \"oct\"\}") is Err(_)
 }
 ```
 
-`snacc test` runs the tests, and `snacc test --secrets` shows that no secret changes how long it takes. It uses nothing but `std`, and no `raw`.
+The tests are in `tests`: `snacc test tests/samples.sn` has the samples of the RFCs and of Wycheproof, and `snacc test tests/attacks.sn --secrets` shows that no secret changes how long it takes. It uses nothing but `std`, and no `raw`.

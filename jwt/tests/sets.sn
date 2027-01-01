@@ -1,0 +1,108 @@
+use jwt
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.lists
+use std.strings
+use std.testing
+
+// Keys as JSON, and the sets that issuers publish.
+
+edwards :=
+    "\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\""
+point :=
+    "\"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\", \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\""
+test "a set goes there and back, and a token finds its key" {
+    source := testing.entropy(1)
+    one := jwt.Signer.Es256(ecdsa.PrivateKey256.random(&source))
+    two := jwt.Signer.EdDsa(ed25519.PrivateKey.random(&source))
+    wide := jwt.Signer.Es384(ecdsa.PrivateKey384.random(&source))
+    widest := jwt.Signer.Es512(ecdsa.PrivateKey521.random(&source))
+    text := jwt.KeySet([
+        jwt.Jwk(Some("a"), one.verifier())
+        jwt.Jwk(Some("b"), two.verifier())
+        jwt.Jwk(Some("c"), wide.verifier())
+        jwt.Jwk(None, widest.verifier())
+    ]).print()?
+    text.has("\"use\":\"sig\"") and not text.has("\"d\"")
+    set := jwt.KeySet.parse(&text)?
+    set.skipped.len() == 0
+    set.keys.map((key) { key.id.copy() }) == [Some("a"), Some("b"), Some("c"), None]
+    for (signer, id) in [
+        (&one, Some("a"))
+        (&two, Some("b"))
+        (&wide, Some("c"))
+        (&widest, None)
+    ] {
+        token := jwt.seal(&[1], signer, &source, id = id.copy())
+        jwt.open(&token, set.find(&token)?) == Ok([1])
+        // Without a `kid` it is the only one of its algorithm.
+        bare := jwt.seal(&[1], signer, &source)
+        jwt.open(&bare, set.find(&bare)?) == Ok([1])
+    }
+    // The `kid` of a key of another algorithm, and one that nobody has.
+    set.find(&jwt.seal(&[1], &one, &source, id = Some("b"))) is None
+    set.find(&jwt.seal(&[1], &one, &source, id = Some("z"))) is None
+    set.find(&"no token") is None
+}
+test "two keys that both fit are no answer" {
+    set := jwt.KeySet.parse(
+        &"\{\"keys\": [\{\"kid\": \"a\", {edwards}\}, \{\"kid\": \"a\", {edwards}\}]\}"
+    )?
+    source := testing.entropy(1)
+    signer := jwt.Signer.EdDsa(ed25519.PrivateKey.random(&source))
+    set.find(&jwt.seal(&[1], &signer, &source, id = Some("a"))) is None
+    set.find(&jwt.seal(&[1], &signer, &source)) is None
+}
+test "a secret is not published" {
+    key := jwt.Verifier.Hs256(jwt.Secret.from(&List.repeat(1, 32))?)
+    jwt.KeySet([jwt.Jwk(None, key)]).print() is Err(why) and why.str().has("secret")
+    set := jwt.KeySet.parse(
+        &"\{\"keys\": [\{\"kty\": \"oct\", \"kid\": \"s\", \"k\": \"{"A".repeat(43)}\"\}]\}"
+    )?
+    set.keys.len() == 0 and set.skipped[0].id == Some("s")
+}
+test "what is no key says why" {
+    for (jwk, word) in [
+        ("3", "cannot be read")
+        ("\{\}", "missing member kty")
+        ("\{\"kty\": \"oct\"\}", "`k` of the JWK is missing")
+        ("\{\"kty\": \"oct\", \"k\": \"AAAA\"\}", "at least 32 bytes")
+        ("\{\"kty\": \"oct\", \"alg\": \"HS512\", \"k\": \"{"A".repeat(43)}\"\}", "at least 64")
+        ("\{\"kty\": \"oct\", \"alg\": \"A256GCM\", \"k\": \"{"A".repeat(43)}\"\}", "`alg`")
+        ("\{\"kty\": \"DSA\"\}", "`kty`")
+        ("\{\"kty\": \"OKP\", \"crv\": \"X25519\", \"x\": \"AAAA\"\}", "`crv`")
+        ("\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"AAAA\"\}", "32 bytes, not 3")
+        ("\{{edwards}, \"key_ops\": [\"sign\"]\}", "`key_ops`")
+        ("\{{edwards}, \"key_ops\": \"verify\"\}", "key_ops: ")
+        ("\{{edwards}, \"use\": \"enc\"\}", "`use`")
+        ("\{{edwards}, \"use\": 7\}", "use: ")
+        ("\{{edwards}, \"kid\": 7\}", "kid: ")
+        ("\{{edwards}, \"alg\": \"ES256\"\}", "`alg`")
+        ("\{\"kty\": \"EC\", \"crv\": \"P-256\", \"alg\": \"ES384\", {point}\}", "`alg`")
+        ("\{\"kty\": \"EC\", \"crv\": \"P-384\", {point}\}", "48 bytes, not 32")
+        ("\{\"kty\": \"EC\", \"crv\": \"secp256k1\", {point}\}", "`crv`")
+        ("\{\"kty\": \"RSA\", \"e\": \"AQAB\", \"n\": \"AQAB\"\}", "no RSA key")
+        ("\{\"kty\": \"RSA\", \"e\": \"AQAB\"\}", "`n` of the JWK is missing")
+        ("\{\"kty\": \"RSA\", \"e\": \"AQAB=\", \"n\": \"AQAB\"\}", "Base64url")
+    ] {
+        said := jwt.Verifier.from_jwk(jwk) is { Ok(_) => "a key", Err(error) => error.str() }
+        said.has(word)
+        // In a set it is skipped, and the others stay.
+        set := jwt.KeySet.parse(&"\{\"keys\": [{jwk}, \{{edwards}\}]\}")?
+        set.keys.len() == 1 and set.skipped.len() == 1
+    }
+    // A member that is there twice is no JSON, so neither is a set with it.
+    twice := "\{{edwards}, \"kty\": \"OKP\"\}"
+    jwt.Verifier.from_jwk(&twice) is Err(why) and why.str().has("duplicate")
+    jwt.KeySet.parse(&"\{\"keys\": [{twice}]\}") is Err(_)
+    jwt.KeySet.parse("\{\}") is Err(_) and jwt.KeySet.parse("\{\"keys\": 3\}") is Err(_)
+}
+test "a private key whose halves do not belong together" {
+    good :=
+        "\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"d\": \"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
+    jwt.Signer.from_jwk(good) is Ok(_)
+    bad := good.replace("\"nWGx", "\"nWGy")
+    jwt.Signer.from_jwk(&bad) is Err(why) and why.str().has("public half of another")
+    // The public half alone does not sign.
+    jwt.Signer.from_jwk(&"\{{edwards}\}") is Err(why) and why.str().has("`d` of the JWK is missing")
+}

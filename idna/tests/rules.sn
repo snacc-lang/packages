@@ -1,0 +1,101 @@
+use idna
+use std.strings
+
+// What a name becomes, and what it is told when it is none.
+
+test "there and back" {
+    for (plain, wire) in [
+        ("bücher.de", "xn--bcher-kva.de")
+        ("münchen.example.", "xn--mnchen-3ya.example.")
+        ("例え.テスト", "xn--r8jz45g.xn--zckzah")
+        ("παράδειγμα.δοκιμή", "xn--hxajbheg2az3al.xn--jxalpdlp")
+        ("straße.de", "xn--strae-oqa.de")
+        ("_srv.example.com", "_srv.example.com")
+        ("☃.net", "xn--n3h.net")
+        ("r3---sn-apo3.example", "r3---sn-apo3.example")
+        ("نامه\xE2\x80\x8Cای.com", "xn--mgba3gch31f060k.com")
+    ] {
+        idna.ascii(plain) == Ok(wire.copy()) and idna.display(wire) == Ok(plain.copy())
+    }
+}
+test "what is the same name" {
+    for (name, wire) in [
+        ("BÜCHER。ＤＥ", "xn--bcher-kva.de")
+        ("bu\xCC\x88cher.de", "xn--bcher-kva.de")
+        ("XN--BCHER-KVA.DE", "xn--bcher-kva.de")
+        ("bü\xC2\xADcher.de", "xn--bcher-kva.de")
+        ("ﬁn.de", "fin.de")
+        ("①.de", "1.de")
+        ("한글.kr", "xn--bj0bj06e.kr")
+        (
+            "\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB\xE1\x84\x80\xE1\x85\xB3\xE1\x86\xAF.kr"
+            "xn--bj0bj06e.kr"
+        )
+        ("ΒΌΛΟΣ.com", "xn--nxasmq6b.com")
+    ] {
+        idna.ascii(name) == Ok(wire.copy())
+    }
+}
+test "what a name may not be, and why" {
+    for (name, why) in [
+        ("", "label 1 is empty")
+        (".", "label 1 is empty")
+        ("a..b", "label 2 is empty")
+        ("a b.de", "label 1 has U+0020, which no name can have")
+        ("www.a/b", "label 2 has `/` (U+002F), which no name can have")
+        ("a℀", "label 1 has `/` (U+002F), which no name can have")
+        ("a\xFF", "the name is no text: it is not UTF-8")
+        ("\xCC\x81a", "label 1 begins with a mark, which needs a letter in front of it")
+        ("a.b\xE2\x80\x8Dc", "label 2 has U+200D where it may not stand")
+        ("a.b\xE2\x80\x8Cc", "label 2 has U+200C where it may not stand")
+        ("0à.א", "label 1 has letters from right to left with others that do not go with them")
+        ("xn--abc-", "label 1 begins with `xn--`, and what follows is not what a name becomes")
+        (
+            "a.xn--99999999999"
+            "label 2 begins with `xn--`, and what follows is not what a name becomes"
+        )
+        ("xn--ü", "label 1 begins with `xn--`, and what follows is not what a name becomes")
+    ] {
+        said := idna.ascii(name) is { Ok(it) => it, Err(error) => error.str() }
+        said == why
+        idna.display(name) is Err(_)
+    }
+    idna.ascii("a".repeat(64)) is Err(error)
+        and error.str() == "label 1 has more than 63 bytes as it goes over the wire"
+    name := "{"a".repeat(63)}.".repeat(4)
+    idna.ascii(&name) is Err(error) and error.label == None
+    idna.ascii(&name.slice(0, 253)) is Ok(_)
+    idna.ascii(&"{name.slice(0, 253)}.") is Ok(_)
+    idna.ascii(&"a.".repeat(3000)) == Err(idna.Error(None, idna.Problem.LongName))
+}
+test "what somebody can register" {
+    strict := (name: &str) -> bool { idna.ascii(name, strict = True) is Ok(_) }
+    for name in [
+        "bücher.de"
+        "a-b.de"
+        "l·l.cat"
+        "ab͵γ.gr"
+        "א׳.il"
+        "ア・イ.jp"
+        "ا٠.com"
+        "نامه\xE2\x80\x8Cای.com"
+    ] {
+        strict(name)
+    }
+    for name in [
+        "☃.net"
+        "_srv.de"
+        "-a.de"
+        "a-.de"
+        "ab--c.de"
+        "a·l.cat"
+        "l·.cat"
+        "a͵b.gr"
+        "a׳.il"
+        "a・b.jp"
+        "ا٠۰.com"
+    ] {
+        not strict(name)
+    }
+    idna.ascii("a・b.jp", strict = True) == Err(idna.Error(Some(1), idna.Problem.Place(0x30FB)))
+}

@@ -1,0 +1,95 @@
+use idna
+use std.compress
+use std.lists
+use std.numbers
+use std.strings
+
+// IdnaTestV2 of Unicode: what each name becomes, or why it is none.
+
+// The file writes some characters as `\uXXXX` or `\x{XXXX}`.
+plain := (text: &str) -> str {
+    mut out := ""
+    mut left := text.trim().str()
+    left == "\"\"" => ""
+    while left.find("\\") is Some(at) {
+        out = "{out}{left.view(0, at)}"
+        is_long := left[at + 1] == 'x'
+        from := { is_long => at + 3, at + 2 }
+        end := { is_long => left.find("\}", at).expect("an end"), at + 6 }
+        code: int = numbers.parse(left.view(from, end).str(), 16).expect("a code")
+        // Half a pair is no character, and no text can have it.
+        out = "{out}{str.from_rune(code).or("\xFF")}"
+        left = left.slice({ is_long => end + 1, end }, left.len())
+    }
+    "{out}{left}"
+}
+// Whether the status says something other than `skipped`.
+is_wrong := (status: &str, skipped: &List(str)) -> bool {
+    status.replace("[", "").replace("]", "").split(",").any((one) {
+        one.trim() != "" and not skipped.has(&one.trim().str())
+    })
+}
+Case := (line: str, source: str, unicode: str, wire: str, shown: str, sent: str) {
+    // What the status is about that these functions do not look at: hyphens without `strict`, and
+    // the empty label at the end, which stands for the root.
+    skipped := (&self, strict: bool) -> List(str) {
+        mut out: List(str) = []
+        if not strict { out.extend!(&["V2", "V3"]) }
+        labels := self.wire.split(".")
+        empty := labels.find((one) { one.len() == 0 })
+        is_rooted := labels.len() > 1 and empty == Some(labels.len() - 1)
+        if is_rooted { out.push!("X4_2") }
+        // `A4_2` is a label that is too long as well.
+        if is_rooted and labels.all((one) { one.len() < 64 }) { out.push!("A4_2") }
+        out
+    }
+    is_judged := (&self, strict: bool) -> bool {
+        skipped := self.skipped(strict)
+        shown := idna.display(&self.source, strict)
+        sent := idna.ascii(&self.source, strict)
+        // The file does not know which characters IDNA2008 has, nor its rules for the others.
+        is_other := shown is Err(why) and why.problem is Character(_) | Place(_)
+        strict and is_other and not is_wrong(&self.sent, &skipped) => True
+        good := {
+            is_wrong(&self.shown, &skipped) => shown is Err(_)
+            shown == Ok(self.unicode.copy())
+        }
+        good and { is_wrong(&self.sent, &skipped) => sent is Err(_), sent == Ok(self.wire.copy()) }
+    }
+}
+cases := () -> List(Case) {
+    file := compress.unpack(&(use "IdnaTestV2.txt.gz").bytes()).expect("gzip")
+    mut out: List(Case) = []
+    for line in str.from(&file).lines() {
+        (said, _) := line.cut("#").or((line.str(), ""))
+        cells := said.split(";").strs()
+        if cells.len() < 5 { continue }
+        source := plain(&cells[0])
+        // An empty cell says that it is as the one before.
+        unicode := { cells[1].trim() == "" => source.copy(), plain(&cells[1]) }
+        wire := { cells[3].trim() == "" => unicode.copy(), plain(&cells[3]) }
+        shown := cells[2].trim().str()
+        sent := { cells[4].trim() == "" => shown.copy(), cells[4].trim().str() }
+        out.push!(Case(line.str(), source, unicode, wire, shown, sent))
+    }
+    out
+}
+test "IdnaTestV2" {
+    all := cases()
+    all.len() == 6396
+    wrong := all.find((one) { not one.is_judged(False) }) is {
+        Some(at) => all[at].line.copy()
+        None => ""
+    }
+    wrong == ""
+}
+test "IdnaTestV2, with `strict`" {
+    all := cases()
+    wrong := all.find((one) { not one.is_judged(True) }) is {
+        Some(at) => all[at].line.copy()
+        None => ""
+    }
+    wrong == ""
+    // Most of them are names there too.
+    all.count((one) { idna.ascii(&one.source, strict = True) is Ok(_) }) > 300
+}

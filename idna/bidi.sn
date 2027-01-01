@@ -1,0 +1,33 @@
+use packed
+use std.lists
+use tables.names
+
+// Labels from right to left, RFC 5893, 2: what keeps the letters of two labels from changing places
+// on a screen.
+
+classes := packed.runs(&names.classes)
+// The properties of UAX 9 in the order of `make/main.sn`. `Other` is for those that no name has.
+Class := L | R | AL | AN | EN | ES | CS | ET | ON | BN | NSM | Other
+order := [Class.L, R, AL, AN, EN, ES, CS, ET, ON, BN, NSM, Other]
+class := (code: int) -> Class { order[packed.value(&classes, code)].copy() }
+
+// Whether the rules count for the name that this label is in.
+pub is_turned := (label: &List(int)) -> bool {
+    // Hebrew is the first script of that kind.
+    label.any((code) { code >= 0x590 and class(code) is R | AL | AN })
+}
+// Whether the label is right, in a name for which they count.
+pub is_right := (label: &List(int)) -> bool {
+    label.len() == 0 => True
+    all := label.map((code) { class(code) })
+    // Marks at the end belong to what is before them.
+    last := all.find_last((one) { one != NSM }) is { Some(at) => all[at].copy(), None => NSM }
+    both := all.any((one) { one == EN }) and all.any((one) { one == AN })
+    all[0] is {
+        R | AL => {
+            last is R | AL | EN | AN and not both and all.all((one) { not one is L | Other })
+        }
+        L => last is L | EN and all.all((one) { not one is R | AL | AN | Other })
+        _ => False
+    }
+}

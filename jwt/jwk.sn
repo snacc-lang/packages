@@ -1,0 +1,364 @@
+use head
+use keys.(Secret, Signer, Verifier)
+use std.crypto.ecdsa
+use std.crypto.ed25519
+use std.crypto.rsa
+use std.encoding.base64
+use std.encoding.json
+use std.lists
+
+// Keys as JSON, RFC 7517, with the members of RFC 7518 and RFC 8037.
+
+// Why a JWK is no key for signatures here.
+pub Error :=
+        // It is no JSON, or a member is not of its type.
+        Unread(json.Error) |
+        // This member is missing or does not fit.
+        Member(name: str, why: str) {
+    pub str := (&self) -> str {
+        self is {
+            Unread(error) => "the JWK cannot be read: {error}"
+            Member(name, why) => "`{name}` of the JWK {why}"
+        }
+    }
+}
+// A key that others publish, with the `kid` that a token names it by.
+pub Jwk := (id: Option(str), key: Verifier) {
+    written := (&self) -> Result(Written, Error) {
+        part := (from: &List(u8)) -> str { base64.print(from, url = True) }
+        // The long form of SEC 1 is a 4 and both numbers.
+        on := (crv: str, point: &List(u8)) -> Written {
+            half := point.len() / 2
+            Written(
+                kty = "EC"
+                alg = self.key.algorithm()
+                kid = self.id.copy()
+                crv = crv
+                x = part(&point.slice(1, 1 + half))
+                y = Some(part(&point.slice(1 + half, point.len())))
+            )
+        }
+        self.key is {
+            Es256(key) => Ok(on("P-256", &key.bytes()))
+            Es384(key) => Ok(on("P-384", &key.bytes()))
+            Es512(key) => Ok(on("P-521", &key.bytes()))
+            EdDsa(key) => Ok(Written(
+                kty = "OKP"
+                alg = self.key.algorithm()
+                kid = self.id.copy()
+                crv = "Ed25519"
+                x = part(&key.bytes())
+                y = None
+            ))
+            Hs256(_) | Hs384(_) | Hs512(_) => Err(
+                Member("kty", "would be `oct`: a secret is not published")
+            )
+            _ => Err(Member("n", "is not to be had from a key of `std.crypto.rsa`"))
+        }
+    }
+}
+// The keys of an issuer, RFC 7517, 5: `{"keys": [..]}`. `skipped` are those of the text that
+// check no token here, each with the reason.
+pub KeySet := (keys: List(Jwk), skipped: List((id: Option(str), why: Error)) = []) {
+    // A set as an issuer publishes it. Only a text that is no set is an error: a key that is for
+    // something else, or that nobody should publish, goes to `skipped`. Fetch the set from an
+    // address that you trust, never from one that a token names.
+    pub parse := (text: &str) -> Result(KeySet, json.Error) {
+        got: Listed = json.parse(text.copy())?
+        mut out := KeySet([])
+        for one in &got.keys {
+            read: Result(Parts, json.Error) = json.from(one)
+            (id, key) := read is {
+                Ok(parts) => {
+                    published := {
+                        parts.kty == "oct" =>
+                            Err(Member("kty", "is `oct`: a secret is not published"))
+                        parts.verifier()
+                    }
+                    (parts.kid.copy(), published)
+                }
+                Err(why) => (None, Err(Unread(why)))
+            }
+            { key } is {
+                Ok(it) => out.keys.push!(Jwk(id, it))
+                Err(why) => out.skipped.push!((id = id, why = why))
+            }
+        }
+        Ok(out)
+    }
+    // The set as text, to publish it. An error for a secret, and for an RSA key, whose numbers
+    // `std.crypto.rsa` does not give out.
+    pub print := (&self) -> Result(str, Error) {
+        mut all: List(Written) = []
+        for one in &self.keys { all.push!(one.written()?) }
+        json.print(&(keys = all)).map_err((why) { Member("kid", "has to be text: {why}") })
+    }
+    // The key for a token: the one with its `kid`, if it has one, and of its algorithm. None when
+    // no key or more than one is that. Nothing of the token is checked yet.
+    pub find := (&self, token: &str) -> Option(&Verifier) {
+        named := head.header(token)?
+        mut found: Option(&Verifier) = None
+        for one in &self.keys {
+            if not one.key.fits(&named.alg) { continue }
+            if named.kid is Some(_) and one.id != named.kid { continue }
+            if found is Some(_) { return None }
+            found = Some(&one.key)
+        }
+        found
+    }
+}
+
+@json.Ignored
+Listed := (keys: List(json.Value))
+// The members that are looked at, as the text has them.
+@json.Ignored
+Parts := (
+    kty: str
+    @json.Key("use")
+    purpose: Option(str)
+    @json.Key("key_ops")
+    operations: Option(List(str))
+    alg: Option(str)
+    kid: Option(str)
+    crv: Option(str)
+    x: Option(str)
+    y: Option(str)
+    n: Option(str)
+    e: Option(str)
+    d: Option(str)
+    p: Option(str)
+    q: Option(str)
+    dp: Option(str)
+    dq: Option(str)
+    qi: Option(str)
+    k: Option(str)
+) {
+    // Whether its owner lets it do that, `sign` or `verify`.
+    allows := (&self, what: str) -> Result((), Error) {
+        self.purpose is Some(other) and other != "sig" => Err(Member("use", "is not `sig`"))
+        self.operations is Some(all) and not all.has(&what) => Err(
+            Member("key_ops", "does not have `{what}`")
+        )
+        Ok(())
+    }
+    // That `alg` is this one, or is not said.
+    is_for := (&self, all: &List(str)) -> Result((), Error) {
+        self.alg is Some(other) and not all.has(other) => Err(
+            Member("alg", "is not `{all[0]}`, which is what such a key does")
+        )
+        Ok(())
+    }
+    secret(least: int) := (&self) -> Result(Secret(least), Error) {
+        Some(key) := Secret.from(&bytes(&self.k, "k")?) else => return Err(
+            Member("k", "has to have at least {least} bytes for this algorithm")
+        )
+        Ok(key)
+    }
+    // For a secret without `alg` it is `HS256`.
+    hashed := (&self) -> Result(Size, Error) {
+        self.alg is {
+            None | Some("HS256") => Ok(Small)
+            Some("HS384") => Ok(Middle)
+            Some("HS512") => Ok(Large)
+            Some(_) => Err(Member("alg", "is not `HS256`, `HS384` or `HS512`"))
+        }
+    }
+    // Whether it is PSS, and the hash. For an RSA key without `alg` it is `RS256`.
+    padded := (&self) -> Result((bool, Size), Error) {
+        self.alg is {
+            None | Some("RS256") => Ok((False, Small))
+            Some("RS384") => Ok((False, Middle))
+            Some("RS512") => Ok((False, Large))
+            Some("PS256") => Ok((True, Small))
+            Some("PS384") => Ok((True, Middle))
+            Some("PS512") => Ok((True, Large))
+            Some(_) => Err(Member("alg", "is none of `RS256` to `RS512` and `PS256` to `PS512`"))
+        }
+    }
+    // The long form of SEC 1.
+    point := (&self, size: int) -> Result(List(u8), Error) {
+        mut out: List(u8) = [4]
+        out.extend!(&sized(&self.x, "x", size)?)
+        out.extend!(&sized(&self.y, "y", size)?)
+        Ok(out)
+    }
+    verifier := (&self) -> Result(Verifier, Error) {
+        self.allows("verify")?
+        self.kty is {
+            "oct" => self.hashed()? is {
+                Small => Ok(Verifier.Hs256(self.secret()?))
+                Middle => Ok(Verifier.Hs384(self.secret()?))
+                Large => Ok(Verifier.Hs512(self.secret()?))
+            }
+            "RSA" => {
+                (is_pss, size) := self.padded()?
+                power := bytes(&self.e, "e")?
+                power.len() > 4 => Err(Member("e", "has more than 4 bytes"))
+                e := power.fold(0, (sum, byte) { sum * 256 + int(byte) })
+                Some(key) := rsa.PublicKey.from(&bytes(&self.n, "n")?, e) else => return Err(
+                    Member("n", "and `e` are no RSA key of 2048 to 8192 bits")
+                )
+                Ok(size is {
+                    Small => { is_pss => Verifier.Ps256(key), Verifier.Rs256(key) }
+                    Middle => { is_pss => Verifier.Ps384(key), Verifier.Rs384(key) }
+                    Large => { is_pss => Verifier.Ps512(key), Verifier.Rs512(key) }
+                })
+            }
+            "EC" => self.crv is {
+                Some("P-256") => {
+                    self.is_for(&["ES256"])?
+                    key := ecdsa.PublicKey256.from(&self.point(32)?)
+                    Ok(Verifier.Es256(key.ok_or(Member("x", off))?))
+                }
+                Some("P-384") => {
+                    self.is_for(&["ES384"])?
+                    key := ecdsa.PublicKey384.from(&self.point(48)?)
+                    Ok(Verifier.Es384(key.ok_or(Member("x", off))?))
+                }
+                Some("P-521") => {
+                    self.is_for(&["ES512"])?
+                    key := ecdsa.PublicKey521.from(&self.point(66)?)
+                    Ok(Verifier.Es512(key.ok_or(Member("x", off))?))
+                }
+                _ => Err(Member("crv", curves))
+            }
+            "OKP" => {
+                self.crv != Some("Ed25519") => Err(Member("crv", "has to be `Ed25519`"))
+                self.is_for(&edwards)?
+                key := ed25519.PublicKey.from(&sized(&self.x, "x", 32)?)
+                Ok(Verifier.EdDsa(key.ok_or(Member("x", "is no key of Ed25519"))?))
+            }
+            _ => Err(Member("kty", kinds))
+        }
+    }
+    signer := (&self) -> Result(Signer, Error) {
+        self.allows("sign")?
+        self.kty is {
+            "oct" => self.hashed()? is {
+                Small => Ok(Signer.Hs256(self.secret()?))
+                Middle => Ok(Signer.Hs384(self.secret()?))
+                Large => Ok(Signer.Hs512(self.secret()?))
+            }
+            "RSA" => {
+                (is_pss, size) := self.padded()?
+                Some(key) := rsa.PrivateKey.from_der(&der(&[
+                    [0]
+                    bytes(&self.n, "n")?
+                    bytes(&self.e, "e")?
+                    bytes(&self.d, "d")?
+                    bytes(&self.p, "p")?
+                    bytes(&self.q, "q")?
+                    bytes(&self.dp, "dp")?
+                    bytes(&self.dq, "dq")?
+                    bytes(&self.qi, "qi")?
+                ])) else => return Err(Member("d", "and the other numbers do not belong together"))
+                Ok(size is {
+                    Small => { is_pss => Signer.Ps256(key), Signer.Rs256(key) }
+                    Middle => { is_pss => Signer.Ps384(key), Signer.Rs384(key) }
+                    Large => { is_pss => Signer.Ps512(key), Signer.Rs512(key) }
+                })
+            }
+            "EC" => self.crv is {
+                Some("P-256") => {
+                    self.is_for(&["ES256"])?
+                    key := ecdsa.PrivateKey256.from(&sized(&self.d, "d", 32)?)
+                    own := key.ok_or(Member("d", "is no key of the curve"))?
+                    own.public().bytes() != self.point(32)? => Err(Member("x", other))
+                    Ok(Signer.Es256(own))
+                }
+                Some("P-384") => {
+                    self.is_for(&["ES384"])?
+                    key := ecdsa.PrivateKey384.from(&sized(&self.d, "d", 48)?)
+                    own := key.ok_or(Member("d", "is no key of the curve"))?
+                    own.public().bytes() != self.point(48)? => Err(Member("x", other))
+                    Ok(Signer.Es384(own))
+                }
+                Some("P-521") => {
+                    self.is_for(&["ES512"])?
+                    key := ecdsa.PrivateKey521.from(&sized(&self.d, "d", 66)?)
+                    own := key.ok_or(Member("d", "is no key of the curve"))?
+                    own.public().bytes() != self.point(66)? => Err(Member("x", other))
+                    Ok(Signer.Es512(own))
+                }
+                _ => Err(Member("crv", curves))
+            }
+            "OKP" => {
+                self.crv != Some("Ed25519") => Err(Member("crv", "has to be `Ed25519`"))
+                self.is_for(&edwards)?
+                key := ed25519.PrivateKey.from(&sized(&self.d, "d", 32)?)
+                own := key.ok_or(Member("d", "is no key of Ed25519"))?
+                own.public().bytes() != sized(&self.x, "x", 32)? => Err(Member("x", other))
+                Ok(Signer.EdDsa(own))
+            }
+            _ => Err(Member("kty", kinds))
+        }
+    }
+}
+bytes := (member: &Option(str), name: str) -> Result(List(u8), Error) {
+    Some(text) := member else => return Err(Member(name, "is missing"))
+    Ok(all) := base64.parse(text, url = True) else => return Err(
+        Member(name, "is not Base64url without `=`")
+    )
+    Ok(all)
+}
+// A number that always has all of its bytes, RFC 7518, 6.2.1.2.
+sized := (member: &Option(str), name: str, size: int) -> Result(List(u8), Error) {
+    all := bytes(member, name)?
+    all.len() != size => Err(Member(name, "has to have {size} bytes, not {all.len()}"))
+    Ok(all)
+}
+// Which hash an RSA key or a secret goes with.
+Size := Small | Middle | Large
+read := (text: &str) -> Result(Parts, Error) { json.parse(text.copy()).map_err(Unread) }
+
+// The key of a JWK that checks tokens.
+pub verifier_of := (text: &str) -> Result(Verifier, Error) { read(text)?.verifier() }
+// The key of a JWK that signs them.
+pub signer_of := (text: &str) -> Result(Signer, Error) { read(text)?.signer() }
+
+curves := "has to be `P-256`, `P-384` or `P-521`"
+kinds := "has to be `RSA`, `EC`, `OKP` or `oct`"
+off := "and `y` are no point of the curve"
+edwards := ["EdDSA", "Ed25519"]
+other := "is the public half of another `d`"
+
+// An RSAPrivateKey of PKCS #1, which is how `std.crypto.rsa` takes one: a sequence of numbers.
+der := (numbers: &List(List(u8))) -> List(u8) {
+    mut inside: List(u8) = []
+    for one in numbers {
+        plain := one.skip_while((byte) { byte == 0 })
+        mut body: List(u8) = []
+        // A first bit that is set would make it negative.
+        if plain.len() == 0 or plain[0] >= 0x80 { body.push!(0) }
+        body.extend!(&plain)
+        tagged(&mut inside, 0x02, &body)
+    }
+    mut out: List(u8) = []
+    tagged(&mut out, 0x30, &inside)
+    out
+}
+tagged := (out: &mut List(u8), tag: u8, body: &List(u8)) {
+    out.push!(tag)
+    mut size := body.len()
+    if size < 0x80 {
+        out.push!(u8(size))
+    } else {
+        mut digits: List(u8) = []
+        while size > 0 { digits.push!(u8.truncate(size)), size /= 256 }
+        out.push!(0x80 + u8(digits.len()))
+        out.extend!(&digits.reversed())
+    }
+    out.extend!(body)
+}
+
+@json.Omitted
+Written := (
+    kty: str
+    @json.Key("use")
+    purpose: str = "sig"
+    alg: str
+    kid: Option(str)
+    crv: str
+    x: str
+    y: Option(str)
+)

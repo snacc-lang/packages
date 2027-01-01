@@ -1,0 +1,79 @@
+use cbor
+use std.encoding.hex
+use std.strings
+
+// `cbor.Value` holds any item, and the deterministic form is one form.
+
+read := (bytes: &str) -> Result(cbor.Value, cbor.Error) {
+    cbor.parse(&hex.parse(bytes).expect("hex"))
+}
+why := (bytes: &str) -> str { read(bytes) is { Ok(_) => "read", Err(error) => error.str() } }
+test "any item comes back" {
+    for (bytes, value) in [
+        ("f7", cbor.Value.Undefined)
+        ("f6", cbor.Value.Null)
+        ("e0", cbor.Value.Simple(0))
+        ("f3", cbor.Value.Simple(19))
+        ("f820", cbor.Value.Simple(32))
+        ("f8ff", cbor.Value.Simple(255))
+        ("3b7fffffffffffffff", cbor.Value.Int(int.min()))
+        ("3b8000000000000000", cbor.Value.Negative(9_223_372_036_854_775_808))
+        ("3bffffffffffffffff", cbor.Value.Negative(u64.max()))
+        ("1bffffffffffffffff", cbor.Value.Uint(u64.max()))
+    ] {
+        read(bytes) == Ok(value.copy())
+        cbor.print(&value) == hex.parse(bytes).map_err((_) { panic("hex") })
+    }
+    cbor.print(&cbor.Value.Simple(24)) is Err(error) and error.str().has("simple value")
+    cbor.print(&cbor.Value.Simple(20)) == Ok([0xF4])
+}
+test "a number below every `int`" {
+    bytes := hex.parse("3bffffffffffffffff")?
+    number: Result(f64, cbor.Error) = cbor.parse(&bytes)
+    number == Ok(-18446744073709551616.0)
+    small: Result(int, cbor.Error) = cbor.parse(&bytes)
+    small is Err(error) and error.str() == "byte 0: -18446744073709551616 out of range for int"
+}
+test "`undefined` is nothing" {
+    got: Result(List(Option(int)), cbor.Error) = cbor.parse(&[0x83, 0xF7, 1, 0xF6])
+    got == Ok([None, Some(1), None])
+}
+test "a key that comes twice, whatever it is" {
+    why("a201020103") == "byte 3: duplicate member 1"
+    why("a2410101410102").has("h'01'")
+    why("a2810101810102").has("duplicate")
+    // The same number in a longer form, and a list with an open length.
+    why("a20102180103").has("duplicate")
+    why("a28101019f01ff02").has("duplicate")
+    // An integer and a float are two keys.
+    why("a20102f93c0003") == "read"
+    twice := cbor.Value.Object([
+        (cbor.Value.Int(1), cbor.Value.Null)
+        (cbor.Value.Int(1), cbor.Value.Null)
+    ])
+    cbor.print(&twice) is Err(error) and error.str().has("duplicate member 1")
+}
+test "one form and no other" {
+    for bytes in [
+        "00", "a0", "a201020203", "a2616100616201", "f97e00", "c101", "f93c00", "820102"
+    ] {
+        cbor.is_deterministic(&hex.parse(bytes)?)
+    }
+    for bytes in [
+        ""
+        "0000"
+        "1801"
+        "9f01ff"
+        "5f4101ff"
+        "a202030102"
+        "a201020103"
+        "fa3f800000"
+        "fa7fc00000"
+        "f97e01"
+        "580100"
+        "d80101"
+        "ff"
+    ] {
+        not cbor.is_deterministic(&hex.parse(bytes)?)
+    }
+}

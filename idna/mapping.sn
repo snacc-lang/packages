@@ -1,0 +1,59 @@
+use packed
+use tables.names
+
+// What UTS 46 does with each code point, from `IdnaMappingTable.txt`, without its transition from
+// IDNA2003, which is over: `ß` stays `ß`.
+
+actions := packed.runs(&names.actions)
+// Each with its length in front.
+sequences := opened(&packed.numbers(&names.sequences))
+// Codes as they are, where the table has distances.
+opened := (all: &List(int)) -> List(int) {
+    mut out: List(int) = []
+    mut last := 0
+    mut at := 0
+    while at < all.len() {
+        count := all[at]
+        out.push!(count)
+        for i in 0..count {
+            last += packed.signed(all[at + 1 + i])
+            out.push!(last)
+        }
+        at += 1 + count
+    }
+    out
+}
+
+// What a code point is after the mapping. A symbol is one that UTS 46 has, and IDNA2008 has not.
+pub Kind := Refused | Valid | Symbol
+pub kind := (code: int) -> Kind {
+    (start, value) := packed.run(&actions, code)
+    value is {
+        1 => Valid
+        2 => Symbol
+        // Every second one.
+        4 => { (code - start) % 2 == 1 => Valid, Refused }
+        _ => Refused
+    }
+}
+// What a code point becomes, behind what is in `out`. One that no name has stays, so that it can
+// be told.
+pub put := (out: &mut List(int), code: int) {
+    // Most names are ASCII, where only the case counts.
+    if code < 128 {
+        out.push!({ code >= 'A' and code <= 'Z' => code + 32, code })
+        return
+    }
+    (start, value) := packed.run(&actions, code)
+    value % 8 is {
+        3 => { }
+        4 => out.push!({ (code - start) % 2 == 0 => code + 1, code })
+        5 => out.push!(code + packed.signed(value / 8))
+        6 => {
+            mut at := value / 8
+            for _ in start..code { at += 1 + sequences[at] }
+            for i in 0..sequences[at] { out.push!(sequences[at + 1 + i]) }
+        }
+        _ => out.push!(code)
+    }
+}
