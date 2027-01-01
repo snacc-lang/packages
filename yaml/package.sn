@@ -15,7 +15,7 @@ use writer
 
 // YAML 1.2 to and from any type.
 
-about := package.About("snacc/yaml", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/yaml", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // The name of a field or a variant, as in every format.
 pub Key := record.Key

@@ -23,7 +23,7 @@ use writing
 // Mail: messages with text, HTML and files, sending them over SMTP, reading what arrives, and
 // signatures of a domain with DKIM.
 
-about := package.About("snacc/mail", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/mail", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // Writing.
 pub Message := message.Message

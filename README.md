@@ -48,4 +48,4 @@ This looks at the layout and the findings of `snacc check`, runs the tests, and 
 
 ## License
 
-[Boost Software License 1.0](LICENSE), and each directory has a copy. What you make with them is yours, and you don't have to mention us. Some samples in the `tests` directories come from others, and a page there says whose they are.
+[The Unlicense](LICENSE), and each directory has a copy. What you make with them is yours, and you don't have to mention us. Some samples in the `tests` directories come from others, and a page there says whose they are.

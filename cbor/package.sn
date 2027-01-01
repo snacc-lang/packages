@@ -15,7 +15,7 @@ use write
 
 // CBOR (RFC 8949) to and from any type.
 
-about := package.About("snacc/cbor", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/cbor", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // The name of a field or a variant, as in every format.
 pub Key := record.Key

@@ -11,7 +11,7 @@ use std.secret.Secret
 
 // ristretto255, RFC 9496: a group of a prime order, to build protocols on.
 
-about := package.About("snacc/ristretto255", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/ristretto255", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // A number modulo the order of the group.
 pub Scalar := priv (number: scalar.Scalar) {

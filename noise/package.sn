@@ -6,7 +6,7 @@ use stream
 
 // Noise, revision 34: an encrypted connection for two programs that know each other's keys.
 
-about := package.About("snacc/noise", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/noise", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // Who knows the key of whom.
 pub Pattern := handshake.Pattern

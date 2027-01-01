@@ -12,7 +12,7 @@ use std.package
 // SQLite, through the library that the system has: a database is opened below a directory, values
 // go in and rows come out as the types of the program.
 
-about := package.About("snacc/sqlite", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/sqlite", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // Opening a database.
 pub Database := database.Database

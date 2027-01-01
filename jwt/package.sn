@@ -13,7 +13,7 @@ use std.time
 // RFC 8725. The key says the algorithm, and a token that names another one is refused. There is
 // no `none`.
 
-about := package.About("snacc/jwt", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/jwt", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // A key for `HS256`, `HS384` or `HS512`.
 pub Secret := keys.Secret

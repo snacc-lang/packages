@@ -12,7 +12,7 @@ use std.unicode
 // Host names with letters of every script, as they go over the wire: `bücher.de` is
 // `xn--bcher-kva.de`. UTS 46 of Unicode 18, without its transition from IDNA2003, which is over.
 
-about := package.About("snacc/idna", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/idna", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // One label in Punycode, RFC 3492, without the `xn--` in front of it: any text in letters, digits
 // and `-`. None for more than 4096 bytes. No rule for names is looked at.

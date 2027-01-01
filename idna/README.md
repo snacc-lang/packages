@@ -72,4 +72,4 @@ test "idna" {
 
 ## License
 
-[Boost Software License 1.0](LICENSE). The tables are made from files of Unicode, under the [Unicode License v3](https://www.unicode.org/license.txt).
+[The Unlicense](LICENSE). The tables are made from files of Unicode, under the [Unicode License v3](https://www.unicode.org/license.txt).

@@ -18,7 +18,7 @@ use std.package
 // PostgreSQL over its own protocol: connections with TLS and SCRAM, statements whose values go
 // beside them, and rows that come out as the types of the program.
 
-about := package.About("snacc/postgres", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/postgres", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 // Connecting.
 pub Client := client.Client

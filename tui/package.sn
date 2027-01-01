@@ -19,7 +19,7 @@ use widgets.text
 
 // Terminal interfaces: lists, inputs and live views, drawn a frame at a time.
 
-about := package.About("snacc/tui", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+about := package.About("snacc/tui", version = "0.1.0", snacc = "0.1", license = "Unlicense")
 
 pub open := live.open
 pub Screen := live.Screen

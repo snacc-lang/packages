@@ -47,4 +47,4 @@ Replace `tzdata.zi` by the one from [data.iana.org](https://data.iana.org/time-z
 
 ## License
 
-[Boost Software License 1.0](LICENSE). `tzdata.zi` is in the public domain.
+[The Unlicense](LICENSE). `tzdata.zi` is in the public domain.
