@@ -77,3 +77,13 @@ test "the last rule goes on for ever" {
     rule("Asia/Gaza") == "EET-2EEST,M3.4.4/50,M10.4.4/50"
     rule("America/Santiago") == "<-04>4<-03>,M9.1.6/24,M4.1.6/24"
 }
+test "a name is one word, and nothing that only begins a line" {
+    for name in [
+        "Europe/Zurich 0:34:8"
+        "Europe/Zurich 0:34:8 -"
+        "Asia/Kolkata Asia/Calcutta"
+        " "
+    ] {
+        canonical(name) == None and zone(name) is None
+    }
+}

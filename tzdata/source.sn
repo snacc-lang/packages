@@ -11,6 +11,8 @@ pub Found := (eras: List(eras.Era), rules: List(eras.Rule))
 
 // The zone that a name stands for.
 pub target := (name: &str) -> Option(str) {
+    // A name is one word: with a blank in it, the start of a line or two names would match.
+    name.has(" ") => None
     text.has("\nZ {name} ") => Some(name.copy())
     // The other names stand together at the end.
     (_, links) := text.cut("\nL ")?
