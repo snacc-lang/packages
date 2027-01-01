@@ -108,5 +108,5 @@ pub(engine) new := (
     wait: Option(int)
     fresh: int
 ) -> Pool {
-    Pool(client, to, client.tasks.shared([]), tasks.Semaphore.new(most), wait, fresh)
+    Pool(client, to, client.tasks.shared([]), client.tasks.semaphore(most), wait, fresh)
 }
