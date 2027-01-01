@@ -1,4 +1,5 @@
 use cursor
+use meta
 use meta.(Meta, Text)
 use pixels.Layout
 use png.format
@@ -53,29 +54,18 @@ color_of := (code: int) -> Option(format.Color) {
 word := (from: &List(u8), start: int, end: int) -> Option((str, int)) {
     mut out: List(u8) = []
     for at in start..end {
-        from[at] == 0 => return Some((latin(&out, 0, out.len()), at + 1))
+        from[at] == 0 => return Some((meta.latin(&out, 0, out.len()), at + 1))
         out.push(from[at])
     }
     None
 }
 
-// Latin-1, which `tEXt` and `zTXt` are in, as UTF-8.
-latin := (from: &List(u8), start: int, end: int) -> str {
-    mut out: List(u8) = []
-    out.reserve(end - start)
-    for at in start..end {
-        byte := from[at]
-        if byte < 128 {
-            out.push(byte)
-        } else {
-            out.push(192 + byte / 64)
-            out.push(128 + byte % 64)
-        }
-    }
-    str.from(&out)
+// The text of an `iTXt`, which has to be UTF-8.
+utf := (from: &List(u8), start: int, end: int) -> Result(str, Problem) {
+    out := str.from(&from.slice(start, end))
+    not out.is_utf8() => Err(.Broken("an `iTXt` chunk whose text is not UTF-8"))
+    Ok(out)
 }
-
-utf := (from: &List(u8), start: int, end: int) -> str { str.from(&from.slice(start, end)) }
 
 // Reads one text chunk. `room` is how many bytes packed text may still unpack to.
 text := (
@@ -95,11 +85,11 @@ text := (
             Err(why) => Err(Broken("packed text: {why}"))
         }
     }
-    kind == "tEXt" => Ok(Text(key, latin(src, at, end)))
+    kind == "tEXt" => Ok(Text(key, meta.latin(src, at, end)))
     if kind == "zTXt" {
         if at >= end or src[at] != 0 { return Err(broken) }
         bytes := unpacked(at + 1)?
-        return Ok(Text(key, latin(&bytes, 0, bytes.len())))
+        return Ok(Text(key, meta.latin(&bytes, 0, bytes.len())))
     }
     // `iTXt`: a flag, a method, a language and the key word in that language, then the text.
     at + 2 > end => Err(broken)
@@ -111,9 +101,9 @@ text := (
         Some((_, next)) := word(src, at, end) else => return Err(broken)
         at = next
     }
-    packed == 0 => Ok(Text(key, utf(src, at, end)))
+    packed == 0 => Ok(Text(key, utf(src, at, end)?))
     bytes := unpacked(at)?
-    Ok(Text(key, utf(&bytes, 0, bytes.len())))
+    Ok(Text(key, utf(&bytes, 0, bytes.len())?))
 }
 
 // All chunks, each with its check sum. The pixels stay packed.

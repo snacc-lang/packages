@@ -178,6 +178,9 @@ describe := (out: &mut List(u8), meta: &Meta, tries: int) -> Result((), Error) {
         }
         mut data := key
         data.push(0)
+        if not text.value.is_utf8() {
+            return Err(unfit("the text `{text.key}` is not UTF-8"))
+        }
         latin(&text.value) is {
             Some(value) => {
                 // Packing pays for itself only for longer text.

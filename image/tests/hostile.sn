@@ -170,3 +170,50 @@ test "a second scan of the same component" {
     read(&file) == ""
     read(&twice).has("a second scan of a component")
 }
+
+test "`info` gives no size that no picture has" {
+    said := (file: &List(u8)) -> str {
+        image.info(file) is { Ok(_) => "", Err(why) => why.problem.str() }
+    }
+    mut bmp: List(u8) = [u8('B'), 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]
+    // -5 by 7.
+    bmp.extend(&[0xFB, 0xFF, 0xFF, 0xFF, 7, 0, 0, 0, 1, 0, 24, 0])
+    bmp.extend(&List.repeat(u8(0), 24))
+    said(&bmp) == "a picture of -5 by 7"
+    said(&"GIF89a\x00\x00\x00\x00".bytes()) == "a picture of 0 by 0"
+    said(&[u8('q'), 'o', 'i', 'f', 0, 0, 0, 0, 0, 0, 0, 1, 3, 0]) == "a picture of 0 by 1"
+    said(&"P6 3 0 255 ".bytes()) == "a picture of 3 by 0"
+}
+
+// The texts of a file, and whether each is a text at all.
+texts := (file: &List(u8)) -> List(str) {
+    got := image.info(file).expect("a picture")
+    got.meta.text.map((text) {
+        if not text.value.is_utf8() { panic("no UTF-8: {text.value.bytes()}") }
+        text.value.copy()
+    })
+}
+
+test "a comment is a text, whatever its bytes are" {
+    shade := image.Picture(1, 1, [image.Gray(u8(9))])
+    jpeg := image.print(&shade, .Jpeg())?
+    // `é` in Latin-1, then in UTF-8.
+    for comment in [[u8(0xE9)], [0xC3, 0xA9]] {
+        mut with: List(u8) = [0xFF, 0xD8, 0xFF, 0xFE, 0, u8.truncate(comment.len() + 2)]
+        with.extend(&comment)
+        with.extend(&jpeg.slice(2, jpeg.len()))
+        texts(&with) == ["é"]
+    }
+}
+
+test "an `iTXt` that is no UTF-8 is refused" {
+    file := png(&header(1, 1, 8, 0, 0), &[0, 0], &[("iTXt", [u8('k'), 0, 0, 0, 0, 0, 0xE9])])
+    read(&file).has("whose text is not UTF-8")
+}
+
+test "a text that is no UTF-8 is not written" {
+    shade := image.Picture(1, 1, [image.Gray(u8(9))])
+    wrong := image.Meta(text = [image.Text("Comment", "\xE9")])
+    got := image.print(&shade, .Png((meta = wrong.copy())))
+    got is Err(why) and why.str().has("is not UTF-8")
+}

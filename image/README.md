@@ -29,7 +29,7 @@ thumbnail := (file: &List(u8)) -> Result(List(u8)) {
 | `info(&bytes)` | sides, layout and what else the file says, without the pixels |
 | `kind(&bytes)` | the format, by the first bytes |
 
-The pixels are `Gray(T)`, `GrayAlpha(T)`, `Rgb(T)` and `Rgba(T)` with `T` being `u8` or `u16`, and any type of yours that fits `image.Pixel`. `info(..).layout` says which one loses nothing. Asking for another converts, as `converted()` does.
+The pixels are `Gray(T)`, `GrayAlpha(T)`, `Rgb(T)` and `Rgba(T)` with `T` being `u8` or `u16`, and any type of yours that fits `image.Pixel`. `info(..).layout` says which one loses nothing. `info` refuses a file that claims a side below 1. Asking for another converts, as `converted()` does.
 
 Writing never drops or rounds anything. A picture that a format cannot hold is an error that says what to do: 16 bits in a JPEG, half transparency in a GIF, more than 256 colors in a palette.
 
@@ -45,6 +45,8 @@ Writing never drops or rounds anything. A picture that a format cannot hold is a
 **Not here:** WebP and AVIF. Neither are color profiles (`iCCP` is passed over), the animation of APNG (you get its still picture), CMYK, arithmetic coded, lossless or 12-bit JPEG.
 
 PNG options are `interlaced`, `form` to store the pixels another way (such as `image.PngForm(.Indexed, 4)`), `meta` and `tries`. JPEG options are `quality`, `chroma` and `meta`. JPEG keeps `exif` and texts called `Comment`.
+
+A text of `meta` is always UTF-8. A comment of JPEG or GIF that is not is read as Latin-1, a PNG whose `iTXt` is not is refused, and so is writing a text that is not.
 
 ## Working on pictures
 

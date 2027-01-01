@@ -110,6 +110,7 @@ pub write := (
     }
     for text in comments {
         if text.key != "Comment" { return Err(unfit("GIF keeps only texts called `Comment`")) }
+        if not text.value.is_utf8() { return Err(unfit("a comment is not UTF-8")) }
         out.extend(&[0x21, 0xFE])
         mut data: List(u8) = []
         data.push_str(&text.value)

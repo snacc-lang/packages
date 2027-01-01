@@ -4,7 +4,8 @@ use jpeg.frame
 use jpeg.huffman
 use jpeg.scan
 use jpeg.sequential
-use meta.(Meta, Text)
+use meta
+use meta.Meta
 use problem.(Error, Limits, Problem)
 use std.lists
 use std.numbers
@@ -211,7 +212,7 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
         Err(from.broken("no JPEG begins like this"))
     mut tables := frame.Tables(.repeat(None), .repeat(None), .repeat(None), 0)
     mut found: Option(frame.Frame) = None
-    mut meta := Meta()
+    mut said := Meta()
     mut adobe: Option(int) = None
     mut jfif := False
     mut scans := 0
@@ -259,11 +260,11 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
         } else if code == 0xE0 and starts(src, start, end, "JFIF\x00") {
             jfif = True
         } else if code == 0xE1 and starts(src, start, end, "Exif\x00\x00") {
-            meta.exif = src.slice(start + 6, end)
+            said.exif = src.slice(start + 6, end)
         } else if code == 0xEE and starts(src, start, end, "Adobe") and end - start >= 12 {
             adobe = Some(int(src[start + 11]))
         } else if code == 0xFE {
-            meta.text.push(Text("Comment", str.from(&src.slice(start, end))))
+            said.text.push(meta.comment(&src.slice(start, end)))
         }
         if part.at > end { return Err(from.broken("a segment that is longer than it says")) }
     }
@@ -273,5 +274,5 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
             return Err(from.broken("the file ends without a scan of each component"))
         }
     }
-    Ok(File(done, meta, adobe, jfif))
+    Ok(File(done, said, adobe, jfif))
 }
