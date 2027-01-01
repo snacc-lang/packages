@@ -69,9 +69,8 @@ test "JSON Web Signature of Wycheproof" {
         [{ group.public is { Some(key) => key, None => group.private.copy() } }]
     })
     // 346 and 350: a token of PS384, and the key says PS256. 347 and 351: the key says `ES521`,
-    // which
-    // is no algorithm. 367 and 370: the same text as 357, which is valid. 372 and 373: a `?` in the
-    // Base64, and the signature is over the text without it.
+    // which is no algorithm. 367 and 370: the same text as 357, which is valid. 372 and 373: a `?`
+    // in the Base64, and the signature is over the text without it.
     found == [346, 347, 350, 351, 367, 370, 372, 373]
 }
 test "JSON Web Key of Wycheproof" {
@@ -84,6 +83,6 @@ test "JSON Web Key of Wycheproof" {
         keys
     })
     // 1 and 4 are about sets with a secret in them, which a `KeySet` leaves out: here each key is
-    // tried. 7 is a weak key of a chip (ROCA), for which nothing looks.
-    found == [1, 4, 7]
+    // tried. 7 has a weak key of a chip (ROCA), which is refused.
+    found == [1, 4]
 }
