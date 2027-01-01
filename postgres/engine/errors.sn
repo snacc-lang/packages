@@ -62,10 +62,11 @@ pub Error :=
             Server(said) => said.str()
             Io(error) => error.str()
             Tls(error) => "TLS: {error}"
-            Auth(why) => "cannot sign in: {why}"
-            Protocol(why) => "the server broke the protocol: {why}"
+            // What the server wrote or named is in these.
+            Auth(why) => "cannot sign in: {report.shown(&why)}"
+            Protocol(why) => "the server broke the protocol: {report.shown(&why)}"
             Parameter(why, sql) => "{why}{inside(&sql)}"
-            Column(why, sql) => "{why}{inside(&sql)}"
+            Column(why, sql) => "{report.shown(&why)}{inside(&sql)}"
             NoRow(sql) => "no row{inside(&sql)}"
             ManyRows(sql) => "more than one row where one was asked for{inside(&sql)}"
             Timeout(sql) => "the server took longer than the timeout{inside(&sql)}"
@@ -74,7 +75,7 @@ pub Error :=
             Busy => "the connection is in use: drop its rows first, or take another connection"
             Missed(count) =>
                 "{count} notifications were dropped: take them more often, or raise `limits.notifications`"
-            Broken(why) => "the connection is gone: {why}"
+            Broken(why) => "the connection is gone: {report.shown(&why)}"
             Config(why) => why
         }
     }
@@ -82,4 +83,16 @@ pub Error :=
 inside := (sql: &str) -> str {
     sql == "" => ""
     "\n  in: {report.shown(&sql.trim())}"
+}
+
+test "what a server wrote reaches no terminal as it is" {
+    said := "a\x1B[2J"
+    for error in [
+        Error.Auth(said.copy())
+        Error.Protocol(said.copy())
+        Error.Column(said.copy(), "")
+        Error.Broken(said.copy())
+    ] {
+        error.str().has("a\\x1b[2J") and not error.str().has("\x1B")
+    }
 }

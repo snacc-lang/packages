@@ -3,6 +3,7 @@ pub(package, engine)
 use std.big
 use std.encoding.binary
 use std.encoding.hex
+use std.numbers
 
 // `numeric` in binary: how many digits of base 10000, the weight of the first, a sign, how many
 // decimals are shown, and the digits.
@@ -20,32 +21,39 @@ pub read := (bytes: &List(u8)) -> Result(big.Decimal, str) {
     scale := int(unit(bytes, 6))
     sign != 0 and sign != negative => Err("it is NaN or infinite, which a number here is not")
     bytes.len() != 8 + 2 * count or scale > most_scale => Err("its lengths do not add up")
-    mut text: List(u8) = []
-    if sign == negative { text.push('-') }
-    text.push('0')
-    for place in 0..weight + 1 { push(&mut text, digit(bytes, count, place)?) }
-    if scale > 0 {
-        text.push('.')
-        start := text.len()
-        mut place := weight + 1
-        while text.len() - start < scale {
-            push(&mut text, digit(bytes, count, place)?)
-            place += 1
-        }
-        text.truncate(start + scale)
+    // The digits that reach the decimals shown: what stands behind them is cut off.
+    past := numbers.max(weight + 1 + (scale + 3) / 4, 0)
+    used := numbers.min(count, past)
+    mut units := whole(bytes, 0, used)?
+    // The decimal places between the last digit used and the last one shown.
+    shift := 4 * (weight + 1 - used) + scale
+    ten := big.Int.new(10)
+    if shift > 0 { units *= ten.pow(shift) }
+    if shift < 0 {
+        (quotient, _) := units.div_rem(&ten.pow(-shift)).expect("a power of ten")
+        units = quotient
     }
-    big.Decimal.parse(&str.from(&text)).ok_or("its digits are no number")
+    if sign == negative { units = units.neg() }
+    Ok(big.Decimal.from(&units, scale))
 }
 unit := (bytes: &List(u8), at: int) -> u16 { binary.read(bytes, at, binary.Big) }
-// The digit of base 10000 at a place counted from the first; one that is not sent is 0.
-digit := (bytes: &List(u8), count: int, place: int) -> Result(int, str) {
-    place < 0 or place >= count => Ok(0)
-    out := int(unit(bytes, 8 + 2 * place))
-    out > 9999 => Err("a digit is over 9999")
-    Ok(out)
-}
-push := (text: &mut List(u8), digit: int) {
-    for unit in [1000, 100, 10, 1] { text.push(u8('0' + (digit / unit) % 10)) }
+// The number that the digits of base 10000 from `from` to `to` make. Halves are multiplied with
+// each other, since one digit after the other takes the square of their count.
+whole := (bytes: &List(u8), from: int, to: int) -> Result(big.Int, str) {
+    // Four digits of base 10000 are in an `int`.
+    if to - from <= 4 {
+        mut out := 0
+        for place in from..to {
+            digit := int(unit(bytes, 8 + 2 * place))
+            if digit > 9999 { return Err("a digit is over 9999") }
+            out = out * 10_000 + digit
+        }
+        return Ok(big.Int.new(out))
+    }
+    middle := from + (to - from) / 2
+    high := whole(bytes, from, middle)?
+    low := whole(bytes, middle, to)?
+    Ok(high * big.Int.new(10_000).pow(to - middle) + low)
 }
 
 // `NaN` and the infinities, which `Decimal` does not have.
@@ -138,6 +146,20 @@ test "what is written is read again" {
         write(&big.Decimal.parse(&text)?, &mut out)?
         read(&out)?.str() == text
     }
+}
+test "a number that is long for its bytes" {
+    // 1 at the weight 32_750, which is 1 and 131_000 zeros.
+    large := read(&hex.parse("00017fee000000000001")?)?
+    large.scale() == 0 and large.units() == big.Int.new(10).pow(131_000)
+    // Digits behind the decimals shown are cut off, and those before them that are missing are 0.
+    read(&hex.parse("000200000000000200010929")?)?.str() == "1.23"
+    read(&hex.parse("000200004000000200010929")?)?.str() == "-1.23"
+    read(&hex.parse("0001fffe000000040001")?)?.str() == "0.0000"
+}
+test "a long number is not made digit by digit" {
+    // The text of each of these has 131_001 digits, and to read that takes the square of them.
+    sent := hex.parse("00017fee000000000001")?
+    for _ in 0..60 { read(&sent)?.sign() == 1 }
 }
 test "what no server may send" {
     special(&hex.parse("00000000d0000000")?) == Some(f64.inf())

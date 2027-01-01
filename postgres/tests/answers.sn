@@ -1,0 +1,124 @@
+use must
+use postgres
+use std.strings
+
+// What a connection is like after an answer that the program could not take.
+
+// One that cannot be read as asked leaves the others of its pipeline where they are.
+unread := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table paid(x int)")?
+    mut pipe := db.pipeline()
+    pipe.add("select 'no'::text from generate_series(1, 3)")?
+    pipe.add("insert into paid values (1)")?
+    {
+        mut results := pipe.send()?
+        first: Result(List(int), postgres.Error) = results.all()
+        must.that(first is Err(Column(_, _)))
+        must.that(results.exec()? == 1)
+    }
+    must.that(db.one("select count(*) from paid")? == 1)
+    // The last one, asked for in the wrong way.
+    pipe.add("select n from generate_series(1, 3) n")?
+    {
+        mut results := pipe.send()?
+        must.that(results.exec() is Err(Column(_, _)))
+    }
+    must.that(db.one("select 2")? == 2)
+    pipe.add("insert into paid values (2)")?
+    {
+        mut results := pipe.send()?
+        rows: Result(List(int), postgres.Error) = results.all()
+        must.that(rows is Err(Column(_, _)))
+    }
+    must.that(db.one("select 3")? == 3)
+    Ok(())
+}
+// `run` is for statements without rows, and refuses the others before it sends anything.
+refused := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table ran(x int)")?
+    mut pipe := db.pipeline()
+    pipe.add("insert into ran values (1)")?
+    pipe.add("select 1")?
+    must.that(pipe.run() is Err(Column(_, _)))
+    must.that(pipe.len() == 0 and db.one("select count(*) from ran")? == 0)
+    Ok(())
+}
+// What the commit says is not lost behind an answer that could not be taken.
+committed := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table alone(n int unique deferrable initially deferred)")?
+    mut pipe := db.pipeline()
+    pipe.add("insert into alone values (1)")?
+    pipe.add("insert into alone values (1) returning n")?
+    {
+        mut results := pipe.send()?
+        must.that(results.exec()? == 1)
+        must.that(results.exec() is Err(why) and why.code() == "23505")
+    }
+    must.that(db.one("select count(*) from alone")? == 0)
+    Ok(())
+}
+// A copy is no statement of a pipeline. One to the program is read and dropped.
+copied_out := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table out(x int)")?
+    mut pipe := db.pipeline()
+    pipe.add("copy (select n from generate_series(1, 3) n) to stdout")?
+    pipe.add("insert into out values (1)")?
+    {
+        mut results := pipe.send()?
+        must.that(results.exec() is Err(Parameter(_, _)))
+        must.that(results.exec()? == 1)
+    }
+    must.that(db.one("select count(*) from out")? == 1)
+    Ok(())
+}
+// One from the program cannot be ended in a pipeline: the connection is, and nothing is done.
+copied_in := (client: &postgres.Client, ann: &postgres.Options) -> Result((), postgres.Error) {
+    watch := client.open(ann.copy())?
+    watch.run("drop table if exists copied; create table copied(x int, long text)")?
+    // Alone, in front of another one, and in front of more than is sent at once.
+    for long in [0, 1, 100_000] {
+        db := client.open(ann.copy())?
+        mut pipe := db.pipeline()
+        pipe.add("insert into copied values (1, '')")?
+        pipe.add("copy copied from stdin")?
+        if long > 0 {
+            pipe.add("insert into copied values (2, $1)", &"z".repeat(long))?
+        }
+        {
+            mut results := pipe.send()?
+            must.that(results.exec()? == 1)
+            must.that(results.exec() is Err(Parameter(_, _)))
+        }
+        must.that(db.run("select 1") is Err(Broken(_)))
+        must.that(watch.one("select count(*) from copied")? == 0)
+    }
+    watch.run("drop table copied")
+}
+// The connection that a loan gets says nothing of what the one before did not take.
+lent := (client: &postgres.Client, ann: &postgres.Options) -> Result((), postgres.Error) {
+    mut tight := ann.copy()
+    tight.limits = postgres.Limits(notifications = 3)
+    pool := client.pool(tight, most = 1)
+    {
+        lease := pool.lease()?
+        db := lease.db()
+        db.listen("full")?
+        for _ in 0..5 { db.notify("full")? }
+        db.unlisten("full")?
+    }
+    lease := pool.lease()?
+    must.that(lease.db().notification(Some(0))? is None)
+    Ok(())
+}
+pub all := (
+    db: &postgres.Connection
+    client: &postgres.Client
+    ann: &postgres.Options
+) -> Result((), postgres.Error) {
+    unread(db)?
+    refused(db)?
+    committed(db)?
+    copied_out(db)?
+    copied_in(client, ann)?
+    lent(client, ann)
+}

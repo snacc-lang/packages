@@ -74,6 +74,7 @@ pub Pool := priv (
         if wire.status != 'I' and wire.simple(&"rollback") is Err(_) { return }
         wire.open = []
         wire.notes.clear()
+        wire.lost = 0
         wire.notices = []
         one := Idle(wire, held.secret(), self.client.clock.steady())
         self.idle.change_with(one, (all, back) { all.push(back) })

@@ -11,6 +11,8 @@ use std.crypto.tls
 
 // Statements that are sent together, without waiting for each answer, and answered in their order.
 // One `Sync` ends them all: outside of a transaction all of them happen or none does.
+// An answer is read to its end also when it cannot be taken as it was asked for, so that the next
+// one is the next statement's.
 
 // What is sent before the answers of it are read. Both directions fit into the buffers of the
 // system up to here, so that neither side waits for the other to read.
@@ -39,13 +41,23 @@ pub Pipeline := priv (
         queued := replace(&mut self.queued, [])
         Ok(Results(self.db, Some(held), queued, 0, 0, False, False))
     }
-    // Sends and takes all answers of statements that give no rows: how many each changed.
+    // Sends and takes all answers of statements that give no rows: how many each changed. One that
+    // gives rows is refused, and then nothing is sent.
     pub run := (&mut self) -> Result(List(int), errors.Error) {
+        if self.with_rows() is Some(sql) {
+            self.queued = []
+            return Err(errors.Column("the statement gives rows: take them with `all`", sql))
+        }
         count := self.queued.len()
         mut results := self.send()?
         mut out: List(int) = []
         for _ in 0..count { out.push(results.exec()?) }
         Ok(out)
+    }
+    // The first statement that gives rows.
+    with_rows := (&self) -> Option(str) {
+        for one in &self.queued { if one.prepared.gives { return Some(one.sql.copy()) } }
+        None
     }
 }
 pub(engine) new := (
@@ -86,7 +98,10 @@ pub Results := priv (
                     one.sql.copy()
                 ))
             }
-            wire.collect(&one.sql, &one.prepared, False)
+            out: Result(List(T), errors.Error) = wire.collect(&one.sql, &one.prepared, False)
+            // The type does not fit, and rows of it may still be to come.
+            if out is Err(Column(_, _)) { _ = wire.skip_rows(&one.sql)? }
+            out
         })
     }
     pub get(T) := (&mut self) -> Result(Option(T), errors.Error) {
@@ -152,16 +167,15 @@ pub Results := priv (
         self.taken += 1
         last := self.taken == self.queued.len()
         mut out := read(&mut held, &self.queued[place], False)
-        // The end of all of them, where the commit can fail.
-        if last and out is Ok(_) and held.ready(&self.queued[place].sql) is Err(error) {
+        // The end of all of them, where the commit can fail, whether or not the answer was taken:
+        // the statement ran. After a wire that is lost nothing is read.
+        if last and not lost(&held, &out) and held.ready(&self.queued[place].sql) is Err(error) {
             out = Err(error)
         }
         if out is Err(error) and execution.is_stale(error) {
             _ = held.cache.remove(&self.queued[place].sql)
         }
-        server := out is Err(Server(_))
-        stuck := out is Err(Io(_)) or out is Err(Protocol(_)) or out is Err(Broken(_))
-        if server or stuck {
+        if out is Err(Server(_)) or lost(&held, &out) {
             // The server skips what follows until it is told that this was all.
             self.failed = True
             if not self.synced {
@@ -193,6 +207,11 @@ pub Results := priv (
             }
         }
     }
+}
+
+// Whether nothing more of the answers can be told apart.
+lost(T) := (wire: &wire.Wire(link.Link), out: &Result(T, errors.Error)) -> bool {
+    wire.broken is Some(_) or out is Err(Io(_)) or out is Err(Protocol(_)) or out is Err(Broken(_))
 }
 
 wire.Wire(S: tls.Transport) {

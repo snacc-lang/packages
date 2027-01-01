@@ -70,6 +70,7 @@ Parameters are one value or a tuple, by place: `&7`, `&(7, "a")`. A row is a val
 - **TLS is on, and the certificate is checked.** Give the client the roots that vouch for the server. `tls = .Off` (`sslmode=disable`) turns TLS off; there is no mode that encrypts without checking.
 - **Passwords go by SCRAM-SHA-256**, bound to the certificate where the server offers it. MD5 is refused, and so is a server that asks for the password as it is unless you say `cleartext = True`.
 - **One call at a time.** While rows are read or a pipeline is answered, another call is `Error.Busy`.
+- **A pipeline reads each answer to its end**, also one that cannot be taken as asked, such as `exec` on a statement with rows: that statement ran, and so do the others. `run` refuses statements with rows before it sends anything, where it used to send them first. A `copy from stdin` in a pipeline closes the connection, and none of its statements is done.
 - **A transaction that is dropped is rolled back.** Commit with `commit`.
 - **Nothing reconnects by itself.** After a broken connection every call says so. A pool throws it away and makes a new one.
 - **A pool keeps what a session set.** `set` and `listen` stay for whoever comes next.
@@ -77,6 +78,8 @@ Parameters are one value or a tuple, by place: `&7`, `&(7, "a")`. A row is a val
 - The password is sent as its bytes, without the normalisation (SASLprep) that libpq applies to some non-ASCII ones.
 
 ## Errors
+
+An address with an `@` beyond the one behind the user and password is refused, also in the query: write it `%40` there. Earlier versions took it.
 
 What the server refuses is `Error.Server(report)`, with `code` (the SQLSTATE), `message`, `detail`, `hint`, `constraint` and the place in the statement. Printed, it looks like a compiler error:
 

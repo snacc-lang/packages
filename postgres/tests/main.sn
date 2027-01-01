@@ -1,3 +1,4 @@
+use answers
 use flows
 use hostile
 use postgres
@@ -36,6 +37,8 @@ main := (sys: System) -> Result {
     sys.stdout.print("types: done")
     flows.all(&db, &client, &ann)?
     sys.stdout.print("statements: done")
+    answers.all(&db, &client, &ann)?
+    sys.stdout.print("answers that are not taken: done")
     use_pool.all(&sys.tasks, &sys.clock, &client, &ann)?
     sys.stdout.print("pool and tasks: done")
     // The server itself goes away and comes back.

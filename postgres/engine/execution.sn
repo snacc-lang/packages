@@ -73,15 +73,45 @@ wire.Wire(S: tls.Transport) {
             return Err(error)
         }
         if frame.tag == 'G' {
+            if not end {
+                // While it copies the server takes what follows for data, or ignores it: how many
+                // times it will say that it is ready is not known. Leaving undoes all of it.
+                self.leave("this statement was not run as a copy")
+                why :=
+                    "a `copy from stdin` cannot be in a pipeline: the connection is closed, and none of its statements was done"
+                return Err(errors.Parameter(why, sql.copy()))
+            }
             self.fail_copy("this statement was not run as a copy")?
             _ = self.ready(sql)
             return Err(errors.Parameter("a `copy from stdin` is run with `copy_in`", sql.copy()))
         }
         if frame.tag == 'H' {
-            _ = self.ready(sql)
+            // A pipeline goes on with the next statement, so this one is read to its end.
+            if end { _ = self.ready(sql) } else { self.discard(sql)? }
             return Err(errors.Parameter("a `copy to stdout` is run with `copy_out`", sql.copy()))
         }
         Err(self.unexpected(frame.tag))
+    }
+    // Reads the data of a `copy to stdout` that nobody takes.
+    discard := (&mut self, sql: &str) -> Result((), errors.Error) {
+        while {
+            frame := self.next()?
+            if frame.tag == 'd' or frame.tag == 'c' { continue }
+            if frame.tag == 'C' { return Ok(()) }
+            if frame.tag == 'E' { return Err(self.failed(&frame, sql)) }
+            return Err(self.unexpected(frame.tag))
+        }
+    }
+    // Ends a connection whose answers can no longer be told apart, and says goodbye so that the
+    // server does not wait in a copy.
+    leave := (&mut self, why: str) {
+        self.out.begin('f')
+        self.out.text(&why)
+        self.out.end()
+        self.out.empty('X')
+        // It is closed either way.
+        _ = self.flush()
+        self.spoil(&why)
     }
     // Where the values of a `DataRow` are.
     pub(engine) cells := (
