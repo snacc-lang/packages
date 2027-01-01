@@ -1,0 +1,101 @@
+use address
+use fold
+use problem.MessageError
+use std.strings
+
+// A message as servers pass it on: its bytes, and beside them who sends it and who gets it.
+
+pub Outgoing := priv (by: Option(address.Address), to: List(address.Address), all: List(u8)) {
+    // Of a whole message that was written elsewhere. Its lines end with CRLF, which `mail.crlf`
+    // does, and have at most 998 bytes. With `None` nobody is told when it cannot be delivered.
+    pub from := (
+        sender: Option(address.Address)
+        to: List(address.Address)
+        bytes: List(u8)
+    ) -> Result(Outgoing, MessageError) {
+        to.len() == 0 => Err(Nobody)
+        checked(&bytes)?
+        Ok(Outgoing(sender, address.unique(&to), bytes))
+    }
+    pub(message, dkim) made := (
+        sender: address.Address
+        to: List(address.Address)
+        bytes: List(u8)
+    ) -> Outgoing {
+        Outgoing(Some(sender), to, bytes)
+    }
+    // The message with its headers.
+    pub bytes := (&self) -> &List(u8) { &self.all }
+    // Who is told when it cannot be delivered.
+    pub sender := (&self) -> Option(address.Address) { self.by.copy() }
+    pub recipients := (&self) -> &List(address.Address) { &self.to }
+    // The same message with another one who is told, such as an address for each recipient.
+    pub with_sender := (&self, sender: Option(address.Address)) -> Outgoing {
+        Outgoing(sender, self.to.copy(), self.all.copy())
+    }
+    // Headers in front of those that are there.
+    pub(dkim) behind := (&self, head: List(u8)) -> Outgoing {
+        mut all := head
+        all.extend!(&self.all)
+        Outgoing(self.by.copy(), self.to.copy(), all)
+    }
+    // Whether only a server with SMTPUTF8 can have it: an address or a header is not ASCII.
+    pub is_utf8 := (&self) -> bool {
+        self.by is Some(one) and not one.is_ascii() => True
+        for one in &self.to { if not one.is_ascii() { return True } }
+        for i in 0..self.all.len() {
+            if self.all[i] > 127 { return True }
+            // The first empty line.
+            if self.all[i] == '\n' and self.all.get(i + 1) == Some('\r') { return False }
+        }
+        False
+    }
+    // Whether some byte is not ASCII, which needs a server with 8BITMIME.
+    pub is_wide := (&self) -> bool {
+        for c in &self.all { if c > 127 { return True } }
+        False
+    }
+    // How long it is and for whom, without what it says.
+    pub str := (&self) -> str { "a message of {self.all.len()} bytes for {self.to.len()}" }
+}
+checked := (bytes: &List(u8)) -> Result((), MessageError) {
+    mut line := 1
+    mut from := 0
+    bytes.len() == 0 or bytes[0] == '\r' => Err(Content("a message begins with a header", 1))
+    for i in 0..bytes.len() {
+        c := bytes[i]
+        if c == 0 { return Err(Content("there is a zero byte, which mail cannot have", line)) }
+        alone := (c == '\n' and (i == 0 or bytes[i - 1] != '\r'))
+            or (c == '\r' and bytes.get(i + 1) != Some('\n'))
+        if alone { return Err(Content("the line does not end with CRLF: use `mail.crlf`", line)) }
+        if c == '\n' {
+            if i - 1 - from > fold.limit {
+                return Err(Content("it has more than {fold.limit} bytes", line))
+            }
+            from = i + 1
+            line += 1
+        }
+    }
+    bytes.len() - from > fold.limit => Err(Content("it has more than {fold.limit} bytes", line))
+    Ok(())
+}
+
+test "a message from elsewhere" {
+    to := [address.Address.parse("a@b")?]
+    take := (text: str) -> str {
+        Outgoing.from(None, to.copy(), text.bytes()) is {
+            Ok(one) => one.str()
+            Err(why) => why.str()
+        }
+    }
+    take("A: b\r\n\r\nhi") == "a message of 10 bytes for 1"
+    take("A: b\n\nhi").starts_with("line 1: the line does not end with CRLF")
+    take("A: b\r\nc\rd").starts_with("line 2")
+    take("A: {"x".repeat(1000)}").has("more than 998")
+    take("A: b\r\n\r\n\x00").starts_with("line 3: there is a zero byte")
+    take("").has("begins with a header")
+    Outgoing.from(None, [], "A: b".bytes()) == Err(MessageError.Nobody)
+    wide := Outgoing.from(None, to.copy(), "A: b\r\n\r\n\xC3\xA9".bytes())?
+    wide.is_wide() and not wide.is_utf8()
+    Outgoing.from(None, to.copy(), "A: \xC3\xA9\r\n\r\nx".bytes())?.is_utf8()
+}

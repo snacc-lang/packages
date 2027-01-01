@@ -1,0 +1,214 @@
+use address
+use charsets
+use fold
+use problem
+use scan
+use std.lists
+use std.maps
+use std.numbers
+use std.sort
+use std.strings
+use transfer
+use words
+
+// `; name=value` behind a media type or a disposition, RFC 2045, 5.1, and in every script, RFC
+// 2231.
+
+pub Param := (name: str, value: str)
+
+// One as it is written: `name*3*=value` has the place 3 and is `coded`.
+Part := (name: str, place: int, coded: bool, value: str)
+// The places of `name=` and of `name*=`.
+plain := -2
+whole := -1
+
+// All of them, of a header from its first `;` on. Names are in lower case, and the first of two
+// with one name counts.
+pub read := (raw: &str) -> List(Param) {
+    mut parts: List(Part) = []
+    mut at := 0
+    while at < raw.len() {
+        // What stands in front of the `=`, if there is one before the next `;`.
+        Some(sign) := raw.find_by((c) { c == '=' or c == ';' }, at) else => break
+        if raw[sign] == ';' {
+            at = sign + 1
+            continue
+        }
+        name := raw.view(at, sign).trim().lower()
+        mut from := sign + 1
+        while from < raw.len() and raw[from].is_space() { from += 1 }
+        if raw.get(from) == Some('"') {
+            (value, end, _) := scan.quoted(raw, from)
+            push(&mut parts, &name, value)
+            at = raw.find(";", end).or(raw.len())
+        } else {
+            end := raw.find(";", from).or(raw.len())
+            push(&mut parts, &name, bare(raw.view(from, end)))
+            at = end
+        }
+    }
+    joined(parts)
+}
+// A value without quotes, which ends in front of a comment.
+bare := (text: &str) -> str {
+    for at in 1..text.len() {
+        if text[at] == '(' and text[at - 1].is_space() { return text.view(0, at).trim() }
+    }
+    text.trim()
+}
+push := (parts: &mut List(Part), name: &str, value: str) {
+    if name == "" { return }
+    (base, coded) := name.strip_suffix("*") is {
+        Some(rest) => (rest.copy(), True)
+        None => (name.copy(), False)
+    }
+    if base.cut_last("*") is Some((first, digits))
+            and digits.len() < 5
+            and int.parse(digits) is Some(place)
+            and place >= 0 {
+        parts.push!(Part(first, place, coded, value))
+        return
+    }
+    parts.push!(Part(base, { coded => whole, plain }, coded, value))
+}
+// Each name with its value. One in every script goes before its parts, and those before a plain
+// one.
+joined := (parts: List(Part)) -> List(Param) {
+    mut out: List(Param) = []
+    for (name, all) in maps.group(&parts, (one) { one.name }).pairs() {
+        first := (place: int) -> Option(Part) {
+            Some(all.get(all.find((one) { one.place == place })?)?.copy())
+        }
+        value := {
+            first(whole) is Some(one) => extended(&[one])
+            first(0) is Some(_) => extended(&all.sorted_on((one) { one.place }))
+            first(plain) is Some(one) => words.read(&one.value)
+            // Only later parts of something that never began.
+            extended(&all.sorted_on((one) { one.place }))
+        }
+        out.push!(Param(name.copy(), value))
+    }
+    out
+}
+// The parts from the first on, up to one that is missing. The first says the character set.
+extended := (parts: &List(Part)) -> str {
+    mut bytes: List(u8) = []
+    mut charset: Option(charsets.Charset) = None
+    mut next := numbers.max(parts[0].place, 0)
+    for one in parts {
+        if one.place > next { break }
+        if one.place >= 0 and one.place < next { continue }
+        mut text := one.value.view(0, one.value.len())
+        if one.coded
+                and charset is None
+                and bytes.len() == 0
+                and text.cut("'") is Some((name, rest))
+                and rest.cut("'") is Some((_, value)) {
+            charset = charsets.Charset.find(name)
+            text = value
+        }
+        if one.coded { percent(text, &mut bytes) } else { bytes.push_str!(text) }
+        next += 1
+    }
+    (text, _) := charset.or(.Utf8).read(&bytes)
+    words.clean(&text)
+}
+percent := (text: &str, out: &mut List(u8)) {
+    mut at := 0
+    while at < text.len() {
+        if text[at] == '%' and transfer.pair(text, at + 1) is Some(byte) {
+            out.push!(byte)
+            at += 3
+        } else {
+            out.push!(text[at])
+            at += 1
+        }
+    }
+}
+
+// The longest value that stands in quotes and not in parts.
+short := 60
+// Writes `; name=value` in ASCII. A value of another script, or a long one, goes in parts.
+pub write := (to: &mut fold.Writer, name: &str, value: &str) {
+    to.join!(";")
+    is_plain := problem.is_printable(value) and not value.has("=?")
+    if value != "" and value.find_by((c) { not is_token(c) }) is None and value.len() <= short {
+        to.word!("{name}={value}")
+        return
+    }
+    if is_plain and value.len() <= short {
+        to.word!("{name}={address.quote(value)}")
+        return
+    }
+    mut parts: List(str) = []
+    mut held: List(u8) = []
+    for one in value.chars() {
+        mut more: List(u8) = []
+        for i in 0..one.len() {
+            c := one[i]
+            if c.is_letter() or c.is_digit() or c.is_in("-._~") {
+                more.push!(c)
+            } else {
+                more.push!('%')
+                more.push!(transfer.hex[int(c / 16)])
+                more.push!(transfer.hex[int(c % 16)])
+            }
+        }
+        if held.len() + more.len() > 50 {
+            parts.push!(str.from(&held))
+            held = []
+        }
+        held.extend!(&more)
+    }
+    parts.push!(str.from(&held))
+    if parts.len() == 1 {
+        to.word!("{name}*=utf-8''{parts[0]}")
+        return
+    }
+    for i in 0..parts.len() {
+        if i > 0 { to.join!(";") }
+        to.word!("{name}*{i}*={ i == 0 => "utf-8''", "" }{parts[i]}")
+    }
+}
+// RFC 2045, 5.1.
+pub is_token := (c: u8) -> bool { c > ' ' and c < 127 and not c.is_in("()<>@,;:\\\"/[]?=") }
+
+test "parameters that are read" {
+    read_one := (text: str, name: str) -> str {
+        for one in read(&text) { if one.name == name { return one.value } }
+        "none"
+    }
+    read_one("; charset=utf-8", "charset") == "utf-8"
+    read_one("; Charset = \"utf-8\" ; x=y", "charset") == "utf-8"
+    read_one("; charset=us-ascii (Plain; text)", "charset") == "us-ascii"
+    read_one("; name=my file (1).pdf", "name") == "my file"
+    read_one("; name=\"a;b=\\\"c\"; x=1", "name") == "a;b=\"c"
+    read_one("; name=\"a;b\"; x=1", "x") == "1"
+    read_one("; name=\"=?utf-8?q?caf=C3=A9?=\"", "name") == "café"
+    read_one("; filename*=iso-8859-1'en'caf%E9", "filename") == "café"
+    read_one("; filename=cafe; filename*=utf-8''caf%C3%A9", "filename") == "café"
+    read_one("; n*1*=%A9x; n*2=\"%y\"; n*0*=utf-8''caf%C3; n*4=z", "n") == "caféx%y"
+    read_one("; n*0=a; n*1=b", "n") == "ab"
+    read_one("; n*1=b", "n") == "b"
+    read_one("; n=a\r\n b", "n") == "a b"
+    read_one("; filename*=utf-8''a%0D%0Ab", "filename") == "a\xEF\xBF\xBD\xEF\xBF\xBDb"
+    read_one("; boundary=a; boundary=b", "boundary") == "a"
+    read_one(";;; =x; y; z=", "z") == ""
+}
+test "parameters that are written" {
+    write_one := (value: str) -> str {
+        mut to := fold.Writer.new()
+        to.begin!("Content-Disposition")
+        to.word!("attachment")
+        write(&mut to, "filename", &value)
+        str.from(&to.out).slice(20, to.out.len())
+    }
+    write_one("a.pdf") == " attachment; filename=a.pdf"
+    write_one("a b.pdf") == " attachment; filename=\"a b.pdf\""
+    write_one("é.pdf") == " attachment; filename*=utf-8''%C3%A9.pdf"
+    for value in ["日本語の報告書.pdf".repeat(5), "x".repeat(300), "a\"b\\", "", "=?x?= a", "%41'"] {
+        text := write_one(value.copy())
+        fold.longest(&text.bytes()) <= fold.most
+        read(text.slice(12, text.len()))[0] == Param("filename", value)
+    }
+}

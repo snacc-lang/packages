@@ -1,0 +1,209 @@
+pub(package, smtp)
+
+use address
+use message
+use outgoing
+use smtp.errors.SendError
+use smtp.fake
+use smtp.options
+use std.encoding.base64
+use std.lists
+use std.strings
+use std.testing
+use std.time
+
+// The tests of sending, all in memory.
+
+letter := (to: List(str), text: str) -> outgoing.Outgoing {
+    mut all: List(address.Address) = []
+    for one in to { all.push!(address.Address.parse(&one).expect("an address")) }
+    it := message.Message(
+        address.Address.parse("ann@a.org").expect("one")
+        to = all
+        text = Some(text)
+        id = Some("1@a")
+    )
+    it.outgoing(&testing.entropy(1), &testing.clock(0)).expect("a message")
+}
+at := (tls: options.Tls, login: Option(options.Login) = None) -> options.Options {
+    options.Options("mail.test", tls = tls, login = login)
+}
+ann := options.Login.Password("ann", "s3cret")
+// Sends one to bob and says what came of it.
+sent := (it: fake.Server, to: options.Options) -> (str, List(str)) {
+    (out, heard) := it.with(to, (one) {
+        mut wire := one
+        receipt := wire.send!(&letter(["bob@b.org"], "hi"))?
+        wire.close()?
+        Ok(receipt.reply.str())
+    })
+    (out is { Ok(text) => text, Err(why) => why.str() }, heard)
+}
+
+test "one message in the open" {
+    (said, heard) := sent(fake.Server(), at(.Off))
+    said == "250 2.0.0 fine"
+    heard.slice(0, 5) == [
+        "(connect)"
+        "EHLO [127.0.0.1]"
+        "MAIL FROM:<ann@a.org> SIZE=187"
+        "RCPT TO:<bob@b.org>"
+        "DATA"
+    ]
+    heard.slice(heard.len() - 4, heard.len()) == ["", "hi", ".", "QUIT"]
+}
+test "TLS from the start, and after STARTTLS" {
+    (one, heard) := sent(fake.Server(tls = .Implicit), at(.Implicit, Some(ann)))
+    one == "250 2.0.0 fine" and heard.all((line) { line.starts_with("*") })
+    heard.has(&"*AUTH PLAIN {base64.print(&"\x00ann\x00s3cret".bytes())}")
+    (two, later) := sent(fake.Server(tls = .Starttls), at(.Starttls, Some(ann)))
+    two == "250 2.0.0 fine"
+        and later.slice(0, 4) == [
+            "(connect)"
+            "EHLO [127.0.0.1]"
+            "STARTTLS"
+            "*EHLO [127.0.0.1]"
+        ]
+    later.slice(3, later.len()).all((line) { line.starts_with("*") })
+}
+test "never on without TLS" {
+    // Somebody cut the word out, or answered in place of the server.
+    (none, heard) := sent(fake.Server(), at(.Starttls, Some(ann)))
+    none.has("has no STARTTLS") and heard == ["(connect)", "EHLO [127.0.0.1]"]
+    (no, refused) := sent(
+        fake.Server(tls = .Starttls, says = [("STARTTLS", "454 4.7.0 no TLS")])
+        at(.Starttls)
+    )
+    no == "the server refused STARTTLS: 454 4.7.0 no TLS" and refused.len() == 3
+    // Lines behind the answer would count as said under TLS.
+    injected := fake.Server(tls = .Starttls, says = [("STARTTLS", "220 go\r\n250 AUTH PLAIN")])
+    (more, _) := sent(injected, at(.Starttls))
+    more.has("before TLS began")
+    mut other := at(.Starttls)
+    other.host = "mail.other"
+    (wrong, _) := sent(fake.Server(tls = .Starttls), other)
+    wrong.starts_with("TLS: ")
+}
+test "a login" {
+    way := (can: str, login: options.Login, says: List((str, str))) -> (str, List(str)) {
+        sent(
+            fake.Server(tls = .Implicit, can = [can], says = says, lock = "")
+            at(.Implicit, Some(login))
+        )
+    }
+    (one, heard) := way("AUTH LOGIN", ann, [
+        ("AUTH", "334 VXNlcg==")
+        ("YW5u", "334 UGFzcw==")
+        ("czNjcmV0", "235 in")
+    ])
+    one == "250 2.0.0 fine" and heard.slice(2, 5) == ["AUTH LOGIN", "YW5u", "czNjcmV0"]
+    token := options.Login.Token("ann", "t0ken")
+    (two, later) := way("AUTH XOAUTH2", token, [])
+    two == "250 2.0.0 fine"
+    later[2] == "AUTH XOAUTH2 {base64.print(&"user=ann\x01auth=Bearer t0ken\x01\x01".bytes())}"
+    detail := base64.print(&"\{\"status\":\"401\"\}".bytes())
+    (bad, last) := way("AUTH XOAUTH2", token, [("AUTH", "334 {detail}"), ("", "535 5.7.8 no")])
+    bad == "cannot sign in: 535 5.7.8 no (\{\"status\":\"401\"\})" and last.last() == Some(&"")
+    (no, _) := way("AUTH PLAIN", ann, [("AUTH", "535 5.7.8 wrong")])
+    no == "cannot sign in: 535 5.7.8 wrong"
+    (none, _) := way("AUTH CRAM-MD5", ann, [])
+    none == "the server has no AUTH PLAIN or LOGIN: it has CRAM-MD5"
+    // More than a line holds.
+    long := options.Login.Token("ann", "x".repeat(600))
+    (fine, all) := way("AUTH XOAUTH2", long, [("AUTH", "334 "), ("dXNlcj", "235 in")])
+    fine == "250 2.0.0 fine" and all[2] == "AUTH XOAUTH2"
+    (open, _) := sent(fake.Server(), at(.Off, Some(ann)))
+    open.has("everybody to read")
+}
+test "some who get it are refused" {
+    to := ["a@b.org", "b@b.org", "c@b.org"]
+    no := [("RCPT TO:<b@", "550 5.1.1 nobody")]
+    for can in [["PIPELINING"], ["X"]] {
+        (out, heard) := fake.Server(can = can.copy(), says = no.copy()).with(at(.Off), (one) {
+            mut wire := one
+            first := wire.send!(&letter(to.copy(), "one"))
+            // The connection still works.
+            _ = wire.send!(&letter(["d@b.org"], "two"))?
+            Ok(first is { Ok(_) => "sent", Err(why) => why.str() })
+        })
+        out? == "nothing was sent, since the server refused 1 of those who get it: b@b.org: 550 5.1.1 nobody"
+        heard.has("RSET") and not heard.has("one") and heard.has("two")
+        (some, got) := fake.Server(can = can.copy(), says = no.copy()).with(at(.Off), (one) {
+            mut wire := one
+            wire.send!(&letter(to.copy(), "one"), partial = True)
+        })
+        some?.refused.map((one) { one.to.spec() }) == ["b@b.org"] and got.has("one")
+    }
+    all := fake.Server(says = [
+        ("RCPT", "450 4.2.1 later")
+        ("RCPT", "450 4.2.1 later")
+        ("RCPT", "550 no")
+    ])
+    (none, heard) := all.with(at(.Off), (one) {
+        mut wire := one
+        wire.send!(&letter(to.copy(), "one"), partial = True)
+    })
+    none is Err(why) and why.is_temporary() and why is Recipients(each) and each.len() == 3
+    not heard.has("DATA")
+}
+test "a server that says no, or hangs up" {
+    said := (line: str, answer: str) -> str {
+        (said, _) := sent(fake.Server(says = [(line, answer)]), at(.Off))
+        said
+    }
+    said("(connect)", "554 go away") == "the server refused the connection: 554 go away"
+    said("MAIL", "451 4.3.0 later") == "the server refused MAIL: 451 4.3.0 later"
+    said("DATA", "554 5.5.1 no") == "the server refused DATA: 554 5.5.1 no"
+    said(".", "552 5.3.4 too large") == "the server refused the message: 552 5.3.4 too large"
+    said("DATA", "250 what").has("broke the protocol")
+        and said("MAIL", "what").has("it said `what`")
+    said("RCPT", "250-a\r\n251 b").has("codes 250 and 251")
+    said("RCPT", "") == "the connection is gone: the server closed the connection after RCPT"
+    said("RCPT", "...") == "no answer to RCPT came in time"
+    said(".", "").has("may have arrived or not") and said(".", "...").has("may have arrived or not")
+    said("RCPT", "250-{"x".repeat(200_000)}").has("more than 100000 bytes")
+    said("EHLO", "502 what") == "250 2.0.0 fine"
+    said("MAIL", "421 4.3.2 closing") == "the server refused MAIL: 421 4.3.2 closing"
+}
+test "what the server cannot do" {
+    send := (can: str, it: outgoing.Outgoing) -> (str, List(str)) {
+        (out, heard) := fake.Server(can = [can]).with(at(.Off), (one) {
+            mut wire := one
+            wire.send!(&it)
+        })
+        (out is { Ok(_) => "sent", Err(why) => why.str() }, heard)
+    }
+    (size, none) := send("SIZE 100", letter(["a@b"], "x"))
+    size.has("takes at most 100") and none.len() == 2
+    (utf8, _) := send("8BITMIME", letter(["a@b\xC3\xBC.org"], "x"))
+    utf8.has("SMTPUTF8") and utf8.has("idna")
+    wide := outgoing.Outgoing.from(
+        None
+        [address.Address.parse("a@b")?]
+        "A: b\r\n\r\n\xC3\xBC".bytes()
+    )?
+    (eight, _) := send("SMTPUTF8", wide.copy())
+    eight.has("8BITMIME")
+    (fine, heard) := send("8BITMIME", wide)
+    fine == "sent" and heard[2] == "MAIL FROM:<> BODY=8BITMIME" and heard.has("\xC3\xBC")
+}
+test "dots, and a text of many pieces" {
+    lines := ".\r\n..\r\n.a\r\na.\r\n{"{".".repeat(70)}\r\n".repeat(3000)}end."
+    (out, heard) := fake.Server().with(at(.Off), (one) {
+        mut wire := one
+        _ = wire.send!(&letter(["a@b"], lines.copy()))?
+        wire.check!()?
+        wire.close()
+    })
+    out == Ok(())
+    from := heard.find((line) { line == "" })?
+    to := heard.find((line) { line == "." })?
+    body := heard.slice(from + 1, to).map((line) { line.strip_prefix(".").or(&line).copy() })
+    body.join("\r\n") == lines
+}
+test "a slow server" {
+    mut to := at(.Off)
+    to.timeout = time.second
+    (said, _) := sent(fake.Server(says = [("(connect)", "...")]), to)
+    said == "no answer to the connection came in time"
+}

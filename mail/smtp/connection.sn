@@ -1,0 +1,303 @@
+pub(package, smtp)
+
+use outgoing
+use smtp.errors
+use smtp.errors.SendError
+use smtp.features
+use smtp.options
+use smtp.reply
+use smtp.wire
+use std.crypto.tls
+use std.crypto.x509
+use std.encoding.base64
+use std.lists
+use std.numbers
+use std.random
+use std.strings
+use std.time
+
+// A conversation with a server: who it is, who we are, and then one message after another.
+
+// What became of a message that the server took.
+pub Receipt := (
+    // What it said, which often has the name that the message has in its log.
+    reply: reply.Reply
+    // Those who do not get it, which only `partial` allows.
+    refused: List(errors.Refused)
+)
+
+pub Connection(S: tls.Transport) := priv (
+    wire: wire.Wire(S)
+    options: options.Options
+    can: features.Features
+) {
+    // Whether the connection is encrypted.
+    pub is_secure := (&self) -> bool { self.wire.is_secure() }
+    // Whether it cannot send anymore, and a new one is needed.
+    pub is_broken := (&self) -> bool { self.wire.is_broken() }
+    // What the server can do.
+    pub features := (&self) -> features.Features { self.can.copy() }
+
+    // Sends one message. When the server refuses one of those who get it, nobody does, and the
+    // error says who it is. With `partial` the others get it, and the receipt says who does not.
+    // After an error another message can go out, unless `is_broken`.
+    pub send! := (
+        &mut self
+        it: &outgoing.Outgoing
+        partial: bool = False
+    ) -> Result(Receipt, SendError) {
+        tail := self.needs(it)?
+        refused := self.envelope!(it, &tail)?
+        if refused.len() > 0 and (not partial or refused.len() == it.recipients().len()) {
+            self.reset!()?
+            return Err(Recipients(refused))
+        }
+        self.wire.say!("DATA", "DATA")?
+        ready := self.wire.reply!("DATA")?
+        if ready.code != 354 {
+            if ready.code / 100 < 4 { return Err(self.wire.refuse!("it said {ready} to DATA")) }
+            self.reset!()?
+            return Err(Rejected("DATA", ready))
+        }
+        self.text!(it.bytes())?
+        // From here on nobody knows what the server has.
+        self.wire.wait!(self.options.patience)?
+        done := self.end!().map_err((why) { SendError.Unsure(why.str()) })?
+        if not self.wire.is_broken() { self.wire.wait!(self.options.timeout)? }
+        done.code / 100 == 2 => Ok(Receipt(done, refused))
+        done.code / 100 == 3 => Err(Unsure("the server said {done}"))
+        Err(Rejected("the message", done))
+    }
+    // Asks whether the server is still there, for a connection that was idle.
+    pub check! := (&mut self) -> Result((), SendError) { self.ask!("NOOP", "NOOP") }
+    // Says goodbye. What was sent before stays so, whatever comes of this.
+    pub close := (self) -> Result((), SendError) {
+        mut it := self
+        it.wire.is_broken() => Ok(())
+        it.ask!("QUIT", "QUIT")
+    }
+
+    // What stands behind `MAIL`, or what the server would need for this message and has not.
+    needs := (&self, it: &outgoing.Outgoing) -> Result(str, SendError) {
+        size := it.bytes().len()
+        self.can.size is Some(most) and size > most => Err(TooLarge(size, most))
+        (is_utf8, is_wide) := (it.is_utf8(), it.is_wide())
+        is_utf8 and not self.can.utf8 => Err(Lacks(
+            "SMTPUTF8"
+            "an address or a header is not ASCII. A domain can be, with `idna.to_ascii`"
+        ))
+        is_wide and not self.can.wide =>
+            Err(Lacks("8BITMIME", "the text is not ASCII, and is sent as it is"))
+        mut tail := ""
+        if self.can.size is Some(_) { tail = " SIZE={size}" }
+        if is_wide { tail = "{tail} BODY=8BITMIME" }
+        if is_utf8 { tail = "{tail} SMTPUTF8" }
+        Ok(tail)
+    }
+    // Who sends it and who gets it: those that the server refused. With pipelining a hundred
+    // lines go out at once, RFC 2920, which both sides have room for.
+    envelope! := (
+        &mut self
+        it: &outgoing.Outgoing
+        tail: &str
+    ) -> Result(List(errors.Refused), SendError) {
+        sender := { it.sender() is Some(one) => one.spec(), "" }
+        mut lines := ["MAIL FROM:<{sender}>{tail}"]
+        for one in it.recipients() { lines.push!("RCPT TO:<{one.spec()}>") }
+        step := { self.can.pipelining => 100, 1 }
+        mut refused: List(errors.Refused) = []
+        mut at := 0
+        while at < lines.len() {
+            end := numbers.min(at + step, lines.len())
+            self.wire.send!(&"{lines.slice(at, end).join("\r\n")}\r\n".bytes(), "the envelope")?
+            mut no: Option(reply.Reply) = None
+            for i in at..end {
+                name := { i == 0 => "MAIL", "RCPT" }
+                said := self.wire.reply!(name)?
+                // It hangs up, and says nothing to the lines behind this one.
+                if self.wire.is_broken() { return Err(Rejected(name, said)) }
+                if said.code / 100 == 3 {
+                    return Err(self.wire.refuse!("it said {said} to {name}"))
+                }
+                if said.code / 100 == 2 { continue }
+                if i == 0 {
+                    no = Some(said)
+                } else {
+                    refused.push!(errors.Refused(it.recipients()[i - 1].copy(), said))
+                }
+            }
+            if no is Some(said) {
+                self.reset!()?
+                return Err(Rejected("MAIL", said.copy()))
+            }
+            at = end
+        }
+        Ok(refused)
+    }
+    // The lines, with a dot more in front of each that begins with one.
+    text! := (&mut self, bytes: &List(u8)) -> Result((), SendError) {
+        mut part: List(u8) = []
+        mut from := 0
+        for i in 0..bytes.len() {
+            if bytes[i] == '.' and (i == 0 or bytes[i - 1] == '\n') {
+                part.extend_slice!(bytes, from, i)
+                part.push!('.')
+                from = i
+            }
+            if i - from + part.len() >= 65_536 {
+                part.extend_slice!(bytes, from, i)
+                from = i
+                self.wire.send!(&part, "the message")?
+                part.truncate!(0)
+            }
+        }
+        part.extend_slice!(bytes, from, bytes.len())
+        if not str.from(&part).ends_with("\r\n") { part.push_str!("\r\n") }
+        self.wire.send!(&part, "the message")
+    }
+    end! := (&mut self) -> Result(reply.Reply, SendError) {
+        self.wire.send!(&".\r\n".bytes(), "the message")?
+        self.wire.reply!("the message")
+    }
+    // Back to where a message can begin. A connection that is gone stays so, and the error that
+    // led here says more.
+    reset! := (&mut self) -> Result((), SendError) {
+        self.wire.is_broken() => Ok(())
+        self.ask!("RSET", "RSET")
+    }
+    ask! := (&mut self, line: &str, step: &str) -> Result((), SendError) {
+        self.wire.say!(line, step)?
+        said := self.wire.reply!(step)?
+        said.code / 100 == 2 => Ok(())
+        Err(Rejected(step.copy(), said))
+    }
+
+    // How a conversation begins.
+    greet! := (&mut self) -> Result((), SendError) {
+        said := self.wire.reply!("the connection")?
+        said.code != 220 => Err(Rejected("the connection", said))
+        self.hello!()
+    }
+    hello! := (&mut self) -> Result((), SendError) {
+        name := self.options.hello.copy()
+        self.wire.say!("EHLO {name}", "EHLO")?
+        said := self.wire.reply!("EHLO")?
+        said.code / 100 == 2 => {
+            self.can = features.Features.read(&said.lines)
+            Ok(())
+        }
+        said.code / 100 != 5 or self.wire.is_broken() => Err(Rejected("EHLO", said))
+        // One from before 1995.
+        self.can = features.Features()
+        self.ask!("HELO {name}", "HELO")
+    }
+    sign_in! := (&mut self, login: &options.Login) -> Result((), SendError) {
+        login is {
+            Password(user, secret) => {
+                self.can.auth.has("PLAIN") => self.plain!("PLAIN", &"\x00{user}\x00{secret}")
+                self.can.auth.has("LOGIN") => {
+                    self.wire.say!("AUTH LOGIN", "AUTH")?
+                    self.goes_on!()?
+                    self.answer!(user)?
+                    self.goes_on!()?
+                    self.answer!(secret)?
+                    self.signed!()
+                }
+                Err(self.no_way("PLAIN or LOGIN"))
+            }
+            Token(user, secret) => {
+                self.can.auth.has("XOAUTH2") =>
+                    self.plain!("XOAUTH2", &"user={user}\x01auth=Bearer {secret}\x01\x01")
+                Err(self.no_way("XOAUTH2"))
+            }
+        }
+    }
+    no_way := (&self, wanted: str) -> SendError {
+        has := {
+            self.can.auth.len() > 0 => "it has {self.can.auth.join(", ")}"
+            self.is_secure() => "it has no way to sign in at all"
+            "it has no way to sign in, maybe since the connection is not encrypted"
+        }
+        Lacks("AUTH {wanted}", has)
+    }
+    // Everything at once, or after the server asks when it does not fit a line, RFC 4954, 4.
+    plain! := (&mut self, name: &str, secret: &str) -> Result((), SendError) {
+        text := base64.print(&secret.bytes())
+        if name.len() + text.len() + 8 <= 512 {
+            self.wire.say!("AUTH {name} {text}", "AUTH")?
+        } else {
+            self.wire.say!("AUTH {name}", "AUTH")?
+            self.goes_on!()?
+            self.wire.say!(&text, "AUTH")?
+        }
+        self.signed!()
+    }
+    answer! := (&mut self, text: &str) -> Result((), SendError) {
+        self.wire.say!(&base64.print(&text.bytes()), "AUTH")
+    }
+    goes_on! := (&mut self) -> Result((), SendError) {
+        said := self.wire.reply!("AUTH")?
+        said.code == 334 => Ok(())
+        Err(Auth(said, ""))
+    }
+    signed! := (&mut self) -> Result((), SendError) {
+        said := self.wire.reply!("AUTH")?
+        said.code == 235 => Ok(())
+        said.code != 334 => Err(Auth(said, ""))
+        // XOAUTH2 says what is wrong in base64, and the code only after an empty line.
+        detail := { base64.parse(&said.lines.join("")) is Ok(bytes) => str.from(&bytes), "" }
+        self.wire.say!("", "AUTH")?
+        last := self.wire.reply!("AUTH")?
+        Err(Auth(last, detail))
+    }
+}
+
+// A conversation over a stream that is there already. It is ready for `send!`.
+pub over(S: tls.Transport, R: random.Source, C: time.Clock) := (
+    stream: S
+    to: options.Options
+    roots: Option(&x509.Roots)
+    source: &R
+    clock: &C
+) -> Result(Connection(S), SendError) {
+    to.checked()?
+    link := {
+        to.tls is Implicit => encrypted(stream, &to, roots, source, clock)?
+        wire.Link.Plain(stream)
+    }
+    mut out := Connection(wire.Wire.new(link, to.timeout)?, to.copy(), features.Features())
+    out.greet!()?
+    if to.tls is Starttls {
+        if not out.can.starttls {
+            return Err(Lacks("STARTTLS", "use smtps:// if it has TLS on a port of its own"))
+        }
+        out.ask!("STARTTLS", "STARTTLS")?
+        // What came with the answer is from whoever sits between us, and would count as encrypted.
+        if out.wire.has_some() {
+            return Err(Protocol("it said more than was asked before TLS began"))
+        }
+        Connection(below, _, _) := out
+        wire.Link.Plain(bare) := below.stream() else => panic("it began without TLS")
+        again := encrypted(bare, &to, roots, source, clock)?
+        out = Connection(wire.Wire.new(again, to.timeout)?, to.copy(), features.Features())
+        // All that was said in the open counts no more, RFC 3207, 4.2.
+        out.hello!()?
+    }
+    if to.login is Some(login) { out.sign_in!(login)? }
+    Ok(out)
+}
+encrypted(S: tls.Transport, R: random.Source, C: time.Clock) := (
+    stream: S
+    to: &options.Options
+    roots: Option(&x509.Roots)
+    source: &R
+    clock: &C
+) -> Result(wire.Link(S), SendError) {
+    Some(known) := roots else => return Err(Config(
+        "TLS needs to know whom to trust: give `roots = Some(&x509.Roots.system(&sys.fs)?)`"
+    ))
+    maker := tls.Client(known, source, clock, timeout = to.timeout, oldest = to.oldest)
+    Ok(wire.Link.Secure(
+        maker.connect(stream, &to.host).map_err((why) { SendError.Tls(why) })?
+    ))
+}

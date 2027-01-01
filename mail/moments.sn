@@ -1,0 +1,126 @@
+use scan
+use std.date
+use std.date.layouts
+use std.date.zones
+use std.strings
+use std.time
+
+// The time of a `Date` header, RFC 5322, 3.3, and the older ways to write one.
+
+form := layouts.Layout.new("%weekday3, %day %month3 %year %hour:%minute:%second")
+    .expect("a pattern")
+months := ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+// `Fri, 01 Jan 2027 08:15:20 +0100`. None for a year before 1900 or after 9999.
+pub print := (at: &zones.Time) -> Option(str) {
+    // A header has whole minutes, which only old local times do not.
+    odd := at.offset() % time.minute != 0
+    at.date().year < 1900 or at.date().year > 9999 => None
+    odd => Some("{form.print(&date.from_unix(at.unix()))} +0000")
+    ahead := at.offset() / time.minute
+    size := { ahead < 0 => -ahead, ahead }
+    sign := { ahead < 0 => "-", "+" }
+    Some("{form.print(&at.date())} {sign}{two(size / 60)}{two(size % 60)}")
+}
+two := (n: int) -> str { n.str().pad_start(2, "0") }
+
+// What a header says. The name of a day is not compared with the date.
+pub parse := (raw: &str) -> Option(zones.Time) {
+    mut parts: List(str) = []
+    for one in scan.pieces(raw) {
+        one.token is {
+            Atom(text) => parts.push!(text)
+            // As in `12 : 30`, and in `Fri , 1 Jan`.
+            Sign(c) and c == ':' => parts.push!(":")
+            _ => { }
+        }
+    }
+    mut at := 0
+    if parts.len() > 0 and not parts[0][0].is_digit() { at = 1 }
+    day := number(parts.get(at)?)?
+    name := parts.get(at + 1)?.lower()
+    mut month := 0
+    for i in 0..12 { if name.starts_with(months[i]) { month = i + 1 } }
+    year := full(parts.get(at + 2)?)?
+    hour := number(parts.get(at + 3)?)?
+    parts.get(at + 4)? != ":" => None
+    minute := number(parts.get(at + 5)?)?
+    at += 6
+    mut second := 0
+    if parts.get(at) is Some(sign) and sign == ":" {
+        second = number(parts.get(at + 1)?)?
+        at += 2
+    }
+    ahead := { parts.get(at) is Some(zone) => offset(zone)?, 0 }
+    month == 0 or day < 1 or day > date.days_in(year, month) => None
+    hour > 23 or minute > 59 or second > 60 => None
+    // A leap second is the last one of its minute here.
+    if second == 60 { second = 59 }
+    size := { ahead < 0 => -ahead, ahead }
+    sign := { ahead < 0 => "-", "+" }
+    // `std` makes a time with a distance from nothing but this text.
+    zones.parse(
+        "{year.str().pad_start(4, "0")}-{two(month)}-{two(day)}T{two(hour)}:{two(minute)}:{two(second)}{sign}{two(size / 60)}:{two(size % 60)}"
+    ).ok()
+}
+number := (text: &str) -> Option(int) {
+    text.len() > 4 or text.find_by((c) { not c.is_digit() }) is Some(_) => None
+    int.parse(text)
+}
+// RFC 5322, 4.3: two digits below 50 are of this century, and three count from 1900.
+full := (text: &str) -> Option(int) {
+    n := number(text)?
+    text.len() == 2 and n < 50 => Some(n + 2000)
+    text.len() < 4 => Some(n + 1900)
+    Some(n)
+}
+// How many minutes ahead. A name that is none of RFC 5322 says nothing, which is UTC there.
+offset := (zone: &str) -> Option(int) {
+    first := zone.get(0)?
+    first == '+' or first == '-' => {
+        digits := zone.slice(1, zone.len())
+        n := number(&digits)?
+        digits.len() != 4 or n % 100 > 59 or n > 2359 => None
+        ahead := n / 100 * 60 + n % 100
+        Some({ first == '-' => -ahead, ahead })
+    }
+    Some(zone.upper() is {
+        "EDT" => -4 * 60
+        "EST" | "CDT" => -5 * 60
+        "CST" | "MDT" => -6 * 60
+        "MST" | "PDT" => -7 * 60
+        "PST" => -8 * 60
+        _ => 0
+    })
+}
+
+test "dates that are read" {
+    read := (text: str) -> str { parse(&text) is { Some(at) => at.str(), None => "none" } }
+    read("Fri, 01 Jan 2027 08:15:20 +0100") == "2027-01-01T08:15:20+01:00"
+    read("1 Jan 2027 08:15 -0000") == "2027-01-01T08:15:00Z"
+    read("Fri, 21 Nov 97 09:55:06 EST") == "1997-11-21T09:55:06-05:00"
+    read(" Fri, 21\r\n Nov 03 9 : 55:06 (noon) GMT (x)") == "2003-11-21T09:55:06Z"
+    read("Sat, 31 Dec 2016 23:59:60 +0000") == "2016-12-31T23:59:59Z"
+    read("1 January 2027 08:15:20") == "2027-01-01T08:15:20Z"
+    for bad in [
+        ""
+        "yesterday"
+        "32 Jan 2027 00:00"
+        "1 Foo 2027 00:00"
+        "1 Jan 2027 25:00"
+        "1 Jan 2027"
+        "1 Jan 2027 08:15 +9"
+        "29 Feb 2027 00:00"
+        "1 Jan 2027 08:15 +0199"
+        "0 Jan 2027 00:00"
+        "1 Jan 99999999999999999999 00:00"
+        "1 Jan 2400 00:00 +0000"
+    ] { read(bad.copy()) == "none" }
+}
+test "dates that are written" {
+    for text in ["Fri, 01 Jan 2027 08:15:20 +0100", "Fri, 21 Nov 1997 09:55:06 -0530"] {
+        print(&parse(&text)?) == Some(text.copy())
+    }
+    print(&zones.utc().at(0)) == Some("Thu, 01 Jan 1970 00:00:00 +0000")
+    print(&zones.parse("1900-01-01T00:00:00-00:25:21")?) == Some("Mon, 01 Jan 1900 00:25:21 +0000")
+}

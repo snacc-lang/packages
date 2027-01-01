@@ -1,0 +1,57 @@
+Date: Fri, 01 Jan 2027 08:00:00 +0100
+From: =?utf-8?b?Wm/DqywgIloi?= <zoë@a.org>
+Sender: bot@a.org
+Reply-To: help@a.org
+To: bob@b.org
+Cc: BOB <bob@B.org>
+Subject: =?utf-8?q?Gr=C3=BC=C3=9Fe?= aus =?utf-8?q?Z=C3=BCrich=2C?= und ein
+ langer Betreff, der nicht auf eine Zeile passt
+Message-ID: <9b8d20d6a4450721d01649b3d649babb@a.org>
+In-Reply-To: <p@q>
+References: <o@q> <p@q>
+X-Kind: test
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_370c513dfe13c76a6953dfc2e98f7318"
+Content-Transfer-Encoding: 7bit
+
+--=_370c513dfe13c76a6953dfc2e98f7318
+Content-Type: multipart/alternative;
+ boundary="=_76fd3671fdeaf467ccd7ed0e824187ec"
+Content-Transfer-Encoding: 7bit
+
+--=_76fd3671fdeaf467ccd7ed0e824187ec
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+R3LDvMOfZQ==
+
+--=_76fd3671fdeaf467ccd7ed0e824187ec
+Content-Type: multipart/related;
+ boundary="=_a2f39e4a0b0aeba46b706a92f836afdf"; type="text/html"
+Content-Transfer-Encoding: 7bit
+
+--=_a2f39e4a0b0aeba46b706a92f836afdf
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>Gr=C3=BC=C3=9Fe <img src=3D"cid:x@y">
+--=_a2f39e4a0b0aeba46b706a92f836afdf
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Disposition: inline
+Content-ID: <x@y>
+
+AQID
+
+--=_a2f39e4a0b0aeba46b706a92f836afdf--
+
+--=_76fd3671fdeaf467ccd7ed0e824187ec--
+
+--=_370c513dfe13c76a6953dfc2e98f7318
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=utf-8''%C3%9Cbersicht%201.pdf
+
+AP8=
+
+--=_370c513dfe13c76a6953dfc2e98f7318--

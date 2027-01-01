@@ -1,0 +1,81 @@
+use std.strings
+
+// Why something is no address, no name of a header, or no message that can go out.
+
+// A text that is not what it should be. `why` says how, and what would do.
+pub InputError := (what: str, text: str, why: str) {
+    pub str := (&self) -> str { "{self.what} `{shown(&self.text)}`: {self.why}" }
+}
+
+// Where an address, a header or a message cannot be written as mail. `field` is that of the
+// `Message`, or the name of the header.
+pub MessageError :=
+        // No `to`, `cc` or `bcc`.
+        Nobody |
+        // A line break, or another control character, which would end the header.
+        Control(field: str, code: int, at: int) |
+        NotUtf8(field: str) |
+        // Something in one piece that no line can hold.
+        TooLong(field: str, most: int) |
+        // An id that is not of the form `left@right`.
+        Id(field: str, id: str) |
+        // Pictures without a page that shows them.
+        NoHtml |
+        // A file or a picture whose kind says that it has parts, which a message makes itself.
+        Multipart(field: str) |
+        // A `Date` of four digits cannot say this year.
+        Year(int) |
+        // Bytes that are no message as SMTP wants it.
+        Content(why: str, line: int) {
+    pub str := (&self) -> str {
+        self is {
+            Nobody => "nobody gets this message: give it a `to`, `cc` or `bcc`"
+            Control(field, code, at) =>
+                "`{field}` has the control character {code} at byte {at}: a header is one line of text"
+            NotUtf8(field) => "`{field}` is not UTF-8"
+            TooLong(field, most) =>
+                "`{field}` has a piece of more than {most} bytes without a blank"
+            Id(field, id) =>
+                "`{field}` is `{shown(&id)}`: an id has the form `left@right`, without `<` and `>`"
+            NoHtml => "`pictures` stand in `html`, and there is none: put them in `files`"
+            Multipart(field) =>
+                "`{field}` has one of a kind `multipart/..`: give the files in it one by one"
+            Year(year) => "`date` is in the year {year}, and a header has 1900 to 9999"
+            Content(why, line) => "line {line}: {why}"
+        }
+    }
+}
+
+// A text of somebody else as a message can show it: on one line, and not all of a long one.
+pub shown := (text: &str) -> str {
+    mut out: List(u8) = []
+    mut count := 0
+    for one in text.chars() {
+        if count == 60 {
+            out.push_str!("...")
+            break
+        }
+        count += 1
+        if one.control_len(0) > 0 or not one.is_utf8() {
+            out.push_str!("\xEF\xBF\xBD")
+        } else {
+            out.push_str!(one)
+        }
+    }
+    str.from(&out)
+}
+// Looks for what no header can hold.
+pub line := (field: &str, text: &str) -> Result((), MessageError) {
+    not text.is_utf8() => Err(NotUtf8(field.copy()))
+    text.find_by(is_control) is Some(at) => Err(Control(field.copy(), int(text[at]), at))
+    Ok(())
+}
+// Whether it is ASCII on one line.
+pub is_printable := (text: &str) -> bool { text.find_by((c) { c < ' ' or c > 126 }) is None }
+pub is_control := (c: u8) -> bool { (c < ' ' and c != '\t') or c == 127 }
+
+test "a text that is shown stays on its line" {
+    shown("a\r\nb\xFF") == "a\xEF\xBF\xBD\xEF\xBF\xBDb\xEF\xBF\xBD"
+    shown("x".repeat(100)) == "{"x".repeat(60)}..."
+    line("subject", "a\nBcc: b") == Err(Control("subject", 10, 1))
+}

@@ -1,0 +1,270 @@
+use mail
+use std.lists
+use std.random
+use std.strings
+use std.testing
+
+// Texts that nobody means well with, and messages that were changed by chance.
+
+ann := () -> mail.Address { mail.Address.parse("ann@a.org").expect("an address") }
+plain := () -> mail.Message {
+    mail.Message(ann(), to = [ann()], subject = "a", text = Some("hi"), id = Some("1@a"))
+}
+written := (it: &mail.Message) -> Option(List(u8)) {
+    it.outgoing(&testing.entropy(1), &testing.clock(0)) is {
+        Ok(out) => Some(out.bytes().copy())
+        Err(_) => None
+    }
+}
+read := (bytes: &List(u8)) -> mail.Incoming { mail.parse(bytes).expect("no limit") }
+// Whether the message has these headers and no others, in lines that every server takes.
+has_only := (bytes: &List(u8), names: &List(str)) -> bool {
+    it := read(bytes)
+    long := str.from(bytes).split("\r\n").strs().any((line) { line.len() > 998 })
+    not long and it.flaws == [] and it.part.headers.all.map((one) { one.name.copy() }) == names
+}
+usual := [
+    "Date"
+    "From"
+    "To"
+    "Subject"
+    "Message-ID"
+    "MIME-Version"
+    "Content-Type"
+    "Content-Transfer-Encoding"
+]
+// What ends a header somewhere, and what readers stumble over.
+evil := [
+    "\r\nBcc: eve@b.org"
+    "\nBcc: eve@b.org"
+    "\rBcc: eve@b.org"
+    "a\r\n\r\nbody"
+    "\x00"
+    "\x0B\x0C"
+    "=?utf-8?q?=0D=0ABcc:_eve@b.org?="
+    "\xE2\x80\xA8Bcc: x"
+    "\xC2\x85Bcc: x"
+    "a\r\n b"
+    " "
+    ""
+    "\xFF"
+    "a <b@c>, d@e"
+    "\""
+    "\\"
+    "é".repeat(300)
+    "x".repeat(2000)
+    "a;b=c"
+    "=?"
+    "?="
+    "a\tb"
+    "(c"
+    "a  b"
+    " a"
+    "a "
+    ","
+    ":;"
+    "<"
+    ">"
+    "@"
+    "\"\r\n"
+    "é\\\""
+    "=?utf-8?b?w6k=?="
+]
+
+test "no subject adds a header" {
+    testing.counterexample(
+        (text: &str) {
+            mut it := plain()
+            it.subject = text.copy()
+            text == "" => True
+            Some(out) := written(&it) else => return True
+            has_only(&out, &usual) and read(&out).subject == text.replace("\t", " ")
+        }
+        tries = 1000
+        cases = evil.copy()
+    ) == None
+}
+test "no name adds a header or an address" {
+    testing.counterexample(
+        (text: &str) {
+            mut it := plain()
+            Ok(bob) := mail.Address.from("bob@b.org", name = text.copy()) else => return True
+            it.to = [bob]
+            Some(out) := written(&it) else => return True
+            to := read(&out).to
+            has_only(&out, &usual)
+                and to.len() == 1
+                and to[0].spec() == "bob@b.org"
+                and to[0].name().trim() == text.replace("\t", " ").trim()
+        }
+        tries = 1000
+        cases = evil.copy()
+    ) == None
+}
+test "no file name adds a header" {
+    testing.counterexample(
+        (text: &str) {
+            mut it := plain()
+            it.files = [mail.File(text.copy(), [1])]
+            Some(out) := written(&it) else => return True
+            files := read(&out).part.leaves()
+            has_only(&out, &usual)
+                and files.len() == 2
+                and files[1].name.map((name) { name.trim().copy() })
+                    == Some(text.replace("\t", " ").trim().copy())
+        }
+        tries = 1000
+        cases = evil.copy()
+    ) == None
+}
+test "no value adds a header" {
+    mut names := usual.slice(0, 5)
+    names.push!("X-Kind")
+    names.extend!(&usual.slice(5, 8))
+    testing.counterexample(
+        (text: &str) {
+            mut it := plain()
+            Ok(one) := mail.Header.from("X-Kind", text.copy()) else => return True
+            it.headers = [one]
+            Some(out) := written(&it) else => return True
+            has_only(&out, &names)
+        }
+        tries = 1000
+        cases = evil.copy()
+    ) == None
+}
+test "every address that is read can be written" {
+    mut cases := evil.copy()
+    for text in &evil {
+        cases.push!("{text}@b.org")
+        cases.push!("\"{text}\"@b.org")
+        cases.push!("a@{text}")
+    }
+    testing.counterexample(
+        (text: &str) {
+            Ok(one) := mail.Address.parse(text) else => return True
+            spec := one.spec()
+            again := mail.Address.parse(&spec).expect("its own form")
+            spec.find_by((c) { c < ' ' or c == 127 }) is None and again.is_same(&one)
+        }
+        tries = 2000
+        cases = cases
+    ) == None
+}
+test "every text comes back" {
+    testing.counterexample(
+        (text: &str) {
+            mut it := plain()
+            it.text = Some(text.copy())
+            it.html = Some(text.copy())
+            Some(out) := written(&it) else => return not text.is_utf8()
+            got := read(&out)
+            whole := mail.crlf(text)
+            got.plain() is Some(one)
+                and one.text() == Ok(whole.copy())
+                and got.html() is Some(page)
+                and page.text() == Ok(whole)
+        }
+        tries = 1000
+        cases = evil.copy()
+    ) == None
+}
+
+// A message with most of what a message can have.
+sample := () -> List(u8) {
+    png := mail.Kind.parse("image/png").expect("a type")
+    it := mail.Message(
+        mail.Address.from("zoë@a.org", name = "Zoë, Z").expect("one")
+        to = [ann(), ann()]
+        subject = "Grüße aus Zürich und anderswo, ziemlich lang und daher gefaltet"
+        text = Some("Grüße\n")
+        html = Some("<p>{"Grüße ".repeat(20)}")
+        pictures = [mail.Picture("x@y", [1, 2, 3], png)]
+        files = [
+            mail.File("Übersicht über alles, was wir haben und nicht haben.pdf", [0, 255])
+            mail.File(
+                "old.eml"
+                "Subject: x\n\nhi".bytes()
+                mail.Kind.parse("message/rfc822").expect("a type")
+            )
+        ]
+        references = ["a@b", "c@d"]
+    )
+    written(&it).expect("a message")
+}
+pieces := [
+    "\r\n"
+    "\n"
+    "--"
+    "=?"
+    "?="
+    "=?utf-8?q?"
+    "\""
+    "("
+    ")"
+    "<"
+    ">"
+    "@"
+    ";"
+    "="
+    "\x00"
+    "\xFF"
+    ","
+    "Content-Type: multipart/mixed; boundary=b\r\n"
+    "--b\r\n"
+    "--b--\r\n"
+    "filename*0*="
+    "*1="
+    "%C3"
+    "Content-Transfer-Encoding: base64\r\n"
+    "Content-Type: message/rfc822\r\n\r\n"
+    ":"
+    "\\"
+    "["
+    "]"
+]
+// Takes out, doubles, and puts in.
+changed := (from: &List(u8), rng: &mut random.Rng) -> List(u8) {
+    mut out := from.copy()
+    for _ in 0..rng.range!(1, 8) {
+        at := rng.below!(out.len() + 1)
+        end := { at + 60 > out.len() => out.len(), at + rng.below!(60) }
+        mut new := out.slice(0, at)
+        rng.below!(4) is {
+            0 => { }
+            1 => {
+                new.extend!(&out.slice(at, end))
+                new.extend!(&out.slice(at, end))
+            }
+            2 => {
+                new.extend!(&rng.choose!(&pieces).expect("one").bytes())
+                new.extend!(&out.slice(at, end))
+            }
+            _ => new.push!(u8(rng.below!(256)))
+        }
+        new.extend!(&out.slice(end, out.len()))
+        out = new
+    }
+    out
+}
+// Looks at everything that a program can ask of it.
+looks := (it: &mail.Incoming) -> int {
+    mut size := it.subject.len() + it.flaws.map((one) { one.str() }).join("").len()
+    for part in it.part.leaves() {
+        size += part.lossy().len() + part.bytes().len()
+        _ = part.text()
+        if part.content is Message(inner) { size += looks(inner) }
+    }
+    for one in it.files() { _ = one.name.copy() }
+    _ = it.reply(ann(), all = True)
+    size
+}
+test "nothing that arrives ends the program" {
+    first := sample()
+    mut rng := random.Rng.new(7)
+    for _ in 0..3000 {
+        bytes := changed(&first, &mut rng)
+        looks(&read(&bytes)) >= 0
+        for one in mail.signatures(&bytes) { _ = one }
+    }
+}

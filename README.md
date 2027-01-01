@@ -10,6 +10,7 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 | [idna](idna) | host names in every script |
 | [image](image) | pictures, and PNG, JPEG, GIF, QOI, BMP and PPM |
 | [jwt](jwt) | signed tokens |
+| [mail](mail) | writing, sending and reading mail, with DKIM |
 | [msgpack](msgpack) | MessagePack, to and from any type |
 | [noise](noise) | encrypted connections between programs that know keys and no names |
 | [otp](otp) | the six digits from an authenticator app |

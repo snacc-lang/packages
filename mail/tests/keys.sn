@@ -1,0 +1,67 @@
+use mail
+use std.strings
+use std.testing
+use std.time
+
+// Signing with RSA, and from PEM. The key was made for this test and signs nothing else.
+
+key := [
+    "-----BEGIN PRIVATE KEY-----"
+    "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDDNeh/hxmQByiU"
+    "p0xjy5fnThlK2aFET5ZQXGq003op6N67Nfwcmy4nhvstfg8uCXnGzvjaafhYe6QX"
+    "3uM01T+WJguKL81n5+a9hDy0/fn8p74s4WsDLvU1MVeA0jxcQnFZq0ZKnYU4QPE9"
+    "D1SKuFlvGaFfGoYDE107YXYSagyi0mhF740cmEvUw+7/wPFg/27v7BGBwbcM9KXu"
+    "4aT6coVhLuDMVPEtWFoAGSFV9MLa3wYfnZTt6ULmkC//HqpZ5K1PZHcLmbVD0617"
+    "Dzdew/DpQveNRgrj20K3xFcNX5k9POoPlM+Gdx3DkNur9s4CJqZLMnxwSM9B9XGs"
+    "OtyqQSCzAgMBAAECggEAJ135P7KemJmg+O2OLbfyr95jomEmMRD9xsIEcOgPBGGm"
+    "fUmjSJ+Q3L7Pa7q20/lsOggmTmG9iBaTHo8/8bkppB2TCTCfs1skgMaouXVYkze+"
+    "1e01uAQhxjLnqx56tr5dfpBYUhbXNWN/YulzCrCntIyOKxA9w2QF0sJSXd9OIg2D"
+    "ZAUwCUuon7lPsD54oVz6lnhSbAMIfWXtj9iLNMvvyDp5A288rHV3nQpt2S+QxTss"
+    "VJZr41Y6rO3LpRHSouO//xzGLwBsnmitdVr1dF24geJLgW0la1AhFJ9W0eV2oF/B"
+    "be2pp40Es8j5Zc6nw+j3lUBLB70tDqwkt+ghwoivLQKBgQDpLRqOdGrw92PuLlEE"
+    "n2yN8MC8gfBqFVhgmwY1iRhX1eGdMbrK+PBAu9h7e0V25PQsXseXK+/WtNl3UFzX"
+    "EOnzIszUOElWiwCKk6+o3C4eSGWd8Ty9IH52quNnrD4Socd6CZv2tJbEX30cvck4"
+    "T1j2Xibj1Yhth7mWSNn+aL481wKBgQDWUXezCbC2WamA2dcv8XkUUV3Pxwu4P29a"
+    "angiqg3q8qTg290USK8bUdRzYlocCL7wMCOgJgRE+iR/d5LKqVOd+/WaP75b0dq4"
+    "348m2zyyBu/v+2tskkxLzuMsY7YZ0gGU1Pl8C1zEBmvMDESVvGWLxx8sZ5Ka98vu"
+    "XptNrVMDhQKBgQCwc7tW9e4/b1al1VLmBqalOvz/Ke1+uaxpXqbyOE69mVLkG8/Y"
+    "7U0SD5SgzQYiFNxZ/1dWpJ8YgT7XtW6sKVaA8WLDbdzBquq780rIo+YacHrFbNqj"
+    "3EUXE/aGa6eFfftv9Hmb1ckJzaDl8RCmlhUiStlvLBXTnRPqEDM2/JiJfQKBgHJo"
+    "UPbRYHUnjhXLtFTSmekfum2VewsjSeVBWtpeX0mhuCSVGgKe/mMeHsRtp165yHvd"
+    "ptbyFGtiASPOiB0JoSp/+08ZYhwP/audJAUBGfiLPYClfWYa/wGk8p6ap/ZGpjN2"
+    "MaxnQGEgcGEf12j7hlXEuT5yF9AEIeggttUThnIlAoGBANBQ3H2rIT5O2TUPHHKz"
+    "TyPRDqX06Y3FF4UsazH1J/NrgkPcTABnbmlLXeCGJWW5H2eiX077x9LtWkyF4nKe"
+    "p9Gph81MkmavojH+eNNtM+sUyM7XIBtKRVQuoo7vU4byP9s/u15Y2G7BJdPsf7Nn"
+    "SDZzUFWMFGxmcPyKV0IUOUkO"
+    "-----END PRIVATE KEY-----"
+].join("\n")
+half := [
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwzXof4cZkAcolKdMY8uX504ZStmhRE+WUFxq"
+    "tNN6KejeuzX8HJsuJ4b7LX4PLgl5xs742mn4WHukF97jNNU/liYLii/NZ+fmvYQ8tP35/Ke+LOFrAy71"
+    "NTFXgNI8XEJxWatGSp2FOEDxPQ9UirhZbxmhXxqGAxNdO2F2EmoMotJoRe+NHJhL1MPu/8DxYP9u7+wR"
+    "gcG3DPSl7uGk+nKFYS7gzFTxLVhaABkhVfTC2t8GH52U7elC5pAv/x6qWeStT2R3C5m1Q9Otew83XsPw"
+    "6UL3jUYK49tCt8RXDV+ZPTzqD5TPhncdw5Dbq/bOAiamSzJ8cEjPQfVxrDrcqkEgswIDAQAB"
+].join("")
+record := "v=DKIM1; k=rsa; p={half}"
+now := 1_800_000_000 * time.second
+
+test "both kinds of key on one message" {
+    rsa := mail.SigningKey.parse(&key)?
+    rsa.record() == None and "{rsa}" == "SigningKey"
+    signer := mail.Signer.new("a.org", "old", rsa)?
+    ann := mail.Address.parse("ann@a.org")?
+    it := mail.Message(ann.copy(), to = [ann], text = Some("hi"))
+    out := signer.sign(&it.outgoing(&testing.entropy(1), &testing.clock(now))?, now)?
+    all := mail.signatures(out.bytes())
+    all.len() == 1
+    one := all[0].copy()?
+    one.place() == "old._domainkey.a.org" and one.check(out.bytes(), &record, now) == Ok(())
+    other := str.from(out.bytes()).replace("hi", "ho").bytes()
+    one.check(&other, &record, now) == Err(mail.SignatureError.Body)
+    one.check(out.bytes(), "v=DKIM1; p=AAAA", now) is Err(mail.SignatureError.Key(_))
+}
+test "what is no key" {
+    // The error never has the text, which may be a secret.
+    mail.SigningKey.parse("hunter2") is Err(why) and not why.str().has("hunter2")
+    mail.SigningKey.parse(&key.replace("MII", "MIJ")) is Err(_)
+}

@@ -1,0 +1,71 @@
+pub(package, smtp)
+
+use charsets
+use problem
+use std.strings
+
+// What a server says.
+
+// An enhanced code, RFC 3463, such as 5.1.1: what went wrong, for programs.
+pub Status := (kind: int, subject: int, detail: int) {
+    pub str := (&self) -> str { "{self.kind}.{self.subject}.{self.detail}" }
+}
+// One answer. `lines` are for people, without the codes.
+pub Reply := (code: int, status: Option(Status), lines: List(str)) {
+    // Whether the same may work later.
+    pub is_temporary := (&self) -> bool { self.code / 100 == 4 }
+    pub str := (&self) -> str {
+        code := { self.status is Some(status) => "{self.code} {status}", self.code.str() }
+        "{code} {problem.shown(&self.lines.join(" "))}".trim_end()
+    }
+}
+
+// One line: its code, whether more follow, and the rest. Some servers say only the code.
+pub line := (text: &str) -> Option((int, bool, str)) {
+    text.len() < 3 => None
+    for i in 0..3 { if not text[i].is_digit() { return None } }
+    code := int.parse(text.view(0, 3))?
+    code < 200 or code > 599 => None
+    text.len() == 3 => Some((code, False, ""))
+    text[3] != ' ' and text[3] != '-' => None
+    Some((code, text[3] == '-', text.slice(4, text.len())))
+}
+// All lines of one answer together.
+pub joined := (code: int, all: &List(str)) -> Reply {
+    mut status: Option(Status) = None
+    mut lines: List(str) = []
+    for text in all {
+        (rest, _) := charsets.mended({
+            marked(code, text) is Some((one, at)) => {
+                if status is None { status = Some(one) }
+                text.slice(at, text.len()).trim().copy()
+            }
+            text.trim().copy()
+        })
+        lines.push!(rest)
+    }
+    Reply(code, status, lines)
+}
+// The enhanced code that a line begins with, RFC 2034, and where it ends.
+marked := (code: int, text: &str) -> Option((Status, int)) {
+    end := text.find(" ").or(text.len())
+    parts := text.view(0, end).split(".").strs()
+    parts.len() != 3 => None
+    mut numbers: List(int) = []
+    for one in &parts {
+        if one.len() == 0 or one.len() > 3 { return None }
+        numbers.push!(int.parse(one)?)
+    }
+    numbers[0] != code / 100 or numbers[1] < 0 or numbers[2] < 0 => None
+    Some((Status(numbers[0], numbers[1], numbers[2]), end))
+}
+
+test "what a server says" {
+    line("250-SIZE 10") == Some((250, True, "SIZE 10")) and line("354") == Some((354, False, ""))
+    for bad in ["", "25", "2500 x", "abc", "150 x", "600 x", "+50 x"] { line(&bad) is None }
+    one := joined(550, &["5.1.1 no such", "5.1.1 user"])
+    one.status == Some(Status(5, 1, 1)) and one.str() == "550 5.1.1 no such user"
+    joined(250, &["5.1.1 x"]).status == None and joined(250, &["1.2.3.4"]).status == None
+    joined(421, &["a\x1B[1m\xFF"]).str().find_by((c) { c < ' ' }) is None
+    joined(450, &[""]).is_temporary() and joined(250, &[""]).str() == "250"
+}

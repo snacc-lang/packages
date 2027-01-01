@@ -1,0 +1,196 @@
+pub(package, smtp)
+
+use smtp.connection
+use smtp.errors
+use smtp.options
+use smtp.wire
+use std.crypto.tls
+use std.crypto.x509
+use std.lists
+use std.random
+use std.strings
+use std.tasks
+use std.testing
+use std.time
+
+// A server in memory, for the tests. It takes everything, except for what `says` has another answer
+// to, and keeps all that it heard.
+
+// Of a certificate authority that exists only here, until the year 2100.
+pub authority := [
+    "-----BEGIN CERTIFICATE-----"
+    "MIIBTzCCAQGgAwIBAgIUNL1oXMo47MG4yptk6zLZIe4lUr4wBQYDK2VwMBQxEjAQ"
+    "BgNVBAMMCW1haWwgdGVzdDAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAw"
+    "MFowFDESMBAGA1UEAwwJbWFpbCB0ZXN0MCowBQYDK2VwAyEAZo04mlCI1E4GNG07"
+    "eNqcHz7m85zi/cd7/s16f7+R+9ijYzBhMB0GA1UdDgQWBBSTOREp7SnSh/q4WX1V"
+    "jMB73y+MsjAfBgNVHSMEGDAWgBSTOREp7SnSh/q4WX1VjMB73y+MsjAPBgNVHRMB"
+    "Af8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAFBgMrZXADQQC+jNDTJJl+pZL8ptWT"
+    "p7XjkuyEdMhaIq1VsFnRoH6O7qnbBLdl8umLZ2GwLwhxxZnWLCBzaiDkXKGKU7+C"
+    "OkEK"
+    "-----END CERTIFICATE-----"
+].join("\n")
+chain := [
+    "-----BEGIN CERTIFICATE-----"
+    "MIIBijCCATygAwIBAgIUXvQ90Mzd0TsoiczDExIPxZtEfFcwBQYDK2VwMBQxEjAQ"
+    "BgNVBAMMCW1haWwgdGVzdDAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAw"
+    "MFowFDESMBAGA1UEAwwJbWFpbC50ZXN0MCowBQYDK2VwAyEATs6eCOhIMVDEBn9C"
+    "46PG6S/90czUjbQRZi3WomDK2WmjgZ0wgZowJQYDVR0RBB4wHIIJbWFpbC50ZXN0"
+    "gglsb2NhbGhvc3SHBH8AAAEwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw"
+    "EwYDVR0lBAwwCgYIKwYBBQUHAwEwHQYDVR0OBBYEFNxOFFEH4K5ebI4vSVgQ3owr"
+    "6DV6MB8GA1UdIwQYMBaAFJM5ESntKdKH+rhZfVWMwHvfL4yyMAUGAytlcANBAOja"
+    "k5S7xjA5VOLKHK2h5X1gl7fAAJ//HWyP4vq1q0VSD+BN3oMT38trQupjMfaqkJ98"
+    "lnhPlOQ4eVpOsvCCRwc="
+    "-----END CERTIFICATE-----"
+].join("\n")
+secret := [
+    "-----BEGIN PRIVATE KEY-----"
+    "MC4CAQAwBQYDK2VwBCIEILwPA7UWwx0Wea0ov9yT0S/KRU1xFZRT/F1DryB9pG8C"
+    "-----END PRIVATE KEY-----"
+].join("\n")
+
+pub Server := (
+    tls: options.Tls = .Off
+    // What it says that it can do.
+    can: List(str) = [
+        "PIPELINING"
+        "8BITMIME"
+        "SMTPUTF8"
+        "SIZE 1000000"
+        "AUTH PLAIN LOGIN XOAUTH2"
+    ]
+    // Answers to lines that begin so, each used once. "" hangs up, and "..." says nothing more.
+    says: List((str, str)) = []
+    // Stands in front of each line that came encrypted.
+    lock: str = "*"
+)
+// A line of the client, or the end of the conversation.
+Peer(S: tls.Transport) := (below: wire.Link(S), inbox: List(u8) = [], heard: List(str) = []) {
+    next! := (&mut self) -> Option(str) {
+        while {
+            if str.from(&self.inbox).cut("\r\n") is Some((line, rest)) {
+                out := line.copy()
+                self.inbox = rest.bytes()
+                return Some(out)
+            }
+            Ok(got) := self.below.read(4096) else => return None
+            if got.len() == 0 { return None }
+            self.inbox.extend!(&got)
+        }
+    }
+    say := (&self, text: &str) -> bool { self.below.write(&"{text}\r\n".bytes()) is Ok(_) }
+}
+Side := Asks | Serves
+Server {
+    pub serve(S: tls.Transport, R: random.Source, C: time.Clock) := (
+        &self
+        below: S
+        source: &R
+        clock: &C
+    ) -> List(str) {
+        identity := tls.Identity.from(&chain, &secret).expect("an identity")
+        maker := tls.Server(&identity, source, clock)
+        mut says := self.says.copy()
+        mut peer := Peer(
+            {
+                self.tls is Implicit => wire.Link.Secure(maker.accept(below).expect("TLS"))
+                wire.Link.Plain(below)
+            }
+        )
+        mut in_text := False
+        mut line := "(connect)"
+        while {
+            lock := { peer.below is Secure(_) => self.lock.copy(), "" }
+            peer.heard.push!("{lock}{line}")
+            word := line.cut(" ") is { Some((word, _)) => word.copy(), None => line.copy() }
+            mut answer := {
+                in_text and line != "." => None
+                line == "(connect)" => Some("220 mail.test")
+                word == "EHLO" => {
+                    mut all := ["mail.test"]
+                    all.extend!(&self.can)
+                    if self.tls is Starttls and lock == "" { all.push!("STARTTLS") }
+                    mut lines: List(str) = []
+                    for i in 0..all.len() {
+                        lines.push!("250{ i + 1 == all.len() => " ", "-" }{all[i]}")
+                    }
+                    Some(lines.join("\r\n"))
+                }
+                word == "DATA" => Some("354 go on")
+                word == "AUTH" => Some("235 2.7.0 welcome")
+                word == "STARTTLS" => Some("220 go on")
+                word == "QUIT" => Some("221 bye")
+                Some("250 2.0.0 fine")
+            }
+            known := says.find((one) {
+                (start, _) := one
+                line == start or (start != "" and line.starts_with(start))
+            })
+            if known is Some(at) and answer is Some(_) {
+                (_, text) := says.remove!(at)
+                if text == "" { break }
+                answer = { text == "..." => None, Some(text) }
+            }
+            in_text = {
+                answer is Some(text) and text.starts_with("354") => True
+                in_text and line != "."
+            }
+            if answer is Some(text) and not peer.say(&text) { break }
+            if word == "STARTTLS" and answer is Some(text) and text.starts_with("220") {
+                Peer(open, _, heard) := peer
+                wire.Link.Plain(bare) := open else => panic("TLS twice")
+                Ok(safe) := maker.accept(bare) else => return heard
+                peer = Peer(wire.Link.Secure(safe), [], heard)
+            }
+            Some(next) := peer.next!() else => break
+            line = next
+        }
+        Peer(_, _, heard) := peer
+        heard
+    }
+    // What `talk` gives for a connection to such a server, and what the server heard.
+    pub with(T) := (
+        &self
+        to: options.Options
+        talk: (connection.Connection(testing.Pipe)) -> Result(T, errors.SendError)
+    ) -> (Result(T, errors.SendError), List(str)) {
+        world := testing.tasks(1)
+        door := testing.listener()
+        roots := x509.Roots.from(&authority).expect("roots")
+        heard: tasks.Shared(List(str)) = world.tasks.shared([])
+        mut out: Option(Result(T, errors.SendError)) = None
+        sides := world.tasks.together(
+            &[Asks, Serves]
+            (side) -> Option(Result(T, errors.SendError)) {
+                side is {
+                    Asks => {
+                        near := door.dial().expect("a pipe")
+                        source := testing.entropy(1)
+                        Some(
+                            connection.over(
+                                near
+                                to.copy()
+                                Some(&roots)
+                                &source
+                                &world.clock
+                            ) is {
+                                Ok(one) => talk(one)
+                                Err(why) => Err(why)
+                            }
+                        )
+                    }
+                    Serves => {
+                        lines := self.serve(
+                            door.accept().expect("a pipe")
+                            &testing.entropy(2)
+                            &world.clock
+                        )
+                        heard.change_with(lines, (all, new) { all.extend!(&new) })
+                        None
+                    }
+                }
+            }
+        ).expect("two tasks")
+        for done in sides { if done is Some(_) { out = done } }
+        (out.expect("an answer"), heard.get())
+    }
+}

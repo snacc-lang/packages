@@ -1,0 +1,123 @@
+use address
+use headers
+use kind
+use message
+use outgoing
+use problem.MessageError
+use std.date.zones
+use std.strings
+use std.testing
+
+// The tests of writing: what a message looks like, and what none can be.
+
+written := (it: &message.Message) -> Result(str, MessageError) {
+    Ok(str.from(it.outgoing(&testing.entropy(1), &testing.clock(0))?.bytes()))
+}
+
+test "a small one" {
+    it := message.Message(
+        address.Address.parse("Ann <ann@a.org>")?
+        to = [address.Address.parse("bob@b.org")?]
+        subject = "Hello"
+        text = Some("Hi Bob\n.\n")
+        id = Some("1@a.org")
+    )
+    written(&it)? == [
+        "Date: Thu, 01 Jan 1970 00:00:00 +0000"
+        "From: Ann <ann@a.org>"
+        "To: bob@b.org"
+        "Subject: Hello"
+        "Message-ID: <1@a.org>"
+        "MIME-Version: 1.0"
+        "Content-Type: text/plain; charset=utf-8"
+        "Content-Transfer-Encoding: 7bit"
+        ""
+        "Hi Bob"
+        "."
+        ""
+    ].join("\r\n")
+}
+test "one with everything" {
+    png := kind.Kind.parse("image/png")?
+    it := message.Message(
+        address.Address.from("zoë@a.org", name = "Zoë, \"Z\"")?
+        to = [address.Address.parse("bob@b.org")?]
+        cc = [address.Address.parse("BOB <bob@B.org>")?]
+        bcc = [address.Address.parse("eve@b.org")?]
+        replies = [address.Address.parse("help@a.org")?]
+        sender = Some(address.Address.parse("bot@a.org")?)
+        subject = "Grüße aus Zürich, und ein langer Betreff, der nicht auf eine Zeile passt"
+        text = Some("Grüße")
+        html = Some("<p>Grüße <img src=\"cid:x@y\">")
+        pictures = [message.Picture("x@y", [1, 2, 3], png)]
+        files = [message.File("Übersicht 1.pdf", [0, 255])]
+        headers = [headers.Header.from("X-Kind", "test")?]
+        date = Some(zones.parse("2027-01-01T08:00:00+01:00")?)
+        parent = Some("p@q")
+        references = ["o@q"]
+    )
+    out := it.outgoing(&testing.entropy(1), &testing.clock(0))?
+    text := str.from(out.bytes())
+    text == use "expected/everything.eml"
+    out.recipients().len() == 2 and out.sender()?.spec() == "bot@a.org"
+    out.is_utf8() and not text.has("eve@")
+    for line in text.split("\r\n") { line.len() <= 78 }
+}
+test "nothing can add a header" {
+    ann := address.Address.parse("ann@a.org")?
+    plain := message.Message(ann.copy(), to = [ann.copy()])
+    evil := "x\r\nBcc: eve@b.org\r\n\r\nbody"
+    mut it := plain.copy()
+    it.subject = evil
+    written(&it) == Err(MessageError.Control("subject", 13, 1))
+    it = plain.copy()
+    it.files = [message.File(evil, [])]
+    written(&it) is Err(MessageError.Control("files", 13, _))
+    for id in [evil, "no sign", "<a@b>"] {
+        it = plain.copy()
+        it.id = Some(id.copy())
+        written(&it) is Err(MessageError.Id("id", _))
+        it = plain.copy()
+        it.references = [id.copy()]
+        written(&it) is Err(MessageError.Id("references", _))
+        it = plain.copy()
+        it.parent = Some(id.copy())
+        written(&it) is Err(MessageError.Id("parent", _))
+        it = plain.copy()
+        it.html = Some("")
+        it.pictures = [message.Picture(id.copy(), [], kind.Kind.bytes())]
+        written(&it) is Err(MessageError.Id("pictures", _))
+    }
+}
+test "what cannot go out" {
+    ann := address.Address.parse("ann@a.org")?
+    mut it := message.Message(ann.copy())
+    written(&it) == Err(MessageError.Nobody)
+    it.bcc = [ann.copy()]
+    written(&it)?.has("\r\nTo: undisclosed-recipients:;\r\n")
+    it.pictures = [message.Picture("a@b", [], kind.Kind.bytes())]
+    written(&it) == Err(MessageError.NoHtml)
+    it.pictures = []
+    it.files = [message.File("a", [], kind.Kind.parse("multipart/mixed; boundary=b")?)]
+    written(&it) == Err(MessageError.Multipart("files"))
+    it.files = []
+    it.text = Some("\xFF")
+    written(&it) == Err(MessageError.NotUtf8("text"))
+    it.text = None
+    it.date = Some(zones.parse("1800-01-01T00:00:00Z")?)
+    written(&it) == Err(MessageError.Year(1800))
+}
+test "a message that goes along" {
+    ann := address.Address.parse("ann@a.org")?
+    inner := "Subject: caf\xC3\xA9\n\nx"
+    it := message.Message(
+        ann.copy()
+        to = [ann.copy()]
+        files = [message.File("old.eml", inner.bytes(), kind.Kind.parse("message/rfc822")?)]
+    )
+    out := it.outgoing(&testing.entropy(1), &testing.clock(0))?
+    text := str.from(out.bytes())
+    text.count("Content-Transfer-Encoding: 8bit") == 2 and text.has("caf\xC3\xA9\r\n\r\nx\r\n")
+    out.is_wide() and not out.is_utf8()
+    outgoing.Outgoing.from(None, [ann], out.bytes().copy()) is Ok(_)
+}

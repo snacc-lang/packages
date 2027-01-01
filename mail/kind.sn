@@ -1,0 +1,75 @@
+use fold
+use params
+use problem
+use scan
+use std.strings
+
+// What a part is, RFC 2045, 5: `text/plain; charset=utf-8`.
+
+// A media type with its parameters, which has nothing that would end a header.
+pub Kind := priv (main: str, sub: str, params: List(params.Param)) {
+    // From a type such as `application/pdf`, and with parameters behind it if there are some.
+    pub parse := (text: &str) -> Result(Kind, problem.InputError) {
+        problem.line("kind", text).map_err((why) { wrong(text, why.str()) })?
+        read(text).ok_or(wrong(text, "it has the form `application/pdf`"))
+    }
+    // `application/octet-stream`: bytes of which nothing is known.
+    pub bytes := () -> Kind { Kind("application", "octet-stream", []) }
+    // The type without parameters, in lower case.
+    pub name := (&self) -> str { "{self.main}/{self.sub}" }
+    // Whether it is of this family, such as `text`.
+    pub is_of := (&self, main: &str) -> bool { self.main == main }
+    // A parameter by its name in lower case.
+    pub param := (&self, name: &str) -> Option(str) {
+        for one in &self.params { if one.name == name { return Some(one.value) } }
+        None
+    }
+    pub str := (&self) -> str {
+        mut to := fold.Writer.new()
+        self.write(&mut to)
+        str.from(&to.out).trim()
+    }
+    pub write := (&self, to: &mut fold.Writer) {
+        to.word!(&self.name())
+        for one in &self.params { params.write(to, &one.name, &one.value) }
+    }
+}
+wrong := (text: &str, why: str) -> problem.InputError {
+    problem.InputError("the type", text.copy(), why)
+}
+
+// What a header says, or None when it is no type.
+pub read := (raw: &str) -> Option(Kind) {
+    end := raw.find(";").or(raw.len())
+    mut text := ""
+    for one in scan.pieces(raw.view(0, end)) {
+        if one.token is scan.Comment(_) { continue }
+        text = "{text}{raw.view(one.from, one.to)}"
+    }
+    (main, sub) := text.cut("/")?
+    not is_name(main) or not is_name(sub) => None
+    Some(Kind(main.lower(), sub.lower(), params.read(raw.view(end, raw.len()))))
+}
+is_name := (text: &str) -> bool {
+    text != "" and text.len() <= 127 and text.find_by((c) { not params.is_token(c) }) is None
+}
+pub text := (sub: str) -> Kind { Kind("text", sub, [params.Param("charset", "utf-8")]) }
+pub multipart := (sub: str, boundary: str) -> Kind {
+    mut all := [params.Param("boundary", boundary)]
+    // RFC 2387, 3.1: what the first part of it is.
+    if sub == "related" { all.push!(params.Param("type", "text/html")) }
+    Kind("multipart", sub, all)
+}
+
+test "types" {
+    one := Kind.parse("Text/HTML; Charset=\"utf-8\"; x=y z")?
+    one.name() == "text/html" and one.is_of("text") and one.param("charset") == Some("utf-8")
+    one.param("y") == None
+    "{one}" == "text/html; charset=utf-8; x=\"y z\""
+    read(" text/plain (rich) ; a=b\r\n")?.name() == "text/plain"
+    read("text") is None and read("") is None and read("a/b/c") is None and read("text/") is None
+    Kind.parse("text/plain\r\nBcc: a@b") is Err(_)
+    Kind.parse("pdf") is Err(why)
+        and why.str() == "the type `pdf`: it has the form `application/pdf`"
+    Kind.bytes().str() == "application/octet-stream"
+}

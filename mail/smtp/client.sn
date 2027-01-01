@@ -1,0 +1,39 @@
+pub(package, smtp)
+
+use smtp.connection
+use smtp.errors.SendError
+use smtp.options
+use std.crypto.x509
+use std.net
+use std.random
+use std.time
+
+// What connections are made with: the rights to the network, to chance and to the clock.
+
+pub Client := (
+    net: &net.Net
+    source: &random.Entropy
+    clock: &time.SystemClock
+    // Who vouches for servers, as `x509.Roots.system(&sys.fs)` gives. TLS needs them.
+    roots: Option(&x509.Roots) = None
+) {
+    pub str := (&self) -> str { "an SMTP client" }
+    // A connection to the server that an address names: `smtps://user:password@host`.
+    pub connect := (
+        &self
+        address: str
+    ) -> Result(connection.Connection(net.Stream), SendError) {
+        self.open(options.Options.parse(&address)?)
+    }
+    // The same from its fields.
+    pub open := (
+        &self
+        to: options.Options
+    ) -> Result(connection.Connection(net.Stream), SendError) {
+        to.checked()?
+        stream := self.net.host(to.host.copy(), to.port.or(to.tls.port()))
+            .connect(to.timeout)
+            .map_err((why) { SendError.Io(why) })?
+        connection.over(stream, to, self.roots, self.source, self.clock)
+    }
+}

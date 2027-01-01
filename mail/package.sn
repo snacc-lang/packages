@@ -1,0 +1,72 @@
+use address
+use arriving
+use dkim
+use dkim.signing
+use headers
+use incoming
+use kind
+use message
+use outgoing
+use problem
+use reading
+use smtp.client
+use smtp.connection
+use smtp.errors
+use smtp.features
+use smtp.options
+use smtp.reply
+use smtp.sending
+use std.package
+use transfer
+use writing
+
+// Mail: messages with text, HTML and files, sending them over SMTP, reading what arrives, and
+// signatures of a domain with DKIM.
+
+about := package.About("snacc/mail", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// Writing.
+pub Message := message.Message
+pub File := message.File
+pub Picture := message.Picture
+pub Address := address.Address
+pub Header := headers.Header
+pub Kind := kind.Kind
+pub Outgoing := outgoing.Outgoing
+pub crlf := transfer.crlf
+pub InputError := problem.InputError
+pub MessageError := problem.MessageError
+
+// Sending.
+pub Client := client.Client
+pub Options := options.Options
+pub Tls := options.Tls
+pub Login := options.Login
+pub Connection := connection.Connection
+pub Features := features.Features
+pub Receipt := connection.Receipt
+pub Refused := errors.Refused
+pub Reply := reply.Reply
+pub Status := reply.Status
+pub SendError := errors.SendError
+pub over := connection.over
+
+// Reading.
+pub parse := reading.parse
+pub Incoming := incoming.Incoming
+pub Part := incoming.Part
+pub Content := incoming.Content
+pub Place := incoming.Place
+pub Headers := headers.Headers
+pub Flaw := incoming.Flaw
+pub Fault := incoming.Fault
+pub Limits := incoming.Limits
+pub LimitError := incoming.LimitError
+pub TextError := incoming.TextError
+
+// Signatures.
+pub Signer := dkim.Signer
+pub SigningKey := dkim.SigningKey
+pub Signature := dkim.Signature
+pub SignatureError := dkim.SignatureError
+pub signatures := dkim.signatures

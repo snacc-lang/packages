@@ -1,0 +1,200 @@
+use charsets
+use problem
+use std.encoding.base64
+use std.strings
+use transfer
+
+// Text of every script in the ASCII of a header, RFC 2047: `=?utf-8?q?caf=C3=A9?=`.
+
+// The longest of these words.
+pub most := 75
+start := "=?utf-8?"
+// Without the name, the letter and the signs around them.
+room := most - start.len() - 4
+
+// Whether a word can stand in a header as it is.
+pub is_plain := (word: &str) -> bool {
+    word != "" and not word.has("=?") and word.len() <= 200 and word.find_by((c) {
+        c <= ' ' or c >= 127
+    }) is None
+}
+// The letters that Q leaves alone. In a name only these are allowed, RFC 2047, 5 (3), so there is
+// one set for all.
+is_letter := (c: u8) -> bool { c.is_letter() or c.is_digit() or c.is_in("!*+-/") }
+
+// Words that stand for `text`, the first of at most `first` bytes. No character is cut in two.
+pub encoded := (text: &str, first: int = most) -> List(str) {
+    mut quoted := 0
+    for i in 0..text.len() { quoted += { is_letter(text[i]) or text[i] == ' ' => 1, 3 } }
+    // Q stays readable, so it may take half as much again.
+    short := quoted * 2 <= (text.len() + 2) / 3 * 4 * 3
+    mut out: List(str) = []
+    mut held: List(u8) = []
+    mut size := 0
+    mut limit := room - (most - first)
+    for one in text.chars() {
+        mut more := one.len()
+        if short {
+            for i in 0..one.len() { if not is_letter(one[i]) and one[i] != ' ' { more += 2 } }
+        }
+        next := { short => size + more, (size + more + 2) / 3 * 4 }
+        if next > limit and held.len() > 0 {
+            out.push!(word(&held, short))
+            held = []
+            size = 0
+            limit = room
+        }
+        held.push_str!(one)
+        size += more
+    }
+    if held.len() > 0 { out.push!(word(&held, short)) }
+    out
+}
+word := (bytes: &List(u8), short: bool) -> str {
+    not short => "{start}b?{base64.print(bytes)}?="
+    mut out := "{start}q?".bytes()
+    for c in bytes {
+        if c == ' ' {
+            out.push!('_')
+        } else if is_letter(c) {
+            out.push!(c)
+        } else {
+            transfer.push_hex(&mut out, c)
+        }
+    }
+    out.push_str!("?=")
+    str.from(&out)
+}
+
+// One encoded word, and where it ends.
+Found := (charset: charsets.Charset, bytes: List(u8), end: int)
+
+// A header as people read it: folds are gone, encoded words are text, and what is broken or has an
+// unknown character set is marked with U+FFFD or stays as it was sent. Nothing in it can end a
+// line.
+pub read := (raw: &str) -> str {
+    src := unfolded(raw)
+    not src.has("=?") => clean(&src)
+    mut out: List(u8) = []
+    // The words before, whose bytes can end within a character of the next.
+    mut held: List(u8) = []
+    mut speaks: Option(charsets.Charset) = None
+    mut at := 0
+    mut from := 0
+    mut ends := src.find("?=")
+    while src.find("=?", at) is Some(begin) {
+        if ends is Some(end) and end < begin + 2 { ends = src.find("?=", begin + 2) }
+        // None of the others has an end either.
+        if ends is None { break }
+        Some(next) := found(&src, begin) else => {
+            at = begin + 2
+            continue
+        }
+        blank := src.view(from, begin).trim() == ""
+        if not (blank and speaks == Some(next.charset.copy())) {
+            flush(&mut out, &mut held, &speaks)
+            if not blank or speaks is None { out.push_slice!(&src, from, begin) }
+            speaks = Some(next.charset.copy())
+        }
+        held.extend!(&next.bytes)
+        at = next.end
+        from = at
+    }
+    flush(&mut out, &mut held, &speaks)
+    out.push_slice!(&src, from, src.len())
+    clean(&str.from(&out))
+}
+flush := (out: &mut List(u8), held: &mut List(u8), speaks: &Option(charsets.Charset)) {
+    if speaks is Some(charset) {
+        (text, _) := charset.read(held)
+        out.push_str!(&text)
+    }
+    held.truncate!(0)
+}
+// The word that begins at `at` with `=?`.
+found := (src: &str, at: int) -> Option(Found) {
+    first := until_mark(src, at + 2, 80)?
+    // RFC 2231, 5: the language can stand behind a `*`.
+    name := src.view(at + 2, first)
+    charset := charsets.Charset.find(&{
+        name.cut("*") is Some((only, _)) => only.copy()
+        name.copy()
+    })?
+    src.get(first + 2) != Some('?') => None
+    end := src.find("?=", first + 3)?
+    text := src.view(first + 3, end)
+    bytes := src.get(first + 1)? is {
+        'q' | 'Q' => {
+            (out, _) := transfer.unquote(text, True)
+            out
+        }
+        'b' | 'B' => {
+            (out, _) := transfer.unbase64(text)
+            out
+        }
+        _ => return None
+    }
+    Some(Found(charset, bytes, end + 2))
+}
+until_mark := (src: &str, from: int, count: int) -> Option(int) {
+    for i in from..from + count { if src.get(i)? == '?' { return Some(i) } }
+    None
+}
+// Without the line ends of folds, and without blanks around it.
+pub unfolded := (raw: &str) -> str {
+    raw.find_by((c) { c == '\n' or c == '\r' }) is None => raw.trim()
+    mut out: List(u8) = []
+    for i in 0..raw.len() { if raw[i] != '\n' and raw[i] != '\r' { out.push!(raw[i]) } }
+    str.from(&out).trim()
+}
+// UTF-8 without controls.
+pub clean := (text: &str) -> str {
+    (whole, _) := charsets.mended(text.copy())
+    whole.find_by((c) { c < ' ' or c == 127 }) is None => whole
+    mut out: List(u8) = []
+    for i in 0..whole.len() {
+        c := whole[i]
+        if c == '\t' {
+            out.push!(' ')
+        } else if c < ' ' or c == 127 {
+            out.push_str!(charsets.broken)
+        } else {
+            out.push!(c)
+        }
+    }
+    str.from(&out)
+}
+
+test "words that are read" {
+    read("plain  text") == "plain  text"
+    read(" =?iso-8859-1?Q?Andr=E9?= Pirard\r\n") == "André Pirard"
+    read("=?UTF-8?B?w6k=?= =?utf-8?q?_x?=\r\n =?utf-8?q?y?= z") == "é xy z"
+    // A character that two words share, which should not be.
+    read("=?utf-8?b?w4M=?= =?utf-8?q?=C3?= =?utf-8?q?=A9?=") == "Ãé"
+    read("a =?utf-8*de?q?b?= c") == "a b c"
+    read("ABC=?utf-8?q?D?=E") == "ABCDE"
+    // What is none stays.
+    read("=?x?= =?utf-8?q?a") == "=?x?= =?utf-8?q?a"
+    read("=?koi8-r?q?a?= b") == "=?koi8-r?q?a?= b"
+    read("=?utf-8?q?a?b?=") == "a?b"
+    read("=?utf-8?q?=41?=") == "A"
+    // A line break in a word cannot begin a header.
+    read("=?utf-8?q?a=0D=0ABcc:_b?=") == "a\xEF\xBF\xBD\xEF\xBF\xBDBcc: b"
+    read("a\xFF") == "a\xEF\xBF\xBD"
+}
+test "words that are written" {
+    encoded("é") == ["=?utf-8?q?=C3=A9?="]
+    encoded("Zoë B") == ["=?utf-8?q?Zo=C3=AB_B?="]
+    encoded("日本") == ["=?utf-8?b?5pel5pys?="]
+    encoded("") == []
+    for text in ["é".repeat(200), "naïve text ".repeat(30), "日本語".repeat(50), "a\r\nb"] {
+        all := encoded(&text, first = 40)
+        all[0].len() <= 40
+        for one in &all { one.len() <= most and problem.is_printable(one) }
+        text == "a\r\nb" or read(all.join("\r\n ")) == text
+    }
+}
+test "many beginnings take one look each" {
+    read("=?a?q?".repeat(20_000)).len() == 120_000
+    read("{"=?".repeat(60_000)}?=").len() == 120_002
+}

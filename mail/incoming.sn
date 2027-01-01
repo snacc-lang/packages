@@ -1,0 +1,205 @@
+use address
+use charsets
+use headers
+use kind
+use message
+use problem
+use std.date.zones
+use std.lists
+use std.strings
+
+// A message that arrived: what its headers say, its parts, and what was wrong with it.
+
+pub Incoming := (
+    from: List(address.Address)
+    to: List(address.Address)
+    cc: List(address.Address)
+    bcc: List(address.Address)
+    // Who wants the answers, from `Reply-To`.
+    replies: List(address.Address)
+    sender: Option(address.Address)
+    subject: str
+    date: Option(zones.Time)
+    id: Option(str)
+    // The ids of those that it answers, and of all before it.
+    parents: List(str)
+    references: List(str)
+    // Its content. The headers of the message are those of this part.
+    part: Part
+    // What was not as it should be, and how it was read nevertheless.
+    flaws: List(Flaw)
+) {
+    // The first text that is no file. `text` and `lossy` of the part read it.
+    pub plain := (&self) -> Option(&Part) { self.part.first("text/plain") }
+    // The first page that is no file.
+    pub html := (&self) -> Option(&Part) { self.part.first("text/html") }
+    // Every part that is a file, or a message of its own, but no picture of a page.
+    pub files := (&self) -> List(&Part) {
+        mut out: List(&Part) = []
+        for one in self.part.leaves() { if one.is_file() { out.push!(one) } }
+        out
+    }
+    // The part with this `Content-ID`, for a `cid:` of the page.
+    pub picture := (&self, id: &str) -> Option(&Part) {
+        for one in self.part.leaves() { if one.id == Some(id.copy()) { return Some(one) } }
+        None
+    }
+    // A message that answers this one: to who wants the answers, with the subject and the ids that
+    // put both in one thread. `all`: everybody who got this one gets it too.
+    pub reply := (&self, from: address.Address, all: bool = False) -> message.Message {
+        to := { self.replies.len() > 0 => self.replies.copy(), self.from.copy() }
+        mut cc: List(address.Address) = []
+        if all {
+            for one in self.to.concat(&self.cc) {
+                known := one.is_same(&from) or to.any((other) { other.is_same(one) })
+                if not known { cc.push!(one.copy()) }
+            }
+        }
+        // RFC 5322, 3.6.4.
+        mut before := self.references.copy()
+        if before.len() == 0 and self.parents.len() == 1 { before = self.parents.copy() }
+        is_answer := self.subject.len() >= 3 and self.subject.slice(0, 3).lower() == "re:"
+        message.Message(
+            from
+            to = to
+            subject = { is_answer => self.subject, "Re: {self.subject}" }
+            cc = address.unique(&cc)
+            parent = self.id.copy()
+            references = before
+        )
+    }
+}
+
+// A part of a message, or all of it.
+pub Part := (
+    headers: headers.Headers
+    kind: kind.Kind
+    // Whether it says that it is a file, or that it stands in the text. None says nothing.
+    place: Option(Place)
+    // The name of a file as it was sent: it can be any path, so never write to it as it is.
+    name: Option(str)
+    id: Option(str)
+    content: Content
+) {
+    // The text in UTF-8. An error when its character set is not known, or bytes do not fit it.
+    pub text := (&self) -> Result(str, TextError) {
+        name := self.charset()
+        Some(known) := charsets.Charset.find(&name) else => return Err(Unknown(name))
+        (text, is_broken) := known.read(&self.bytes())
+        is_broken => Err(Broken(name))
+        Ok(text)
+    }
+    // The same with U+FFFD for each byte that cannot be read, for a text to look at.
+    pub lossy := (&self) -> str {
+        known := charsets.Charset.find(&self.charset()).or(.Utf8)
+        (text, _) := known.read(&self.bytes())
+        text
+    }
+    // The bytes, decoded. None are there in a part that has parts or a message.
+    pub bytes := (&self) -> List(u8) { self.content is { Bytes(all) => all.copy(), _ => [] } }
+    pub charset := (&self) -> str { self.kind.param("charset").or("us-ascii") }
+    // Whether people see it as a file: it says so, or it is nothing that a page or a text shows.
+    pub is_file := (&self) -> bool {
+        self.place == Some(.Attachment) => True
+        self.content is {
+            Parts(_) => False
+            Message(_) => True
+            Bytes(_) => {
+                is_text := self.kind.name() == "text/plain" or self.kind.name() == "text/html"
+                is_text => self.name is Some(_) and self.place is None
+                not (self.id is Some(_) and self.kind.is_of("image"))
+            }
+        }
+    }
+    // This part, or those in it, without the ones in messages of their own. In their order.
+    pub leaves := (&self) -> List(&Part) {
+        mut out: List(&Part) = []
+        mut left := [self]
+        while left.pop!() is Some(one) {
+            if one.content is Parts(all) {
+                for i in (0..all.len()).rev() { left.push!(&all[i]) }
+            } else {
+                out.push!(one)
+            }
+        }
+        out
+    }
+    first := (&self, name: &str) -> Option(&Part) {
+        for one in self.leaves() {
+            if one.kind.name() == name and not one.is_file() { return Some(one) }
+        }
+        None
+    }
+}
+pub Place := Inline | Attachment
+pub Content := Bytes(List(u8)) | Parts(List(Part)) | Message(Incoming)
+
+// Why the bytes of a part are no text.
+pub TextError := Unknown(charset: str) | Broken(charset: str) {
+    pub str := (&self) -> str {
+        self is {
+            Unknown(name) =>
+                "the character set `{problem.shown(&name)}` is not known: `lossy` reads its ASCII"
+            Broken(name) =>
+                "the bytes are not all `{problem.shown(&name)}`: `lossy` marks those that are not"
+        }
+    }
+}
+
+// Something that no message should have. `at` is the byte of the message, or of the one around it
+// that was encoded, where the part or the header begins.
+pub Flaw := (at: int, what: Fault) {
+    pub str := (&self) -> str { "byte {self.at}: {self.what}" }
+}
+pub Fault :=
+        // The headers end with a line that is none, which the text begins with.
+        NoHeader |
+        // An address that is none was left out.
+        Address(header: str, text: str, why: str) |
+        // A header that says nothing readable, such as a date. It was left out.
+        Value(header: str, text: str) |
+        // A header that may stand once, and stands more often. The first one counts.
+        Twice(header: str) |
+        // A way to write bytes that is unknown. They are as they came.
+        Encoding(name: str) |
+        // Base64 or quoted-printable with something else in it, which was left out or kept.
+        Coded(name: str) |
+        // It says that it has parts, and none of them begins. Its bytes are in one.
+        NoParts |
+        // The last part has no end, so something may be missing.
+        NoEnd {
+    pub str := (&self) -> str {
+        self is {
+            NoHeader => "a line among the headers is none, and ends them"
+            Address(header, text, why) =>
+                "`{problem.shown(&text)}` in `{header}` is no address: {why}"
+            Value(header, text) => "`{header}` cannot be read: `{problem.shown(&text)}`"
+            Twice(header) => "`{header}` stands there more than once"
+            Encoding(name) => "the encoding `{problem.shown(&name)}` is not known"
+            Coded(name) => "there is something else in the {name}"
+            NoParts => "a message with parts has none"
+            NoEnd => "the last part has no end"
+        }
+    }
+}
+
+// How much of a message is read. What goes beyond is an error, and nothing of it is read.
+pub Limits := (
+    // Bytes in all.
+    size: int = 64 * 1024 * 1024
+    // How far parts and messages stand in each other.
+    depth: int = 32
+    parts: int = 10_000
+    // Headers of one part.
+    headers: int = 10_000
+)
+pub LimitError := Size(int) | Depth(int) | Count(int) | Headers(int) {
+    pub str := (&self) -> str {
+        self is {
+            Size(most) => "the message has more than {most} bytes: raise `size` of the limits"
+            Depth(most) => "more than {most} parts stand in each other: raise `depth` of the limits"
+            Count(most) => "the message has more than {most} parts: raise `parts` of the limits"
+            Headers(most) => "a part has more than {most} headers: raise `headers` of the limits"
+        }
+    }
+}

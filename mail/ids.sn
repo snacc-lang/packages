@@ -1,0 +1,60 @@
+use problem
+use std.strings
+
+// What `Message-ID`, `References` and `Content-ID` name a message or a part by, without `<` and
+// `>`.
+
+// So that one fits on a line with its name.
+most := 900
+
+// What somebody else may call a message.
+pub is_known := (id: &str) -> bool {
+    id != "" and id.len() <= most and id.is_utf8() and id.find_by((c) {
+        c <= ' ' or c == 127 or c == '<' or c == '>'
+    }) is None
+}
+// What we call one.
+pub checked := (field: &str, id: &str) -> Result((), problem.MessageError) {
+    parts := id.split("@").strs()
+    parts.len() == 2 and parts[0] != "" and parts[1] != "" and is_known(id) => Ok(())
+    Err(problem.MessageError.Id(field.copy(), id.copy()))
+}
+// All that stand in a header, and whether something else did. Some programs forget the brackets.
+pub read := (raw: &str) -> (List(str), bool) {
+    mut out: List(str) = []
+    mut is_odd := False
+    mut at := 0
+    while raw.find("<", at) is Some(from) {
+        if raw.view(at, from).trim() != "" { is_odd = True }
+        Some(to) := raw.find(">", from) else => {
+            at = from
+            break
+        }
+        id := without_blanks(raw.view(from + 1, to))
+        if is_known(&id) { out.push!(id) } else { is_odd = True }
+        at = to + 1
+    }
+    rest := raw.view(at, raw.len()).trim()
+    if rest != "" {
+        is_odd = True
+        if out.len() == 0 and rest.has("@") and is_known(rest) { out.push!(rest.copy()) }
+    }
+    (out, is_odd)
+}
+without_blanks := (text: &str) -> str {
+    mut out: List(u8) = []
+    for i in 0..text.len() { if not text[i].is_space() { out.push!(text[i]) } }
+    str.from(&out)
+}
+
+test "ids" {
+    read(" <a@b>\r\n <c@d> ") == (["a@b", "c@d"], False)
+    read("a@b") == (["a@b"], True)
+    read("<a@\r\n b>") == (["a@b"], False)
+    read("<> x <a@b") == ([], True)
+    read("") == ([], False)
+    checked("id", "a@b") == Ok(())
+    for bad in ["a", "@b", "a@b@c", "<a@b>", "a @b", "a@b\r\nBcc: c", ""] {
+        checked("id", &bad) is Err(_)
+    }
+}

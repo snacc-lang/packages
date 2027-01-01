@@ -1,0 +1,94 @@
+use mail
+use std.crypto.x509
+use std.encoding.csv
+use std.html
+use std.lists
+use std.numbers
+use std.paths
+use std.process
+use std.strings
+use std.testing
+
+// Mails a CSV file as a report: a table in the message, and the file with it. The settings come
+// from the environment:
+//
+//     MAIL_SERVER  smtps://user:password@mail.example.org
+//     MAIL_FROM    Reports <reports@example.org>
+//     MAIL_TO      ann@example.org, Bob <bob@example.org>
+//     MAIL_ROOTS   a file with certificates to trust, in place of those of the system
+//
+// Run it with `snacc run . -- sales.csv`, and test it with `snacc test main.sn`.
+
+Settings := (server: mail.Options, from: mail.Address, to: List(mail.Address)) {
+    read(E: process.Env) := (env: &E) -> Result(Settings) {
+        need := (name: str) -> Result(str) { env.get(name.copy()).ok_or("set {name}") }
+        Ok(Settings(
+            mail.Options.parse(&need("MAIL_SERVER")?)?
+            mail.Address.parse(&need("MAIL_FROM")?)?
+            mail.Address.parse_all(&need("MAIL_TO")?)?
+        ))
+    }
+}
+// At most so many lines stand in the message itself.
+most := 20
+
+report := (name: &str, bytes: List(u8), to: &Settings) -> Result(mail.Message) {
+    rows: List(List(str)) = csv.parse(str.from(&bytes))?
+    count := rows.len()
+    shown := rows.slice(0, numbers.min(most, count))
+    more := { count > most => "The first {most} of {count} rows.", "All {count} rows." }
+    table := html.element(
+        "table"
+        shown.map((row) { html.element("tr", row.map((cell) { html.element("td", cell.copy()) })) })
+    )
+    Ok(mail.Message(
+        to.from.copy()
+        to = to.to.copy()
+        subject = "Report: {name}"
+        text = Some("{more}\n\n{shown.map((row) { row.join("  ") }).join("\n")}\n")
+        html = Some("{html.print(&html.element("p", more.copy()))?}{html.print(&table)?}")
+        files = [mail.File(name.copy(), bytes, mail.Kind.parse("text/csv; charset=utf-8")?)]
+    ))
+}
+main := (sys: System) -> Result {
+    args := sys.args()
+    args.len() != 1 => Err("give one CSV file")
+    settings := Settings.read(&sys.env)?
+    it := report(&paths.name(&args[0]), sys.fs.read(args[0].copy())?, &settings)?
+    roots := {
+        sys.env.get("MAIL_ROOTS") is Some(path) =>
+            x509.Roots.from(&str.from(&sys.fs.read(path)?)).ok_or("MAIL_ROOTS has no certificates")?
+        x509.Roots.system(&sys.fs)?
+    }
+    client := mail.Client(&sys.net, &sys.random, &sys.clock, roots = Some(&roots))
+    mut server := client.open(settings.server.copy())?
+    receipt := server.send!(&it.outgoing(&sys.random, &sys.clock)?)?
+    sys.stdout.print("sent to {it.to.len()}: {receipt.reply}")
+    server.close()?
+    Ok(())
+}
+
+settings := (server: str) -> List((name: str, value: str)) {
+    [
+        ("MAIL_SERVER", server)
+        ("MAIL_FROM", "Reports <r@a.org>")
+        ("MAIL_TO", "ann@a.org, bob@b.org")
+    ]
+}
+test "the settings" {
+    all := Settings.read(&testing.env(settings("smtps://u:p@mail.a.org")))?
+    all.server.host == "mail.a.org" and all.from.name() == "Reports" and all.to.len() == 2
+    Settings.read(&testing.env([])) is Err(why) and "{why}".has("set MAIL_SERVER")
+    Settings.read(&testing.env(settings("smtps://"))) is Err(_)
+}
+test "a report" {
+    to := Settings.read(&testing.env(settings("smtps://mail.a.org")))?
+    it := report("sales.csv", "name,sum\n<b>,1\n".bytes(), &to)?
+    out := it.outgoing(&testing.entropy(1), &testing.clock(0))?
+    got := mail.parse(out.bytes())?
+    got.subject == "Report: sales.csv" and got.to.len() == 2
+    got.html()?.text()?.has("<td>&lt;b&gt;</td><td>1</td>")
+        and got.plain()?.text()?.has("All 2 rows.")
+    got.files()[0].name == Some("sales.csv")
+        and got.files()[0].bytes() == "name,sum\n<b>,1\n".bytes()
+}

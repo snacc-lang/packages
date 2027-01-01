@@ -1,0 +1,142 @@
+use address
+use body
+use fold
+use headers
+use ids
+use kind
+use moments
+use outgoing
+use problem
+use problem.MessageError
+use std.date.zones
+use std.encoding.hex
+use std.random
+use std.strings
+use std.time
+
+// A message that is written: what people fill in, and how it becomes lines.
+
+// A file that goes along. `name` can be of any script.
+pub File := (name: str, bytes: List(u8), kind: kind.Kind = kind.Kind.bytes())
+// A picture that stands in the HTML, as `<img src="cid:logo@report">` for the `id` `logo@report`.
+pub Picture := (id: str, bytes: List(u8), kind: kind.Kind)
+
+// What is missing is left out. With both, programs show `html` or `text`, whichever they can.
+pub Message := (
+    from: address.Address
+    to: List(address.Address) = []
+    subject: str = ""
+    text: Option(str) = None
+    html: Option(str) = None
+    files: List(File) = []
+    pictures: List(Picture) = []
+    cc: List(address.Address) = []
+    // Who gets it without the others knowing.
+    bcc: List(address.Address) = []
+    // Who gets the answers, in place of `from`.
+    replies: List(address.Address) = []
+    // Who sends it, where `from` is somebody else.
+    sender: Option(address.Address) = None
+    headers: List(headers.Header) = []
+    // `left@right`. A new one from the domain of `from` when it is left out.
+    id: Option(str) = None
+    // Now, in UTC, when it is left out.
+    date: Option(zones.Time) = None
+    // The `id` of the message that this one answers, and of those before it.
+    parent: Option(str) = None
+    references: List(str) = []
+) {
+    // The message as it goes out. Nothing in it can add a header: what would is a `MessageError`.
+    pub outgoing := (
+        &self
+        source: &random.Source
+        clock: &time.Clock
+    ) -> Result(outgoing.Outgoing, MessageError) {
+        self.checked()?
+        to := self.recipients()
+        to.len() == 0 => Err(Nobody)
+        mut head := fold.Writer.new()
+        self.head(&mut head, source, clock)?
+        content := body.of(self, source)?
+        mut out := head.done()
+        content.write(&mut out)
+        sender := { self.sender is Some(one) => one, self.from.copy() }
+        Ok(outgoing.Outgoing.made(sender, to, out))
+    }
+    // Everybody who gets it, each once.
+    recipients := (&self) -> List(address.Address) {
+        mut out := self.to.copy()
+        out.extend!(&self.cc)
+        out.extend!(&self.bcc)
+        address.unique(&out)
+    }
+    checked := (&self) -> Result((), MessageError) {
+        problem.line("subject", &self.subject)?
+        self.text is Some(text) and not text.is_utf8() => Err(NotUtf8("text"))
+        self.html is Some(html) and not html.is_utf8() => Err(NotUtf8("html"))
+        for one in &self.files {
+            problem.line("files", &one.name)?
+            if one.kind.is_of("multipart") { return Err(Multipart("files")) }
+        }
+        for one in &self.pictures {
+            ids.checked("pictures", &one.id)?
+            if one.kind.is_of("multipart") { return Err(Multipart("pictures")) }
+        }
+        self.pictures.len() > 0 and self.html is None => Err(NoHtml)
+        if self.id is Some(id) { ids.checked("id", id)? }
+        self.parent is Some(id) and not ids.is_known(id) => Err(Id("parent", id.copy()))
+        for id in &self.references {
+            if not ids.is_known(id) { return Err(Id("references", id.copy())) }
+        }
+        Ok(())
+    }
+    head := (
+        &self
+        to: &mut fold.Writer
+        source: &random.Source
+        clock: &time.Clock
+    ) -> Result((), MessageError) {
+        at := { self.date is Some(at) => at, zones.utc().at(clock.now()) }
+        line(to, "Date", &moments.print(&at).ok_or(MessageError.Year(at.date().year))?)
+        people(to, "From", &[self.from.copy()])
+        if self.sender is Some(one) { people(to, "Sender", &[one]) }
+        people(to, "Reply-To", &self.replies)
+        people(to, "To", &self.to)
+        people(to, "Cc", &self.cc)
+        // Some servers take a message without `To` for spam.
+        if self.to.len() + self.cc.len() == 0 { line(to, "To", "undisclosed-recipients:;") }
+        if self.subject != "" {
+            to.begin!("Subject")
+            to.text!(&self.subject)
+            to.end!()
+        }
+        id := { self.id is Some(id) => id, "{hex.print(&source.bytes(16))}@{self.from.domain()}" }
+        named(to, "Message-ID", &[id])
+        if self.parent is Some(old) { named(to, "In-Reply-To", &[old]) }
+        mut before := self.references.copy()
+        if self.parent is Some(old) and not before.has(old) { before.push!(old.copy()) }
+        named(to, "References", &before)
+        for one in &self.headers { one.write(to) }
+        line(to, "MIME-Version", "1.0")
+        fold.longest(&to.out) > fold.limit => Err(TooLong("headers", fold.limit))
+        Ok(())
+    }
+}
+// Words that stand as they are.
+line := (to: &mut fold.Writer, name: &str, text: &str) {
+    to.begin!(name)
+    for one in text.split(" ") { to.word!(one) }
+    to.end!()
+}
+people := (to: &mut fold.Writer, name: &str, all: &List(address.Address)) {
+    if all.len() == 0 { return }
+    to.begin!(name)
+    for i in 0..all.len() { all[i].write(to, i + 1 == all.len()) }
+    to.end!()
+}
+named := (to: &mut fold.Writer, name: &str, all: &List(str)) {
+    if all.len() == 0 { return }
+    to.begin!(name)
+    for id in all { to.word!("<{id}>") }
+    to.end!()
+}

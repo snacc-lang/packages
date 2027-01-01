@@ -1,0 +1,53 @@
+pub(package, smtp)
+
+use std.strings
+
+// What a server can do, as it says to `EHLO`.
+
+pub Features := (
+    starttls: bool = False
+    pipelining: bool = False
+    // Text that is not ASCII, 8BITMIME.
+    wide: bool = False
+    // Addresses and headers that are not ASCII, SMTPUTF8.
+    utf8: bool = False
+    // The most bytes of a message, if it says so.
+    size: Option(int) = None
+    // The ways to sign in, such as `PLAIN`.
+    auth: List(str) = []
+) {
+    // From the lines behind the first one.
+    pub(smtp) read := (lines: &List(str)) -> Features {
+        mut out := Features()
+        for i in 1..lines.len() {
+            words := lines[i].upper().replace("AUTH=", "AUTH ").words().strs()
+            if words.len() == 0 { continue }
+            words[0] is {
+                "STARTTLS" => out.starttls = True
+                "PIPELINING" => out.pipelining = True
+                "8BITMIME" => out.wide = True
+                "SMTPUTF8" => out.utf8 = True
+                // Zero is no limit, RFC 1870, 3.
+                "SIZE" => if words.len() > 1 and int.parse(&words[1]) is Some(n) and n > 0 {
+                    out.size = Some(n)
+                }
+                "AUTH" => {
+                    for j in 1..words.len() {
+                        if not out.auth.has(&words[j]) { out.auth.push!(words[j].copy()) }
+                    }
+                }
+                _ => { }
+            }
+        }
+        out
+    }
+}
+
+test "what a server can do" {
+    all := Features.read(&[
+        "mail.a.org", "size 1000", "STARTTLS", "AUTH PLAIN login", "AUTH=LOGIN", "x"
+    ])
+    all == Features(starttls = True, size = Some(1000), auth = ["PLAIN", "LOGIN"])
+    Features.read(&["x STARTTLS"]) == Features()
+        and Features.read(&["x", "SIZE 0", ""]) == Features()
+}

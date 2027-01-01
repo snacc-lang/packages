@@ -1,0 +1,91 @@
+use std.encoding.binary
+use std.encoding.utf16
+use std.strings
+
+// Text in the character sets that mail has, as far as `std` or a small table reads them.
+
+pub Charset := Utf8 | Utf16(Option(binary.Order)) | Windows1252 | Latin9 {
+    // By the name in a header. ASCII is read as UTF-8, which it is a part of, and ISO 8859-1 as
+    // windows-1252, which is what programs that say the first mean, as browsers do it.
+    pub find := (name: &str) -> Option(Charset) {
+        name.lower() is {
+            "utf-8" | "utf8" | "us-ascii" | "ascii" | "ansi_x3.4-1968" | "646" => Some(Utf8)
+            "utf-16" | "utf16" => Some(Utf16(None))
+            "utf-16le" => Some(Utf16(Some(.Little)))
+            "utf-16be" => Some(Utf16(Some(.Big)))
+            "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "latin-1" | "l1" |
+                "windows-1252" | "cp1252" | "cp-1252" | "x-cp1252" => Some(Windows1252)
+            "iso-8859-15" | "iso8859-15" | "iso_8859-15" | "latin9" | "latin-9" => Some(Latin9)
+            _ => None
+        }
+    }
+    // The text, with U+FFFD for what is broken, and whether something was.
+    pub read := (&self, bytes: &List(u8)) -> (str, bool) {
+        self is {
+            Utf8 => mended(str.from(bytes))
+            Utf16(order) => {
+                // Without a mark it is big, RFC 2781, 4.3.
+                said := order is { Some(_) => order, None => utf16.order(bytes) }
+                utf16.parse(bytes, said.or(.Big)) is {
+                    Ok(text) => (text, False)
+                    Err(_) => (utf16.lossy(bytes, said.or(.Big)), True)
+                }
+            }
+            Windows1252 => by_table(bytes, (c) {
+                c >= 0x80 and c < 0xA0 => windows[int(c) - 0x80]
+                int(c)
+            })
+            Latin9 => by_table(bytes, (c) {
+                c is {
+                    0xA4 => 0x20AC
+                    0xA6 => 0x160
+                    0xA8 => 0x161
+                    0xB4 => 0x17D
+                    0xB8 => 0x17E
+                    0xBC => 0x152
+                    0xBD => 0x153
+                    0xBE => 0x178
+                    _ => int(c)
+                }
+            })
+        }
+    }
+}
+// What windows-1252 has from 0x80 to 0x9F. Five places are empty, and stay the controls they are
+// in ISO 8859-1, as in the WHATWG Encoding Standard.
+windows := [
+    0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152
+    0x8D, 0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122
+    0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178
+]
+by_table := (bytes: &List(u8), code: (u8) -> int) -> (str, bool) {
+    mut out: List(u8) = []
+    out.reserve!(bytes.len())
+    for c in bytes { if c < 0x80 { out.push!(c) } else { _ = out.push_rune!(code(c)) } }
+    (str.from(&out), False)
+}
+// What stands for what is broken: U+FFFD.
+pub broken := "\xEF\xBF\xBD"
+// UTF-8 with U+FFFD for each byte that is none, and whether there was one.
+pub mended := (text: str) -> (str, bool) {
+    text.is_utf8() => (text, False)
+    mut out: List(u8) = []
+    for one in text.chars() {
+        if one.len() == 1 and one[0] >= 0x80 { out.push_str!(broken) } else { out.push_str!(one) }
+    }
+    (str.from(&out), True)
+}
+
+test "what each of them reads" {
+    read := (name: &str, bytes: List(u8)) -> (str, bool) {
+        Charset.find(name).expect("a charset").read(&bytes)
+    }
+    read("US-ASCII", "é".bytes()) == ("é", False)
+    read("utf-8", "a\xFFb".bytes()) == ("a{broken}b", True)
+    read("ISO-8859-1", [0xE9, 0x80, 'a']) == ("é€a", False)
+    read("iso-8859-15", [0xE9, 0xA4, 'a']) == ("é€a", False)
+    read("utf-16", [0xFF, 0xFE, 0xE9, 0]) == ("é", False)
+    read("utf-16", [0, 0xE9]) == ("é", False)
+    read("utf-16le", [0xE9, 0, 1]) == ("é{broken}", True)
+    Charset.find("koi8-r") is None
+}

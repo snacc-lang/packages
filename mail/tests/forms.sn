@@ -1,0 +1,92 @@
+use mail
+use std.encoding.base64
+use std.strings
+
+// One message that dkimpy signed in all four forms of RFC 6376, 3.4, with a key made for this.
+
+half := [
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkf0NzGdLz4SGYwiFJ+2RG0BvP2t4YjzYshvX8XL2"
+    "eIF3lv38xvYWlZQ9ydv2Mt61UnwjH7G2hnyOkFeM8v09D1wB1P6EvpcsZ6PWbiwHusSjncnV/1o53OID/Q9l"
+    "lYaA++AktA+xKze4AY+RUW8P1pxYLj08pM27zYOg0TTO7SO7CRwb3o77gJRVyiBjOfa7X/r7UtOi+9KEfaFG"
+    "mrZsJExAn7RoDbondsnixJtosImDIDPXfzta17BZXMnMHsii5twgB3xh/MF0itGU8NgBAaQmg0W5rWO8EzKm"
+    "1yiLWFSUB6BFDHFXGEqxnNoqIomq7nXaS22+RbcAxUxLJQ5KpQIDAQAB"
+].join("")
+record := "v=DKIM1; k=rsa; p={half}"
+now := 1_798_800_000_000_000_000
+
+fits := (text: &str) -> bool {
+    bytes := base64.parse(text).expect("base64")
+    all := mail.signatures(&bytes)
+    one := all[0].copy().expect("a signature")
+    other := str.from(&bytes).replace("there", "where").bytes()
+    one.check(&bytes, &record, now) == Ok(())
+        and one.check(&other, &record, now) == Err(mail.SignatureError.Body)
+}
+
+test "simple/simple" {
+    fits(
+        &[
+            "REtJTS1TaWduYXR1cmU6IHY9MTsgYT1yc2Etc2hhMjU2OyBjPXNpbXBsZS9zaW1wbGU7IGQ9YS50ZXN0OyBp"
+            "PUBhLnRlc3Q7DQogcT1kbnMvdHh0OyBzPWswOyB0PTE3OTg3OTA5MDQ7IGg9ZnJvbSA6IHRvIDogc3ViamVj"
+            "dCA6IGZyb207DQogYmg9bjVkRGNwNkJkeU9EZU4xOTNONE9WMEVKb2o4dSs1NEloSFNwL2RGa2t0OD07DQog"
+            "Yj1FeWVtZks1N3pSZHg3RXdCcU5NcmU3MkxtNkZQTUZZOUJPQnB2NGtsNjZacFlnbWNIR1NBelp2L3diUlg1"
+            "QXVQUTlJTkENCiBWdUF2Z0V1L2h6WllQWFFRdkNRa3RxYUZCN3NTblNNNGhIQzVUOUlJYjJ1S0VxczBmUEpj"
+            "eVhOMWtBYnhXanFaY3JCSndXWg0KIEsreGNuWjJUbU95bFdUK3lBMmxpV2crWWlTQjJnSWJ4dGErVTJEci9Z"
+            "TlV2M0pKT2R5WnR1UnRKUnVzUjN4M3lEWDZSYlZxDQogUUhWSDNqTTZlNE1QbXNxcCtuVHFOQ1drcDhmOWZi"
+            "RHRleXRvWXVGM1RqZ1hrMlNoa0p1enJGc25uY1dXS0ExRHJlK1BLRzINCiBpN0RKNlZRYTA5Ynp3dEN6c2Vh"
+            "anNsbUV6aVZFZytUTU9jRUl1c204clFXNTJFVWlBYm5KUEcrV1I4S1E9PQ0KRnJvbTogYW5uQGEudGVzdA0K"
+            "VG86ICBib2JAYi50ZXN0DQpTdWJqZWN0OiBhICBiDQoJYw0KDQpoaSAgdGhlcmUgDQoNCngNCg0K"
+        ].join("")
+    )
+}
+
+test "relaxed/simple" {
+    fits(
+        &[
+            "REtJTS1TaWduYXR1cmU6IHY9MTsgYT1yc2Etc2hhMjU2OyBjPXJlbGF4ZWQvc2ltcGxlOyBkPWEudGVzdDsg"
+            "aT1AYS50ZXN0Ow0KIHE9ZG5zL3R4dDsgcz1rMDsgdD0xNzk4NzkwOTA0OyBoPWZyb20gOiB0byA6IHN1Ympl"
+            "Y3QgOiBmcm9tOw0KIGJoPW41ZERjcDZCZHlPRGVOMTkzTjRPVjBFSm9qOHUrNTRJaEhTcC9kRmtrdDg9Ow0K"
+            "IGI9SmNHaHhyL2hOc1VYYmVIVW5WYWVUQWhMZitYZzRvSDIzYUN3UnB4dis4K1BzTkdQMFJTbVozVGRQYVJM"
+            "eHl0WTJva2hYDQogR1FvNWZnWTNzVXgrUHYvWkRwTk1IZU1VZ0Rlb0lRQnN2cktiWmNqbGxGRXVKN29WbDYw"
+            "SHBNaSt2U21NeFpqT24rZjN0bXkNCiB2WGduLzdROWJZNndwc1V1bDdHcllpZzdsaGVnVXpWV3dIZEhaNzBq"
+            "RHY0R0cxb24wYjRHRnRkTVJOV1ZUWHpjMHFkeFBpQQ0KIFEyVWhyV1ZLakxuSmJsS3A3RUxZNlNFSmR6ZVpx"
+            "VWFocHpiOGY0eHNHb3dmZU5GOWNwMFlGMzNwLytFZHN5d1ppMysvTFQvDQogM1k3RGxWbXdMVHNPOGNWbkRS"
+            "THIzNkJXZXA4aExiRWQxekRXRTFSZ08zVkRBWjkzZmUvc2R6K3VOUllRPT0NCkZyb206IGFubkBhLnRlc3QN"
+            "ClRvOiAgYm9iQGIudGVzdA0KU3ViamVjdDogYSAgYg0KCWMNCg0KaGkgIHRoZXJlIA0KDQp4DQoNCg=="
+        ].join("")
+    )
+}
+
+test "simple/relaxed" {
+    fits(
+        &[
+            "REtJTS1TaWduYXR1cmU6IHY9MTsgYT1yc2Etc2hhMjU2OyBjPXNpbXBsZS9yZWxheGVkOyBkPWEudGVzdDsg"
+            "aT1AYS50ZXN0Ow0KIHE9ZG5zL3R4dDsgcz1rMDsgdD0xNzk4NzkwOTA0OyBoPWZyb20gOiB0byA6IHN1Ympl"
+            "Y3QgOiBmcm9tOw0KIGJoPTV5dzJpa2lwdnRpUkFoRTBJUHIrMXlISklmZ0p1OTJUbVhFbXVZRG5TcEE9Ow0K"
+            "IGI9UFUxeWNaTm93TWhYbFZKNExTUGhlNVVrci85eXdPMlRFMndGUFRLMDQwc1JkZ1RWWFYzUllyZUJyTE4w"
+            "ZFlnS2l1eWQ2DQogTkoxdzMxTFZxbE9LMnNVdlRxbFR5SGV2cnVFVWx3UXB3TlRlUmtUdFVZbWtHdWZVUU03"
+            "VTVsZy9qZVU5SDVmWElCTkgzUngNCiBBZ042eFp3Sm9SbjJwRGNDb0Z5NWhiMW9TQXUxeWhTeGJQVlhBZUxQ"
+            "SDhSWnpvVjl4S3lESUlpckEwMGxxNFpreGlHaTErSg0KIGx0RzdkU0t5ZVJMbkVEaDc0U3V6N1hHb3JUMVFQ"
+            "Tko4NDRISVc4Z3l2U1J1Um5iUlF1ZFFLL1JFMXRMeFp0MisxZnZ3amNEDQogRWJLUlZlM2Y0V2hSY3gvK1ZV"
+            "WlJhSlVLeVBqS1BITjFBK3FXTCtuOURrQ1BJTmY5aHNlUGFMUktqOWZRPT0NCkZyb206IGFubkBhLnRlc3QN"
+            "ClRvOiAgYm9iQGIudGVzdA0KU3ViamVjdDogYSAgYg0KCWMNCg0KaGkgIHRoZXJlIA0KDQp4DQoNCg=="
+        ].join("")
+    )
+}
+
+test "relaxed/relaxed" {
+    fits(
+        &[
+            "REtJTS1TaWduYXR1cmU6IHY9MTsgYT1yc2Etc2hhMjU2OyBjPXJlbGF4ZWQvcmVsYXhlZDsgZD1hLnRlc3Q7"
+            "DQogaT1AYS50ZXN0OyBxPWRucy90eHQ7IHM9azA7IHQ9MTc5ODc5MDkwNDsgaD1mcm9tIDogdG8gOiBzdWJq"
+            "ZWN0IDoNCiBmcm9tOyBiaD01eXcyaWtpcHZ0aVJBaEUwSVByKzF5SEpJZmdKdTkyVG1YRW11WURuU3BBPTsN"
+            "CiBiPVRVNjhvVGFJZzNpenhzbld2WDdZOXUvS1Q2M3I0eEo1VzBncFBoRlBTNzVkME5wR1drazJqbWtxTngr"
+            "QTVZd2dVaVpFNQ0KIGJQemxYMm80cjVmVDV5bk5VYTExVlJ4V3VXaFdxeGNpRVR1NGdmMFNjV3NxMDRKR2d5"
+            "MnByeThqYUgxRWsraDdEWEFOeU4rDQogaWFuNGsvSk9uS3gvd3JSdDNCY0hkT1NTaXRWd0dCN3BNZlBsR3NW"
+            "aVEzUGtXbEQ0eUFxOGZpaHJ5c2JPY0k1UHhkcmVaRDUNCiBUNFRDdnpjMHlxdjVzZ0h1d2xNa25kQ3JtNTZn"
+            "b0I4RXJrZS9BVWtsdVRhbnZLNFMzbnE0WTdCaFN6RUdDSXd5ekk4UG5FYQ0KIDZKeEl4bHF0YitUNTJWOEUx"
+            "VzdkaytUM2hVMmM2OUpuMzM2NFU4QktBQVZxeUVYWW1XbnJwck1aWW10Zz09DQpGcm9tOiBhbm5AYS50ZXN0"
+            "DQpUbzogIGJvYkBiLnRlc3QNClN1YmplY3Q6IGEgIGINCgljDQoNCmhpICB0aGVyZSANCg0KeA0KDQo="
+        ].join("")
+    )
+}

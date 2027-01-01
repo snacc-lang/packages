@@ -1,0 +1,105 @@
+use mail
+use std.cli
+use std.crypto.x509
+use std.lists
+use std.strings
+use std.time
+
+// Sends a row of messages to a server that somebody started, and says what became of each:
+//
+//     snacc run mail/tests/real -- smtps://ann:secret@localhost:2465 --roots ca.crt
+//
+// `./check` does not run it, since it needs such a server. NOTES.md says which ones had it.
+
+Wish := (
+    @cli.Arg server: str
+    @cli.Help("a file with certificates to trust, in place of those of the system")
+    roots: Option(str) = None
+    @cli.Help("who gets the messages")
+    to: str = "bob@b.test"
+    @cli.Help("somebody that the server refuses")
+    nobody: Option(str) = None
+    @cli.Help("a file with a key to sign one more message with, as `k0`, `k1` and so on of a.test")
+    key: List(str) = []
+)
+letter := (to: &str, subject: str, text: str) -> Result(mail.Message) {
+    Ok(mail.Message(
+        mail.Address.parse("Ann <ann@a.test>")?
+        to = mail.Address.parse_all(to)?
+        subject = subject
+        text = Some(text)
+    ))
+}
+main := (sys: System) -> Result {
+    wish: Wish = cli.args(&sys)
+    roots := {
+        wish.roots is Some(path) =>
+            x509.Roots.from(&str.from(&sys.fs.read(path)?)).ok_or("no certificates")?
+        x509.Roots.system(&sys.fs)?
+    }
+    client := mail.Client(&sys.net, &sys.random, &sys.clock, roots = Some(&roots))
+    mut server := client.connect(wish.server.copy())?
+    can := server.features()
+    sys.stdout.print("TLS {server.is_secure()}, pipelining {can.pipelining}, 8BITMIME {can.wide}, SMTPUTF8 {can.utf8}, size {can.size.or(0)}")
+    say := (name: &str, done: Result(mail.Receipt, mail.SendError)) {
+        sys.stdout.print({
+            done is { Ok(got) => "{name}: {got.reply}", Err(why) => "{name}: ERROR {why}" }
+        })
+    }
+    out := (it: &mail.Message) -> Result(mail.Outgoing) {
+        Ok(it.outgoing(&sys.random, &sys.clock)?)
+    }
+    short := (to: &str, subject: str, text: str) -> Result(mail.Outgoing) {
+        out(&letter(to, subject, text)?)
+    }
+
+    say("plain", server.send!(&short(&wish.to, "plain", "one\n.\n..two\nFrom me\n\n")?))
+    mut full := letter(
+        &wish.to
+        "Grüße aus Zürich 🎄 und 日本, lang genug für eine zweite Zeile"
+        "Grüße\n"
+    )?
+    full.html = Some("<p>Grüße <img src=\"cid:x@y\"></p>")
+    full.pictures = [mail.Picture("x@y", [1, 2, 3], mail.Kind.parse("image/png")?)]
+    full.files = [mail.File("Übersicht.pdf", [0, 13, 10, 46, 255])]
+    say("full", server.send!(&out(&full)?))
+    say("large", server.send!(&short(&wish.to, "large", ".{"x".repeat(70)}\n".repeat(70_000))?))
+    say(
+        "wide"
+        server.send!(
+            &mail.Outgoing.from(
+                Some(mail.Address.parse("ann@a.test")?)
+                mail.Address.parse_all(&wish.to)?
+                "From: ann@a.test\r\nSubject: wide\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nGr\xC3\xBC\xC3\x9Fe\r\n".bytes()
+            )?
+        )
+    )
+    if can.utf8 {
+        mut script := letter(&wish.to, "script", "x")?
+        script.from = mail.Address.parse("zoë@a.test")?
+        say("script", server.send!(&out(&script)?))
+    }
+    if wish.nobody is Some(nobody) {
+        both := "{wish.to}, {nobody}"
+        say("nobody, all", server.send!(&short(&both, "nobody all", "x")?))
+        some := server.send!(&short(&both, "nobody some", "x")?, partial = True)
+        if some is Ok(got) {
+            sys.stdout.print("refused: {got.refused.map((one) { one.str() }).join("; ")}")
+        }
+        say("nobody, some", some)
+    }
+    if wish.key.len() > 0 {
+        mut signed := out(&full)?
+        for i in 0..wish.key.len() {
+            key := mail.SigningKey.parse(&str.from(&sys.fs.read(wish.key[i].copy())?))?
+            signed = mail.Signer.new("a.test", "k{i}", key)?.sign(&signed, sys.clock.now())?
+        }
+        say("signed", server.send!(&signed))
+    }
+    begin := sys.clock.steady()
+    for i in 0..200 { _ = server.send!(&short(&wish.to, "many {i}", "x")?)? }
+    sys.stdout.print("200 in {time.brief(sys.clock.steady() - begin)}")
+    server.check!()?
+    server.close()?
+    Ok(())
+}

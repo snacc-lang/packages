@@ -1,0 +1,119 @@
+use std.numbers
+use std.strings
+
+// The pieces of a structured header, RFC 5322, 3.2: words, quoted strings, comments and signs.
+
+pub Token := Atom(str) | Quoted(str) | Literal(str) | Comment(str) | Sign(u8)
+// `from` and `to` are where it stands. `spaced`: a blank or a comment stands in front of it.
+// `closed`: the quote, bracket or parenthesis has its other half.
+pub Piece := (token: Token, from: int, to: int, spaced: bool, closed: bool = True) {
+    pub is_sign := (&self, sign: u8) -> bool { self.token is Sign(c) and c == sign }
+}
+
+specials := "()<>[]:;@\\,\""
+is_blank := (c: u8) -> bool { c == ' ' or c == '\t' or c == '\r' or c == '\n' }
+is_atom := (c: u8) -> bool { c > ' ' and c != 127 and not c.is_in(specials) }
+
+// All of them. Nothing is refused: what fits nowhere is a sign.
+pub pieces := (src: &str) -> List(Piece) {
+    mut out: List(Piece) = []
+    mut at := 0
+    mut spaced := False
+    while at < src.len() {
+        from := at
+        c := src[at]
+        if is_blank(c) {
+            at += 1
+            spaced = True
+            continue
+        }
+        if c == '"' {
+            (text, end, closed) := quoted(src, at)
+            out.push!(Piece(Quoted(text), from, end, spaced, closed))
+            at = end
+        } else if c == '(' {
+            (text, end, closed) := comment(src, at)
+            out.push!(Piece(Comment(text), from, end, spaced, closed))
+            at = end
+        } else if c == '[' {
+            end := src.find("]", at)
+            to := end.or(src.len())
+            out.push!(Piece(
+                Literal(src.slice(at + 1, to))
+                from
+                at_most(to + 1, src)
+                spaced
+                end is Some(_)
+            ))
+            at = at_most(to + 1, src)
+        } else if is_atom(c) {
+            while at < src.len() and is_atom(src[at]) { at += 1 }
+            out.push!(Piece(Atom(src.slice(from, at)), from, at, spaced))
+        } else {
+            at += 1
+            out.push!(Piece(Sign(c), from, at, spaced))
+        }
+        spaced = c == '('
+    }
+    out
+}
+at_most := (at: int, src: &str) -> int { numbers.min(at, src.len()) }
+
+// What stands between the quote at `at` and the next one, without `\`, and where it ends. A line
+// break is a fold and goes.
+pub quoted := (src: &str, at: int) -> (str, int, bool) {
+    mut out: List(u8) = []
+    mut i := at + 1
+    while i < src.len() {
+        c := src[i]
+        if c == '"' { return (str.from(&out), i + 1, True) }
+        if c == '\\' and i + 1 < src.len() {
+            out.push!(src[i + 1])
+            i += 2
+            continue
+        }
+        if c != '\r' and c != '\n' { out.push!(c) }
+        i += 1
+    }
+    (str.from(&out), src.len(), False)
+}
+// The same for a comment, which can hold others.
+comment := (src: &str, at: int) -> (str, int, bool) {
+    mut out: List(u8) = []
+    mut depth := 1
+    mut i := at + 1
+    while i < src.len() {
+        c := src[i]
+        if c == '\\' and i + 1 < src.len() {
+            out.push!(src[i + 1])
+            i += 2
+            continue
+        }
+        if c == '(' { depth += 1 }
+        if c == ')' {
+            depth -= 1
+            if depth == 0 { return (str.from(&out), i + 1, True) }
+        }
+        if c != '\r' and c != '\n' { out.push!(c) }
+        i += 1
+    }
+    (str.from(&out), src.len(), False)
+}
+
+test "pieces" {
+    all := pieces("Ann \"B. \\\"C\\\"\" (at (work)) <a.b@[1.2]>")
+    all[0].token == Atom("Ann") and not all[0].spaced
+    all[1].token == Quoted("B. \"C\"") and all[1].spaced
+    all[2].token == Comment("at (work)")
+    all[3].is_sign('<') and all[3].spaced
+    all[4].token == Atom("a.b") and not all[4].spaced
+    all[6].token == Literal("1.2")
+    all.len() == 8
+}
+test "what has no end" {
+    for text in ["\"ab", "(ab", "[ab", "(a(b)"] {
+        all := pieces(&text)
+        all.len() == 1 and not all[0].closed and all[0].to == text.len()
+    }
+    pieces("").len() == 0
+}

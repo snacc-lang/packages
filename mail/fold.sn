@@ -1,0 +1,129 @@
+use std.lists
+use std.numbers
+use std.strings
+use words
+
+// Writes headers, line by line. Everything between the name and the end goes through `word!`,
+// `text!` or `join!`, and none of these can write a line break other than a fold.
+
+// The line that is aimed at, and the one that no server has to take more than, RFC 5322, 2.1.1.
+pub most := 78
+pub limit := 998
+
+pub Writer := (out: List(u8) = [], priv column: int = 0, priv start: int = 0) {
+    pub new := () -> Writer { Writer() }
+    // `name` is a token.
+    pub begin! := (&mut self, name: &str) {
+        self.out.push_str!(name)
+        self.out.push!(':')
+        self.column = name.len() + 1
+        self.start = self.column
+    }
+    // What was written.
+    pub done := (self) -> List(u8) {
+        Writer(out, _, _) := self
+        out
+    }
+    pub end! := (&mut self) { self.out.push_str!("\r\n") }
+    // Something in one piece behind a blank, on a new line when it does not fit here.
+    pub word! := (&mut self, text: &str) {
+        self.blank!(text.len())
+        self.join!(text)
+    }
+    // The same directly behind what is there.
+    pub join! := (&mut self, text: &str) {
+        if text.find_by((c) { c < ' ' or c == 127 }) is Some(at) {
+            panic("a header with the control character {text[at]}")
+        }
+        self.out.push_str!(text)
+        self.column += text.len()
+    }
+    blank! := (&mut self, size: int) {
+        // One more place, for a `;` behind it.
+        if self.column + 2 + size > most and self.column > self.start {
+            self.out.push_str!("\r\n")
+            self.column = 0
+        }
+        self.out.push!(' ')
+        self.column += 1
+    }
+    // Text of any script. Words that ASCII has stay readable, and blanks stay as many as they are.
+    pub text! := (&mut self, text: &str) {
+        if text == "" { return }
+        parts := text.split(" ").strs()
+        // A blank beside a blank is only kept within an encoded word, with a letter beside it.
+        mut plain := parts.map(words.is_plain)
+        for i in 0..parts.len() {
+            if parts[i] == "" {
+                if i > 0 { plain[i - 1] = False }
+                if i + 1 < parts.len() { plain[i + 1] = False }
+            }
+        }
+        mut at := 0
+        while at < parts.len() {
+            if plain[at] {
+                self.word!(&parts[at])
+                at += 1
+                continue
+            }
+            from := at
+            while at < parts.len() and not plain[at] { at += 1 }
+            self.encoded!(&parts.slice(from, at).join(" "))
+        }
+    }
+    // Only encoded words.
+    pub encoded! := (&mut self, text: &str) {
+        left := most - 2 - self.column - 1
+        first := { left >= 30 and left < words.most => left, words.most }
+        for one in words.encoded(text, first) { self.word!(&one) }
+    }
+}
+// The longest line of what was written, without its end.
+pub longest := (bytes: &List(u8)) -> int {
+    mut out := 0
+    mut from := 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' {
+            size := i - from - { i > from and bytes[i - 1] == '\r' => 1, 0 }
+            if size > out { out = size }
+            from = i + 1
+        }
+    }
+    numbers.max(bytes.len() - from, out)
+}
+
+test "a subject" {
+    write := (text: str) -> str {
+        mut to := Writer()
+        to.begin!("Subject")
+        to.text!(&text)
+        to.end!()
+        str.from(&to.out)
+    }
+    write("Hello") == "Subject: Hello\r\n"
+    write("the café is open") == "Subject: the =?utf-8?q?caf=C3=A9?= is open\r\n"
+    write("") == "Subject:\r\n"
+    for text in [
+        "a  b"
+        " a"
+        "a "
+        "  "
+        "a=?b"
+        "=?utf-8?q?a?="
+        "x".repeat(2000)
+        "日本語 ".repeat(40)
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
+    ] {
+        line := write(text)
+        longest(&line.bytes()) <= most
+        // The blanks around a header are no part of it.
+        words.read(line.slice(8, line.len())) == text or text.trim() != text
+        not line.has("\r\n\r\n") and not line.has("\r\n \r\n")
+    }
+}
+test "blanks at the ends are kept in the words" {
+    mut to := Writer()
+    to.begin!("Subject")
+    to.text!(" a ")
+    str.from(&to.out) == "Subject: =?utf-8?q?_a_?="
+}

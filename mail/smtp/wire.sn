@@ -1,0 +1,127 @@
+pub(package, smtp)
+
+use problem
+use smtp.errors.SendError
+use smtp.reply
+use std.crypto.tls
+use std.io
+use std.lists
+use std.strings
+
+// Bytes to a server and answers from it. Once both sides are apart the connection is of no use,
+// and says so.
+
+// The stream, encrypted or not.
+pub Link(S: tls.Transport) := Plain(S) | Secure(tls.Stream(S)) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self is { Plain(stream) => stream.read(most), Secure(stream) => stream.read(most) }
+    }
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self is { Plain(stream) => stream.write(bytes), Secure(stream) => stream.write(bytes) }
+    }
+    pub set_timeout := (&self, read: Option(int), write: Option(int)) -> Result((), io.Error) {
+        self is {
+            Plain(stream) => stream.set_timeout(read, write)
+            Secure(stream) => stream.set_timeout(read, write)
+        }
+    }
+}
+// More than any server says at once.
+most := 100_000
+
+pub Wire(S: tls.Transport) := (
+    below: Link(S)
+    timeout: int
+    priv inbox: List(u8) = []
+    priv at: int = 0
+    priv broken: Option(str) = None
+) {
+    pub new := (below: Link(S), timeout: int) -> Result(Wire(S), SendError) {
+        mut out := Wire(below, timeout)
+        out.wait!(timeout)?
+        Ok(out)
+    }
+    pub is_secure := (&self) -> bool { self.below is Secure(_) }
+    pub is_broken := (&self) -> bool { self.broken is Some(_) }
+    pub spoil! := (&mut self, why: str) { if self.broken is None { self.broken = Some(why) } }
+    // Whether the server said more than it was asked.
+    pub has_some := (&self) -> bool { self.at < self.inbox.len() }
+    pub wait! := (&mut self, time: int) -> Result((), SendError) {
+        self.below.set_timeout(Some(time), Some(self.timeout)) is Err(why) =>
+            Err(self.failed!(why, "a timeout"))
+        Ok(())
+    }
+    pub send! := (&mut self, bytes: &List(u8), step: &str) -> Result((), SendError) {
+        self.broken is Some(why) => Err(Broken(why))
+        self.below.write(bytes) is Err(why) => Err(self.failed!(why, step))
+        Ok(())
+    }
+    pub say! := (&mut self, line: &str, step: &str) -> Result((), SendError) {
+        self.send!(&"{line}\r\n".bytes(), step)
+    }
+    failed! := (&mut self, why: io.Error, step: &str) -> SendError {
+        self.spoil!(why.str())
+        why.kind is TimedOut => Timeout(step.copy())
+        Io(why)
+    }
+    pub refuse! := (&mut self, why: str) -> SendError {
+        self.spoil!(why.copy())
+        Protocol(why)
+    }
+    // The next answer. One of 421 is the last: the server hangs up.
+    pub reply! := (&mut self, step: &str) -> Result(reply.Reply, SendError) {
+        mut all: List(str) = []
+        mut code := 0
+        mut size := 0
+        while {
+            text := self.line!(most - size, step)?
+            size += text.len() + 1
+            Some((one, more, rest)) := reply.line(&text) else =>
+                return Err(self.refuse!("it said `{problem.shown(&text)}` after {step}"))
+            if all.len() > 0 and one != code {
+                return Err(self.refuse!("one answer has the codes {code} and {one}"))
+            }
+            code = one
+            all.push!(rest)
+            if not more { break }
+        }
+        out := reply.joined(code, &all)
+        if code == 421 { self.spoil!("the server said {out}") }
+        Ok(out)
+    }
+    line! := (&mut self, room: int, step: &str) -> Result(str, SendError) {
+        self.broken is Some(why) => Err(Broken(why))
+        mut from := self.at
+        while {
+            while from < self.inbox.len() and self.inbox[from] != '\n' { from += 1 }
+            if from - self.at >= room {
+                return Err(self.refuse!("an answer has more than {most} bytes"))
+            }
+            if from < self.inbox.len() {
+                text := str.from(&self.inbox.slice(self.at, from))
+                self.at = from + 1
+                if self.at == self.inbox.len() {
+                    self.inbox = []
+                    self.at = 0
+                }
+                return Ok(text.strip_suffix("\r").or(&text).copy())
+            }
+            self.below.read(4096) is {
+                Err(why) => return Err(self.failed!(why, step))
+                Ok(got) => {
+                    if got.len() == 0 {
+                        why := "the server closed the connection after {step}"
+                        self.spoil!(why)
+                        return Err(Broken(why))
+                    }
+                    self.inbox.extend!(&got)
+                }
+            }
+        }
+    }
+    // The stream alone, to encrypt it.
+    pub stream := (self) -> Link(S) {
+        Wire(below, _, _, _, _) := self
+        below
+    }
+}

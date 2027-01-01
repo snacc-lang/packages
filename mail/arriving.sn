@@ -1,0 +1,186 @@
+use address
+use incoming
+use incoming.Fault
+use kind
+use message
+use reading
+use std.lists
+use std.strings
+use std.testing
+
+// The tests of reading: what we write comes back, and what is broken is read and said.
+
+read := (lines: List(str)) -> Result(incoming.Incoming, incoming.LimitError) {
+    reading.parse(&lines.join("\r\n").bytes())
+}
+faults := (it: &incoming.Incoming) -> List(Fault) { it.flaws.map((one) { one.what.copy() }) }
+
+test "what was written comes back" {
+    png := kind.Kind.parse("image/png")?
+    sent := message.Message(
+        address.Address.from("zoë@a.org", name = "Zoë, \"Z\"")?
+        to = [address.Address.parse("bob@b.org")?, address.Address.parse("Eve <eve@b.org>")?]
+        cc = [address.Address.parse("ann@b.org")?]
+        subject = "Grüße aus Zürich 🎄 und noch viel mehr, damit es nicht auf eine Zeile passt"
+        text = Some("Grüße\n.\nFrom me\n")
+        html = Some("<p>Grüße")
+        pictures = [message.Picture("x@y", [1, 2, 3], png)]
+        files = [
+            message.File("Übersicht über \"alles\", lang genug für zwei Zeilen; ja.pdf", [0, 255])
+        ]
+        id = Some("1@a.org")
+        parent = Some("p@q")
+        references = ["o@q"]
+    )
+    out := sent.outgoing(&testing.entropy(1), &testing.clock(0))?
+    it := reading.parse(out.bytes())?
+    it.flaws == []
+    it.from == [sent.from.copy()] and it.to == sent.to and it.cc == sent.cc and it.sender == None
+    it.subject == sent.subject and it.id == sent.id and it.date?.unix() == 0
+    it.parents == ["p@q"] and it.references == ["o@q", "p@q"]
+    it.plain()?.text()? == "Grüße\r\n.\r\nFrom me\r\n" and it.html()?.text()? == "<p>Grüße"
+    it.picture("x@y")?.bytes() == [1, 2, 3] and it.picture("y@y") is None
+    files := it.files()
+    files.len() == 1
+        and files[0].name == Some(sent.files[0].name.copy())
+        and files[0].bytes() == [0, 255]
+    it.part.kind.name() == "multipart/mixed" and it.part.leaves().len() == 4
+}
+test "an answer" {
+    it := read([
+        "From: Ann <ann@a.org>"
+        "To: bob@b.org, Eve <eve@c.org>"
+        "Cc: ann@a.org, dan@d.org"
+        "Subject: Hello"
+        "Message-ID: <1@a>"
+        "References: <0@a>"
+        ""
+        "x"
+    ])?
+    me := address.Address.parse("bob@B.org")?
+    one := it.reply(me.copy())
+    one.subject == "Re: Hello" and one.to == it.from and one.cc == []
+    one.parent == Some("1@a") and one.references == ["0@a"]
+    it.reply(me.copy(), all = True).cc.map((who) { who.spec() }) == ["eve@c.org", "dan@d.org"]
+    text := str.from(one.outgoing(&testing.entropy(1), &testing.clock(0))?.bytes())
+    text.has("\r\nIn-Reply-To: <1@a>\r\nReferences: <0@a> <1@a>\r\n")
+    again := read([
+        "From: a@b"
+        "Reply-To: list@c"
+        "Subject: RE: x"
+        "In-Reply-To: <p@q>"
+        ""
+        ""
+    ])?
+    more := again.reply(me)
+    more.subject == "RE: x" and more.to[0].spec() == "list@c" and more.references == ["p@q"]
+}
+test "parts that are broken" {
+    head := "Content-Type: multipart/mixed; boundary=\"b\""
+    open := read([head, "", "--b", "", "one", "--b", "", "two"])?
+    open.part.leaves().map((one) { one.lossy() }) == ["one", "two"]
+    faults(&open) == [Fault.NoEnd]
+    none := read([head, "", "text"])?
+    none.part.bytes() == "text".bytes()
+        and faults(&none) == [Fault.NoParts]
+        and none.files().len() == 1
+    // An inner one without an end stops where the outer one goes on.
+    inner := read([
+        head
+        ""
+        "before"
+        "--b  "
+        "Content-Type: multipart/alternative; boundary=bb"
+        ""
+        "--bb"
+        ""
+        "one"
+        "--b"
+        ""
+        "two"
+        "--b--"
+        "behind"
+        "--b"
+        ""
+        "no"
+    ])?
+    inner.part.leaves().map((one) { one.lossy() }) == ["one", "two"]
+        and faults(&inner) == [Fault.NoEnd]
+    read([head, "", "--b", "--b--", ""])?.part.leaves().len() == 1
+    read(["Content-Type: multipart/mixed", "", "x"])?.flaws.len() == 1
+}
+test "headers that are broken" {
+    it := read([
+        "From: ann@a, no address, <bob@b>"
+        "From: eve@e"
+        "Date: yesterday"
+        "Message-ID: 1@a"
+        "Content-Type: nothing"
+        "Content-Transfer-Encoding: x-uuencode"
+        "no header"
+        ""
+        "text"
+    ])?
+    it.from.map((one) { one.spec() }) == ["ann@a", "bob@b"]
+        and it.date == None
+        and it.id == Some("1@a")
+    it.part.lossy() == "no header\r\n\r\ntext"
+    all := faults(&it)
+    all.has(&Fault.Twice("From")) and all.has(&Fault.Value("Date", "yesterday"))
+    all.has(&Fault.Value("Content-Type", "nothing")) and all.has(&Fault.Encoding("x-uuencode"))
+    all.has(&Fault.NoHeader) and all.len() == 7
+    for one in &it.flaws { one.str().starts_with("byte ") }
+    read([])?.part.bytes() == [] and read([""])?.flaws == []
+}
+test "bodies that are broken" {
+    it := read(["Content-Transfer-Encoding: base64", "", "aGkh*", "", "IQ"])?
+    it.part.bytes() == "hi!!".bytes() and faults(&it) == [Fault.Coded("base64")]
+    latin := read(["Content-Type: text/plain; charset=iso-8859-1", "", "caf\xE9 \x80"])?
+    latin.plain()?.text()? == "café €"
+    odd := read(["Content-Type: text/plain; charset=koi8-r", "", "a\xC1"])?
+    odd.plain()?.text() == Err(incoming.TextError.Unknown("koi8-r"))
+        and odd.plain()?.lossy() == "a\xEF\xBF\xBD"
+    odd.plain()?.bytes() == "a\xC1".bytes()
+    bad := read(["Content-Type: text/plain; charset=utf-8", "", "a\xC1"])?
+    bad.plain()?.text() is Err(incoming.TextError.Broken(_))
+}
+test "messages in messages" {
+    it := read([
+        "Content-Type: multipart/digest; boundary=b"
+        ""
+        "--b"
+        ""
+        "Subject: one"
+        "From: x"
+        ""
+        "1"
+        "--b"
+        "Content-Type: message/rfc822"
+        "Content-Transfer-Encoding: base64"
+        ""
+        "U3ViamVjdDogdHdvCkRhdGU6IHgKCjI="
+        "--b--"
+    ])?
+    it.plain() is None and it.files().len() == 2
+    titles := it.files().map((one) {
+        one.content is { Message(inner) => inner.subject, _ => "" }
+    })
+    titles == ["one", "two"]
+    it.flaws.len() == 2
+    &it.files()[1].content is Message(inner)
+        and inner.flaws.len() == 1
+        and inner.part.bytes() == "2".bytes()
+}
+test "limits" {
+    take := (text: str, limits: incoming.Limits) -> Option(incoming.LimitError) {
+        reading.parse(&text.bytes(), limits) is { Ok(_) => None, Err(why) => Some(why) }
+    }
+    take("a: b\n\nx", incoming.Limits(size = 3)) == Some(incoming.LimitError.Size(3))
+    take("a: b\nc: d\n\nx", incoming.Limits(headers = 1)) == Some(incoming.LimitError.Headers(1))
+    many := "Content-Type: multipart/mixed; boundary=b\n\n{"--b\n\n".repeat(9)}"
+    take(many.copy(), incoming.Limits(parts = 10)) == None
+    take(many, incoming.Limits(parts = 9)) == Some(incoming.LimitError.Count(9))
+    deep := "Content-Type: message/rfc822\n\n".repeat(40)
+    take(deep.copy(), incoming.Limits()) == Some(incoming.LimitError.Depth(32))
+    take(deep, incoming.Limits(depth = 40)) == None
+}

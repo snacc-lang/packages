@@ -1,0 +1,127 @@
+pub(package, dkim)
+
+use address
+use dkim
+use message
+use outgoing
+use std.crypto.ed25519
+use std.encoding.base64
+use std.strings
+use std.testing
+use std.time
+
+// The tests of signatures: one of RFC 8463, and our own there and back.
+
+// RFC 8463, A.3, as it stands there. The copy of brisbane has both kinds of signature.
+sample := [
+    "DKIM-Signature: v=1; a=ed25519-sha256; c=relaxed/relaxed;"
+    " d=football.example.com; i=@football.example.com;"
+    " q=dns/txt; s=brisbane; t=1528637909; h=from : to :"
+    " subject : date : message-id : from : subject : date;"
+    " bh=2jUSOH9NhtVGCQWNr9BrIAPreKQjO6Sn7XIkfJVOzv8=;"
+    " b=/gCrinpcQOoIfuHNQIbq4pgh9kyIK3AQUdt9OdqQehSwhEIug4D11Bus"
+    " Fa3bT3FY5OsU7ZbnKELq+eXdp1Q1Dw=="
+    "From: Joe SixPack <joe@football.example.com>"
+    "To: Suzie Q <suzie@shopping.example.net>"
+    "Subject: Is dinner ready?"
+    "Date: Fri, 11 Jul 2003 21:00:37 -0700 (PDT)"
+    "Message-ID: <20030712040037.46341.5F8J@football.example.com>"
+    ""
+    "Hi."
+    ""
+    "We lost the game.  Are you hungry yet?"
+    ""
+    "Joe."
+    ""
+].join("\r\n")
+record := "v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+now := 1_528_637_909 * time.second
+
+test "the example of RFC 8463" {
+    all := dkim.signatures(&sample.bytes())
+    all.len() == 1
+    one := all[0].copy()?
+    one.domain == "football.example.com"
+        and one.place() == "brisbane._domainkey.football.example.com"
+    one.check(&sample.bytes(), &record, now) == Ok(())
+    one.check(&sample.replace("dinner", "lunch").bytes(), &record, now) is Err(
+        dkim.SignatureError.Headers
+    )
+    one.check(&sample.replace("hungry", "angry").bytes(), &record, now) is Err(
+        dkim.SignatureError.Body
+    )
+    // Blanks may change on the way.
+    one.check(&sample.replace("game.  Are", "game. Are").bytes(), &record, now) == Ok(())
+    // One more than was signed.
+    more := sample.replace("\r\nSubject:", "\r\nFrom: eve@a.b\r\nSubject:")
+    one.check(&more.bytes(), &record, now) is Err(dkim.SignatureError.Headers)
+    why := (text: str) -> str {
+        one.check(&sample.bytes(), &text, now) is { Ok(_) => "fits", Err(why) => why.str() }
+    }
+    strict := "{record}; t=y:s"
+    one.check(&sample.bytes(), &strict, now) == Ok(())
+    why("v=DKIM1; k=ed25519; p=") == "the domain took its key back"
+    why("v=DKIM1; p=AAAA").has("of the kind `rsa`")
+    why("k=ed25519; p=AAAA").has("no Ed25519 key")
+    why("k=ed25519; h=sha1; p=AAAA").has("SHA-256") and why("v=spf1").has("DKIM1")
+    why("k=ed25519; s=tlsrpt; p=AAAA").has("not for mail") and why("v").has("not written")
+}
+test "a signature that cannot be read" {
+    why := (from: str, to: str) -> str {
+        text := sample.replace(&from, &to)
+        all := dkim.signatures(&text.bytes())
+        &all[0] is {
+            Err(why) => why.str()
+            Ok(one) => one.check(&text.bytes(), &record, now) is {
+                Ok(_) => "fits"
+                Err(why) => why.str()
+            }
+        }
+    }
+    why("v=1;", "v=2;").has("`v`") and why(" d=football.example.com;", "").has("`d`")
+    why("i=@football.example.com", "i=@example.com").has("`i`")
+    why("h=from : to :\r\n subject : date : message-id : from", "h=to").has("`h`")
+    why("t=1528637909;", "x=5;").has("no longer") and why("t=1528637909;", "x=y;").has("`x`")
+    why("t=1528637909;", "l=5;").has("beginning")
+    why("a=ed25519-sha256", "a=rsa-sha1").has("`rsa-sha1` is not known")
+    why("c=relaxed/relaxed", "c=relaxed/other").has("`other`")
+    why("t=1528637909;", "t=1; t=2;").has("DKIM-Signature")
+}
+signer := () -> Option(dkim.Signer) {
+    seed := base64.parse("nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A=").ok()?
+    key := dkim.SigningKey.Ed25519(ed25519.PrivateKey.from(&seed)?)
+    key.record() != Some(record) => None
+    dkim.Signer.new("a.org", "one", key).ok()
+}
+test "signed, and read again" {
+    Some(one) := signer() else => panic("a key")
+    it := message.Message(
+        address.Address.from("zoë@a.org", name = "Zoë")?
+        to = [address.Address.parse("bob@b.org")?]
+        subject = "Grüße aus der Ferne, die ziemlich lang sind, damit die Zeile gefaltet wird"
+        text = Some("one  \n\ntwo\n\n\n")
+    )
+    out := it.outgoing(&testing.entropy(1), &testing.clock(0))?
+    signed := one.sign(&one.sign(&out, now)?, now)?
+    all := dkim.signatures(signed.bytes())
+    all.len() == 2
+    for each in &all { each.copy()?.check(signed.bytes(), &record, now) == Ok(()) }
+    for line in str.from(signed.bytes()).split("\r\n") { line.len() <= 78 }
+    signed.recipients() == out.recipients()
+    for name in ["From", "Subject", "Cc", "Reply-To"] {
+        more := "{name}: eve@a.b\r\n{str.from(signed.bytes())}"
+        for each in dkim.signatures(&more.bytes()) {
+            each?.check(&more.bytes(), &record, now) is Err(dkim.SignatureError.Headers)
+        }
+    }
+}
+test "what cannot sign" {
+    Some(one) := signer() else => panic("a key")
+    bare := outgoing.Outgoing.from(None, [address.Address.parse("a@b")?], "A: b\r\n\r\n".bytes())?
+    one.sign(&bare, now) is Err(dkim.SignatureError.From(0))
+    dkim.SigningKey.parse("x") is Err(_) and "{one}" == "one._domainkey.a.org"
+    for bad in ["a b", "a;b", "", "é.ch"] {
+        seed := ed25519.PrivateKey.from(&List.repeat(u8(1), 32))?
+        dkim.Signer.new(bad.copy(), "one", dkim.SigningKey.Ed25519(seed)) is Err(_)
+    }
+}

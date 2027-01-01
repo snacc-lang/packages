@@ -1,0 +1,45 @@
+pub(package, dkim)
+
+use std.strings
+
+// `name=value; name=value`, RFC 6376, 3.2, of a signature and of a key in DNS.
+
+pub Tags := (all: List((str, str))) {
+    // None when a name stands twice or something has no `=`.
+    pub read := (text: &str) -> Option(Tags) {
+        mut out: List((str, str)) = []
+        for part in text.split(";") {
+            if part.trim() == "" { continue }
+            (name, value) := part.cut("=")?
+            plain := name.trim().copy()
+            for (other, _) in &out { if other == plain { return None } }
+            out.push!((plain, value.trim().copy()))
+            if out.len() > 50 { return None }
+        }
+        Some(Tags(out))
+    }
+    pub get := (&self, name: &str) -> Option(str) {
+        for (one, value) in &self.all { if one == name { return Some(value) } }
+        None
+    }
+    // One that folds can stand in, such as base64.
+    pub dense := (&self, name: &str) -> Option(str) {
+        mut out: List(u8) = []
+        value := self.get(name)?
+        for i in 0..value.len() { if not value[i].is_space() { out.push!(value[i]) } }
+        Some(str.from(&out))
+    }
+    // What stands between `:`.
+    pub list := (&self, name: &str) -> Option(List(str)) {
+        Some(self.dense(name)?.split(":").strs())
+    }
+}
+
+test "tags" {
+    all := Tags.read("v=1; h=a : b;\r\n b=ab\r\n cd; x = y = z ;")?
+    all.get("v") == Some("1")
+        and all.list("h") == Some(["a", "b"])
+        and all.dense("b") == Some("abcd")
+    all.get("x") == Some("y = z") and all.get("y") == None
+    Tags.read("a=1; a=2") is None and Tags.read("a") is None and Tags.read("") is Some(_)
+}

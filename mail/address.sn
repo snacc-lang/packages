@@ -1,0 +1,364 @@
+use fold
+use problem
+use scan
+use std.maps
+use std.net.ip
+use std.strings
+use words
+
+// Addresses, RFC 5322, 3.4, with the letters that RFC 6532 adds.
+
+// Who sends or gets mail. Every one is an address that can be written: no text makes another.
+pub Address := priv (people: str, left: str, right: str) {
+    // From `ann@example.org`, and the name that people see.
+    pub from := (text: &str, name: str = "") -> Result(Address, problem.InputError) {
+        one := Address.parse(text)?
+        one.people != "" => Err(wrong(text, "pass only the address, and the name as `name`"))
+        named(&name, text)?
+        Ok(Address(name, one.left.copy(), one.right.copy()))
+    }
+    // From `ann@example.org` or `Ann <ann@example.org>`.
+    pub parse := (text: &str) -> Result(Address, problem.InputError) {
+        all := Address.parse_all(text)?
+        all.len() == 0 => Err(wrong(text, "nothing is there"))
+        all.len() > 1 => Err(wrong(text, "these are several, which `parse_all` reads"))
+        Ok(all[0].copy())
+    }
+    // From several with commas between them, as a setting or a field of a form has them.
+    pub parse_all := (text: &str) -> Result(List(Address), problem.InputError) {
+        mut out: List(Address) = []
+        for one in found(text) {
+            if one.problem is Some(why) { return Err(wrong(text, why)) }
+            if one.address is Some(address) {
+                named(&address.people, text)?
+                out.push!(address.copy())
+            }
+        }
+        Ok(out)
+    }
+    // What people see, or "".
+    pub name := (&self) -> str { self.people.copy() }
+    // What stands before the `@`, without quotes.
+    pub local := (&self) -> str { self.left.copy() }
+    pub domain := (&self) -> str { self.right.copy() }
+    // `ann@example.org`, as servers know it.
+    pub spec := (&self) -> str {
+        is_dotted(&self.left) => "{self.left}@{self.right}"
+        "{quote(&self.left)}@{self.right}"
+    }
+    // Whether a server without SMTPUTF8 can have it. The domain alone can be made so with the
+    // package `idna`.
+    pub is_ascii := (&self) -> bool {
+        self.left.find_by((c) { c > 127 }) is None and self.right.find_by((c) { c > 127 }) is None
+    }
+    // Whether both name the same mailbox. The case of a domain means nothing.
+    pub is_same := (&self, other: &Address) -> bool {
+        self.left == other.left and self.right.lower() == other.right.lower()
+    }
+    // `Ann <ann@example.org>`, for people.
+    pub str := (&self) -> str {
+        self.people == "" => self.spec()
+        is_phrase(&self.people) => "{self.people} <{self.spec()}>"
+        "{quote(&self.people)} <{self.spec()}>"
+    }
+    pub write := (&self, to: &mut fold.Writer, last: bool) {
+        end := { last => "", "," }
+        self.people == "" => {
+            to.word!("{self.spec()}{end}")
+            return
+        }
+        if is_phrase(&self.people) and self.people.len() <= 60 {
+            for part in self.people.split(" ") { to.word!(part) }
+        } else if problem.is_printable(&self.people)
+                and not self.people.has("=?")
+                and self.people.len() <= 60 {
+            to.word!(&quote(&self.people))
+        } else {
+            to.encoded!(&self.people)
+        }
+        to.word!("<{self.spec()}>{end}")
+    }
+}
+wrong := (text: &str, why: str) -> problem.InputError {
+    problem.InputError("the address", text.copy(), why)
+}
+named := (name: &str, text: &str) -> Result((), problem.InputError) {
+    problem.line("name", name).map_err((why) { wrong(text, why.str()) })
+}
+// Words of letters that need no quotes, one blank between each.
+is_phrase := (name: &str) -> bool {
+    for part in name.split(" ") {
+        if part == ""
+                or part.has("=?")
+                or part.find_by((c) { not is_atext(c) or c > 127 }) is Some(_) {
+            return False
+        }
+    }
+    True
+}
+is_atext := (c: u8) -> bool {
+    c > 127 or c.is_letter() or c.is_digit() or c.is_in("!#$%&'*+-/=?^_`\{|\}~")
+}
+is_dotted := (local: &str) -> bool {
+    for part in local.split(".") {
+        if part == "" or part.find_by((c) { not is_atext(c) }) is Some(_) { return False }
+    }
+    True
+}
+pub quote := (text: &str) -> str {
+    mut out: List(u8) = ['"']
+    for i in 0..text.len() {
+        if text[i] == '"' or text[i] == '\\' { out.push!('\\') }
+        out.push!(text[i])
+    }
+    out.push!('"')
+    str.from(&out)
+}
+
+// What stands between two commas: an address, or why it is none.
+pub Found := (text: str, address: Option(Address) = None, problem: Option(str) = None)
+
+// All addresses of a header, those of groups too. Each that is none says why.
+pub found := (src: &str) -> List(Found) {
+    all := scan.pieces(src)
+    mut out: List(Found) = []
+    mut from := 0
+    mut angle := False
+    mut sign := False
+    for i in 0..all.len() {
+        one := &all[i]
+        if one.is_sign('<') { angle = True }
+        if one.is_sign('>') { angle = False }
+        if one.is_sign('@') { sign = True }
+        ends := (one.is_sign(',') and not (angle and is_route(&all, from, i))) or one.is_sign(';')
+        // The name of a group says nothing of where mail goes.
+        group := one.is_sign(':') and not angle and not sign
+        if not ends and not group { continue }
+        if ends { entry(src, &all, from, i, &mut out) }
+        from = i + 1
+        angle = False
+        sign = False
+    }
+    entry(src, &all, from, all.len(), &mut out)
+    out
+}
+// Whether `<@a,@b:` is open, an old way to say how mail goes, RFC 5322, 4.4.
+is_route := (all: &List(scan.Piece), from: int, to: int) -> bool {
+    for i in from..to {
+        if all[i].is_sign('<') { return i + 1 < to and all[i + 1].is_sign('@') }
+    }
+    False
+}
+entry := (src: &str, all: &List(scan.Piece), from: int, to: int, out: &mut List(Found)) {
+    mut open: Option(int) = None
+    mut close := to
+    mut some := False
+    mut comment := ""
+    for i in from..to {
+        if all[i].is_sign('<') and open is None { open = Some(i) }
+        if all[i].is_sign('>') and close == to { close = i }
+        if all[i].token is scan.Comment(text) { comment = text } else { some = True }
+    }
+    if not some { return }
+    text := src.slice(all[from].from, all[to - 1].to)
+    mut first := from
+    mut name := ""
+    if open is Some(at) {
+        name = phrase(src, all, from, at)
+        first = at + 1
+        // Behind the route.
+        if first < close and all[first].is_sign('@') {
+            for i in first..close { if all[i].is_sign(':') { first = i + 1 } }
+        }
+        if close == to {
+            out.push!(Found(text, problem = Some("the `<` has no `>`")))
+            return
+        }
+    } else {
+        close = to
+        name = words.read(&comment)
+    }
+    spec(all, first, close) is {
+        Ok((local, domain)) => out.push!(Found(text, address = Some(Address(name, local, domain))))
+        Err(why) => out.push!(Found(text, problem = Some(why)))
+    }
+}
+// The name in front of `<`.
+phrase := (src: &str, all: &List(scan.Piece), from: int, to: int) -> str {
+    mut out: List(u8) = []
+    for i in from..to {
+        one := &all[i]
+        if one.spaced and out.len() > 0 { out.push!(' ') }
+        one.token is {
+            Quoted(text) => out.push_str!(&text)
+            Comment(_) => { }
+            _ => out.push_slice!(src, one.from, one.to)
+        }
+    }
+    words.read(&str.from(&out))
+}
+// The local part and the domain of `local@domain`.
+spec := (all: &List(scan.Piece), from: int, to: int) -> Result((str, str), str) {
+    mut sign: Option(int) = None
+    for i in from..to { if all[i].is_sign('@') { sign = Some(i) } }
+    Some(at) := sign else => return Err("it has no `@`")
+    local := joined(all, from, at)?
+    domain := joined(all, at + 1, to)?
+    local == "" => Err("nothing stands in front of the `@`")
+    domain == "" => Err("nothing stands behind the `@`")
+    local.len() > 64 => Err("there are more than 64 bytes in front of the `@`")
+    domain.len() > 255 => Err("the domain has more than 255 bytes")
+    not local.is_utf8() or not domain.is_utf8() => Err("it is not UTF-8")
+    local.find_by((c) { c < ' ' or c == 127 }) is Some(_) => Err("it has a control character")
+    has_hidden(&local) => Err("it has a blank or a mark that nobody sees")
+    checked_domain(&domain)?
+    Ok((local, domain))
+}
+// Words and dots without what stands between them. Two words with only a blank are an error.
+joined := (all: &List(scan.Piece), from: int, to: int) -> Result(str, str) {
+    mut out: List(u8) = []
+    for i in from..to {
+        one := &all[i]
+        (text, is_literal) := one.token is {
+            scan.Atom(text) => (text, False)
+            scan.Quoted(text) => (text, False)
+            scan.Literal(text) => ("[{text}]", True)
+            scan.Comment(_) => continue
+            scan.Sign(c) =>
+                return Err("`{problem.shown(&str.from(&[c]))}` cannot stand here without quotes")
+        }
+        if not one.closed { return Err("a quote or a bracket has no end") }
+        if is_literal and out.len() > 0 { return Err("a `[` can only begin the domain") }
+        if one.spaced
+                and out.len() > 0
+                and out[out.len() - 1] != '.'
+                and not text.starts_with(".") {
+            return Err("it has a blank in the middle")
+        }
+        out.push_str!(&text)
+    }
+    Ok(str.from(&out))
+}
+// Blanks and marks beyond ASCII, that make two addresses look the same: U+0080 to U+00A0, those of
+// U+2000 to U+206F that have no form, U+3000 and U+FEFF.
+has_hidden := (text: &str) -> bool {
+    mut at := 0
+    while at < text.len() {
+        Some(code) := text.rune(at) else => return True
+        if code >= 0x80 and code <= 0xA0 { return True }
+        if (code >= 0x2000 and code <= 0x200F) or (code >= 0x2028 and code <= 0x202F) {
+            return True
+        }
+        if (code >= 0x205F and code <= 0x206F) or code == 0x3000 or code == 0xFEFF { return True }
+        at += { code < 0x80 => 1, code < 0x800 => 2, code < 0x10000 => 3, 4 }
+    }
+    False
+}
+// Why a text is no domain and no address in brackets.
+pub checked_domain := (domain: &str) -> Result((), str) {
+    if domain.strip_prefix("[") is Some(rest) {
+        Some(inside) := rest.strip_suffix("]") else => return Err("the `[` has no end")
+        plain := {
+            inside.lower().starts_with("ipv6:") => inside.slice(5, inside.len())
+            inside.copy()
+        }
+        ip.parse(&plain) is Ok(_) => return Ok(())
+        return Err("there is no IP address between `[` and `]`")
+    }
+    has_hidden(domain) => Err("the domain has a blank or a mark that nobody sees")
+    for part in domain.split(".") {
+        if part == "" { return Err("the domain has an empty part") }
+        if part.len() > 63 { return Err("a part of the domain has more than 63 bytes") }
+        if part.starts_with("-") or part.ends_with("-") {
+            return Err("a part of a domain does not begin or end with `-`")
+        }
+        fits := part.find_by((c) {
+            not (c > 127 or c.is_letter() or c.is_digit() or c == '-' or c == '_')
+        }) is None
+        if not fits { return Err("the domain has a character that no domain has") }
+    }
+    Ok(())
+}
+// The same mailbox once, in the order they came.
+pub unique := (all: &List(Address)) -> List(Address) {
+    mut known: maps.Set(str) = maps.Set.new()
+    mut out: List(Address) = []
+    for one in all {
+        if known.push!(&"{one.left}@{one.right.lower()}") { out.push!(one.copy()) }
+    }
+    out
+}
+
+test "one address" {
+    ann := Address.parse("Ann Lee <ann@Example.org>")?
+    ann.name() == "Ann Lee" and ann.local() == "ann" and ann.domain() == "Example.org"
+    "{ann}" == "Ann Lee <ann@Example.org>" and ann.spec() == "ann@Example.org"
+    ann.is_same(&Address.parse("ann@example.ORG")?) and ann.is_ascii()
+    Address.parse("ann@example.org (Ann)")?.name() == "Ann"
+    "{Address.parse("\"Lee, Ann\" <ann@a.b>")?}" == "\"Lee, Ann\" <ann@a.b>"
+    Address.parse("\"ann lee\"@a.b")?.spec() == "\"ann lee\"@a.b"
+    Address.parse("\"ann\"@a.b")?.spec() == "ann@a.b"
+    Address.parse("\"a\\\"b\"@a.b")?.spec() == "\"a\\\"b\"@a.b"
+    Address.parse("a@[127.0.0.1]")?.domain() == "[127.0.0.1]"
+    Address.parse("a@[IPv6:::1]")?.domain() == "[IPv6:::1]"
+    not Address.parse("žofie@příklad.cz")?.is_ascii()
+    Address.parse("=?utf-8?q?Zo=C3=AB?= <z@a.b>")?.name() == "Zoë"
+    Address.from("ann@a.b", name = "Zoë, \"Z\"")?.name() == "Zoë, \"Z\""
+}
+test "what is no address" {
+    why := (text: str) -> str {
+        Address.parse(&text) is { Ok(one) => "taken: {one}", Err(why) => why.why }
+    }
+    why("ann") == "it has no `@`"
+    why("@a.b") == "nothing stands in front of the `@`"
+    why("ann@") == "nothing stands behind the `@`"
+    why("ann lee@a.b") == "it has a blank in the middle"
+    why("a@b..c") == "the domain has an empty part"
+    why("a@-b.c").has("begin or end")
+    why("a@b!c").has("no domain has")
+    why("a@b@c").has("without quotes")
+    why("Ann <a@b") == "the `<` has no `>`"
+    why("a@[1.2.3]").has("no IP address")
+    why("a@b, c@d").has("several")
+    why("") == "nothing is there"
+    why("a@b\r\nBcc: x@y").has("without quotes")
+    why("a@b\xE2\x80\x8B.c") != ""
+    why("\"a\nb\x01\"@c.d") == "it has a control character"
+    why("{"a".repeat(65)}@b").has("more than 64")
+    Address.from("a@b", name = "x\r\nBcc: c@d") is Err(_)
+    Address.from("Ann <a@b>") is Err(_)
+}
+test "a list as it arrives" {
+    read := (text: str) -> str {
+        mut out: List(str) = []
+        for one in found(&text) {
+            out.push!({ one.address is Some(address) => address.str(), "?{one.text}" })
+        }
+        out.join("|")
+    }
+    read("a@b, \"C, D\" <c@d>,, e@f") == "a@b|\"C, D\" <c@d>|e@f"
+    read("Friends: a@b, C <c@d>;, e@f") == "a@b|C <c@d>|e@f"
+    read("undisclosed-recipients:;") == ""
+    read("Ann <@x,@y:a@b>") == "Ann <a@b>"
+    read("Ann, Lee <a@b>") == "?Ann|Lee <a@b>"
+    read("a@b; c@d") == "a@b|c@d"
+    read("a@b.c <a@b.c>") == "\"a@b.c\" <a@b.c>"
+    read("John Q. Public <j@b>") == "\"John Q. Public\" <j@b>"
+    read("a (x) @ (y) b . c") == "y <a@b.c>"
+    read("(nobody)") == ""
+}
+test "addresses in a header" {
+    write := (all: List(Address)) -> str {
+        mut to := fold.Writer.new()
+        to.begin!("To")
+        for i in 0..all.len() { all[i].write(&mut to, i + 1 == all.len()) }
+        str.from(&to.out)
+    }
+    write([Address.parse("a@b")?, Address.parse("Ann Lee <c@d>")?]) == "To: a@b, Ann Lee <c@d>"
+    write([Address.from("a@b", name = "Zoë")?]) == "To: =?utf-8?q?Zo=C3=AB?= <a@b>"
+    write([Address.from("a@b", name = "Lee, A")?]) == "To: \"Lee, A\" <a@b>"
+    many := Address.parse_all("{"Somebody Else <someone@example.org>, ".repeat(20)}a@b")?
+    text := write(many.copy())
+    fold.longest(&text.bytes()) <= 78
+    found(&text).len() == 21
+}

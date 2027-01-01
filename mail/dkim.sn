@@ -1,0 +1,335 @@
+use address
+use dkim.canon
+use dkim.tags
+use fold
+use headers
+use outgoing
+use problem
+use std.crypto.ed25519
+use std.crypto.pem
+use std.crypto.rsa
+use std.crypto.sha2
+use std.encoding.base64
+use std.lists
+use std.numbers
+use std.strings
+use std.time
+
+// DKIM, RFC 6376 and RFC 8463: a domain signs a message, so that others can tell that it is from
+// there and nobody changed it.
+
+// The secret half of a key.
+pub SigningKey := Rsa(rsa.PrivateKey) | Ed25519(ed25519.PrivateKey) {
+    // From PEM, as `openssl genpkey -algorithm ed25519` or `rsa` writes it.
+    pub parse := (text: &str) -> Result(SigningKey, problem.InputError) {
+        // The text is a secret and stays out of the error.
+        wrong := (why: str) -> problem.InputError { problem.InputError("the key", "(hidden)", why) }
+        blocks := pem.parse(text).map_err((_) { wrong("it is no PEM") })?
+        for one in &blocks {
+            if ed25519.PrivateKey.from_der(&one.bytes) is Some(key) { return Ok(Ed25519(key)) }
+            if rsa.PrivateKey.from_der(&one.bytes) is Some(key) { return Ok(Rsa(key)) }
+        }
+        Err(wrong("there is no Ed25519 key in it, and no RSA key of 2048 bits or more"))
+    }
+    // What stands in DNS for it, at `SELECTOR._domainkey.DOMAIN`. None for RSA, whose public half
+    // `std` does not write: `openssl pkey -pubout -outform der | base64 -w0` gives its `p`.
+    pub record := (&self) -> Option(str) {
+        self is {
+            Rsa(_) => None
+            Ed25519(key) => Some("v=DKIM1; k=ed25519; p={base64.print(&key.public().bytes())}")
+        }
+    }
+    name := (&self) -> str { self is { Rsa(_) => "rsa-sha256", Ed25519(_) => "ed25519-sha256" } }
+    sign := (&self, bytes: &List(u8)) -> List(u8) {
+        self is {
+            Rsa(key) => key.sign_pkcs1(bytes, rsa.Hash.Sha256).bytes()
+            // RFC 8463, 3: it is the hash that is signed.
+            Ed25519(key) => key.sign(&sha2.sha256(bytes).bytes()).bytes()
+        }
+    }
+    // Never the key.
+    pub str := (&self) -> str { "SigningKey" }
+}
+
+// What is signed when it is there, RFC 6376, 5.4.1.
+signed := [
+    "from"
+    "sender"
+    "reply-to"
+    "subject"
+    "date"
+    "message-id"
+    "to"
+    "cc"
+    "mime-version"
+    "content-type"
+    "content-transfer-encoding"
+    "in-reply-to"
+    "references"
+    "list-id"
+    "list-help"
+    "list-unsubscribe"
+    "list-unsubscribe-post"
+    "list-subscribe"
+    "list-post"
+    "list-owner"
+    "list-archive"
+]
+// Of these nobody can add one more, since that it is not there is signed too.
+closed := ["from", "reply-to", "subject", "date", "to", "cc", "content-type"]
+
+// Who signs: a domain, and the name under which its key stands in DNS.
+pub Signer := priv (domain: str, selector: str, key: SigningKey) {
+    pub new := (domain: str, selector: str, key: SigningKey) -> Result(Signer, problem.InputError) {
+        for name in [&domain, &selector] {
+            address.checked_domain(name).map_err((why) {
+                problem.InputError("the domain", name.copy(), why)
+            })?
+            if name.find_by((c) { c > 127 }) is Some(_) or name.starts_with("[") {
+                return Err(
+                    problem.InputError("the domain", name.copy(), "give it as DNS has it, `xn--..`")
+                )
+            }
+        }
+        Ok(Signer(domain, selector, key))
+    }
+    // The same message with a signature in front. `now` is that of `sys.clock`. One more signer
+    // can sign the result, so that it has one of each kind of key.
+    pub sign := (
+        &self
+        it: &outgoing.Outgoing
+        now: int
+    ) -> Result(outgoing.Outgoing, SignatureError) {
+        src := str.from(it.bytes())
+        Some(block) := headers.split(&src, 0, src.len(), many) else =>
+            return Err(Malformed("headers"))
+        mut names: List(str) = []
+        for name in &signed {
+            count := block.spans.count((one) { src.slice(one.from, one.end).lower() == name })
+            if name == "from" and count != 1 { return Err(From(count)) }
+            extra := { closed.has(name) => 1, 0 }
+            for _ in 0..count + extra { names.push!(name.copy()) }
+        }
+        hash := sha2.sha256(&canon.Relaxed.body(&src, block.body)).bytes()
+        mut to := fold.Writer.new()
+        to.begin!("DKIM-Signature")
+        for word in [
+            "v=1;"
+            "a={self.key.name()};"
+            "c=relaxed/relaxed;"
+            "d={self.domain};"
+            "s={self.selector};"
+            "t={now / time.second};"
+        ] { to.word!(&word) }
+        for i in 0..names.len() {
+            to.word!("{ i == 0 => "h=", "" }{names[i]}{ i + 1 == names.len() => ";", ":" }")
+        }
+        to.word!("bh={base64.print(&hash)};")
+        to.word!("b=")
+        mut bytes := canon.chosen(&src, &canon.Relaxed, &block.spans, &names)
+        bytes.extend!(&unended(&str.from(&to.out), &canon.Relaxed))
+        text := base64.print(&self.key.sign(&bytes))
+        for at in (0..text.len()).step_by(64) {
+            to.word!(text.view(at, numbers.min(at + 64, text.len())))
+        }
+        to.end!()
+        Ok(it.behind(to.done()))
+    }
+    pub str := (&self) -> str { "{self.selector}._domainkey.{self.domain}" }
+}
+// At most so many headers are looked at.
+many := 10_000
+// The header of a signature without its value of `b`, and without its line end.
+unended := (header: &str, form: &canon.Form) -> List(u8) {
+    mut out: List(u8) = []
+    Some(colon) := header.find(":") else => return out
+    plain := "{header.view(0, colon + 1)}{without_value(header.view(colon + 1, header.len()))}"
+    form is Simple => plain.trim_end().bytes()
+    canon.Relaxed.header(
+        &plain
+        &headers.Span(0, colon, colon + 1, plain.len())
+        &mut out
+    )
+    out.truncate!(out.len() - 2)
+    out
+}
+without_value := (value: &str) -> str {
+    mut out: List(str) = []
+    for part in value.split(";") {
+        if part.cut("=") is Some((name, _)) and name.trim() == "b" {
+            out.push!("{name}=")
+        } else {
+            out.push!(part.copy())
+        }
+    }
+    out.join(";")
+}
+
+// Why a signature says nothing.
+pub SignatureError :=
+        // It is not written as one.
+        Malformed(what: str) |
+        // A way to sign that is unknown, or not safe anymore, such as `rsa-sha1`.
+        Unknown(what: str) |
+        // A message has one `From`, and this one has so many.
+        From(int) |
+        Expired |
+        // Only the beginning of the text is signed.
+        Partial |
+        // The text is another one.
+        Body |
+        // The headers are others, or somebody else signed.
+        Headers |
+        // The owner of the domain took the key back.
+        Revoked |
+        // The record in DNS is no key that fits.
+        Key(why: str) {
+    pub str := (&self) -> str {
+        self is {
+            Malformed(what) => "the signature has no readable `{problem.shown(&what)}`"
+            Unknown(what) => "`{problem.shown(&what)}` is not known or not safe"
+            From(count) => "a message that is signed has one `From`, and this one has {count}"
+            Expired => "the signature is no longer valid"
+            Partial => "only the beginning of the text is signed"
+            Body => "the text is not the one that was signed"
+            Headers => "the headers are not those that were signed, or another key signed them"
+            Revoked => "the domain took its key back"
+            Key(why) => "the key in DNS: {why}"
+        }
+    }
+}
+
+// A signature that a message has. Nothing of it is true before `check` says so.
+pub Signature := (
+    domain: str
+    selector: str
+    // What is signed, in the order of the signature.
+    headers: List(str)
+    priv tags: tags.Tags
+    priv at: headers.Span
+) {
+    // The name in DNS whose TXT record has the key.
+    pub place := (&self) -> str { "{self.selector}._domainkey.{self.domain}" }
+    // Whether the domain signed this message. `bytes` are those that `signatures` was given,
+    // `record` is the text of the TXT record with its pieces joined, and `now` is that of
+    // `sys.clock`. That the domain is the one of `From` is for the caller to see.
+    pub check := (&self, bytes: &List(u8), record: &str, now: int) -> Result((), SignatureError) {
+        src := str.from(bytes)
+        self.at.to > src.len() => Err(Headers)
+        Some(block) := headers.split(&src, 0, src.len(), many) else =>
+            return Err(Malformed("headers"))
+        way := self.tags.get("a").or("")
+        way != "rsa-sha256" and way != "ed25519-sha256" => Err(Unknown(way))
+        if self.tags.get("x") is Some(text) {
+            Some(end) := int.parse(text) else => return Err(Malformed("x"))
+            if now / time.second > end { return Err(Expired) }
+        }
+        (head, body) := forms(&self.tags)?
+        lines := body.body(&src, block.body)
+        if self.tags.get("l") is Some(text) {
+            Some(size) := int.parse(text) else => return Err(Malformed("l"))
+            if size != lines.len() { return Err(Partial) }
+        }
+        sha2.sha256(&lines).bytes() != decoded(&self.tags, "bh")? => Err(Body)
+        mut told := canon.chosen(&src, &head, &block.spans, &self.headers)
+        told.extend!(&unended(&src.slice(self.at.from, self.at.to), &head))
+        signature := decoded(&self.tags, "b")?
+        host := {
+            self.tags.dense("i").or("").cut_last("@") is Some((_, host)) => host.lower()
+            self.domain.lower()
+        }
+        verifies(record, &way, &told, &signature, host == self.domain.lower())? => Ok(())
+        Err(Headers)
+    }
+}
+decoded := (all: &tags.Tags, name: &str) -> Result(List(u8), SignatureError) {
+    Some(text) := all.dense(name) else => return Err(Malformed(name.copy()))
+    base64.parse(&text).map_err((_) { Malformed(name.copy()) })
+}
+forms := (all: &tags.Tags) -> Result((canon.Form, canon.Form), SignatureError) {
+    text := all.get("c").or("simple/simple")
+    (head, body) := text.cut("/") is {
+        Some((head, body)) => (head.copy(), body.copy())
+        None => (text, "simple")
+    }
+    Some(one) := canon.Form.find(&head) else => return Err(Unknown(head))
+    Some(other) := canon.Form.find(&body) else => return Err(Unknown(body))
+    Ok((one, other))
+}
+verifies := (
+    record: &str
+    way: &str
+    told: &List(u8)
+    signature: &List(u8)
+    // Whether who signed is of the domain itself, and not of one below it.
+    is_same: bool
+) -> Result(bool, SignatureError) {
+    Some(all) := tags.Tags.read(record) else => return Err(Key("it is not written as one"))
+    all.get("v").or("DKIM1") != "DKIM1" => Err(Key("`v` is not DKIM1"))
+    kind := all.get("k").or("rsa")
+    not way.starts_with("{kind}-") => Err(Key("it is of the kind `{problem.shown(&kind)}`"))
+    all.list("h") is Some(hashes) and not hashes.has("sha256") => Err(Key("it is not for SHA-256"))
+    all.list("s") is Some(uses) and not uses.has("*") and not uses.has("email") =>
+        Err(Key("it is not for mail"))
+    strict := all.list("t").or([]).has("s")
+    strict and not is_same => Err(Key("it is not for a domain below its own"))
+    Some(text) := all.dense("p") else => return Err(Key("it has no `p`"))
+    text == "" => Err(Revoked)
+    Ok(bytes) := base64.parse(&text) else => return Err(Key("`p` is no base64"))
+    if kind == "rsa" {
+        Some(key) := rsa.PublicKey.from_der(&bytes) else =>
+            return Err(Key("`p` is no RSA key of 2048 to 8192 bits"))
+        Some(one) := rsa.Signature.from(signature) else => return Ok(False)
+        return Ok(key.verifies_pkcs1(told, &one, rsa.Hash.Sha256))
+    }
+    Some(key) := ed25519.PublicKey.from(&bytes) else => return Err(Key("`p` is no Ed25519 key"))
+    Some(one) := ed25519.Signature.from(signature) else => return Ok(False)
+    Ok(key.verifies(&sha2.sha256(told).bytes(), &one))
+}
+
+// The signatures of a message as it arrived, the newest first, or why one cannot be read. Only the
+// first ten are looked at.
+pub signatures := (bytes: &List(u8)) -> List(Result(Signature, SignatureError)) {
+    src := str.from(bytes)
+    mut out: List(Result(Signature, SignatureError)) = []
+    Some(block) := headers.split(&src, 0, src.len(), many) else =>
+        return [Err(Malformed("headers"))]
+    for one in &block.spans {
+        if out.len() == 10 { break }
+        if src.slice(one.from, one.end).lower() != "dkim-signature" { continue }
+        out.push!(read(&src.slice(one.value, one.to), one))
+    }
+    out
+}
+read := (value: &str, at: &headers.Span) -> Result(Signature, SignatureError) {
+    Some(all) := tags.Tags.read(value) else => return Err(Malformed("DKIM-Signature"))
+    all.get("v") != Some("1") => Err(Malformed("v"))
+    need := (name: &str) -> Result(str, SignatureError) {
+        text := all.dense(name).or("")
+        text == "" => Err(Malformed(name.copy()))
+        Ok(text)
+    }
+    (domain, selector) := (need("d")?, need("s")?)
+    need("h")? == "" => Err(Malformed("h"))
+    names := all.list("h").or([])
+    not names.any((name) { name.lower() == "from" }) => Err(Malformed("h"))
+    for (name, text) in [("d", &domain), ("s", &selector)] {
+        if address.checked_domain(text) is Err(_) or text.starts_with("[") {
+            return Err(Malformed(name))
+        }
+    }
+    // Who signed is one of the domain.
+    if all.dense("i") is Some(who) {
+        host := who.cut_last("@") is { Some((_, host)) => host.lower(), None => "" }
+        own := domain.lower()
+        if host != own and not host.ends_with(".{own}") { return Err(Malformed("i")) }
+    }
+    Ok(Signature(domain, selector, names, all, at.copy()))
+}
+
+test "the value of `b` counts as nothing, wherever it stands" {
+    text := "DKIM-Signature: v=1; b=ab\r\n cd ; bh=x; d=y\r\n"
+    str.from(&unended(&text, &canon.Simple)) == "DKIM-Signature: v=1; b=; bh=x; d=y"
+    str.from(&unended(&text, &canon.Relaxed)) == "dkim-signature:v=1; b=; bh=x; d=y"
+    str.from(&unended("A: b=ab\r\n", &canon.Simple)) == "A: b="
+}

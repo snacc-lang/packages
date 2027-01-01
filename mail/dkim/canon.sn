@@ -1,0 +1,113 @@
+pub(package, dkim)
+
+use headers
+use std.maps
+use std.strings
+
+// The form of a message that is signed, RFC 6376, 3.4, in which what changes on the way does not
+// count.
+
+pub Form := Simple | Relaxed {
+    pub find := (name: &str) -> Option(Form) {
+        name is { "simple" => Some(Simple), "relaxed" => Some(Relaxed), _ => None }
+    }
+    // One header with its line end.
+    pub header := (&self, src: &str, at: &headers.Span, out: &mut List(u8)) {
+        self is Simple => {
+            out.push_slice!(src, at.from, at.to)
+            return
+        }
+        out.push_str!(src.slice(at.from, at.end).lower())
+        out.push!(':')
+        pressed(src, at.value, at.to, out)
+        out.push_str!("\r\n")
+    }
+    // Everything from `from` on.
+    pub body := (&self, src: &str, from: int) -> List(u8) {
+        mut out: List(u8) = []
+        out.reserve!(src.len() - from + 2)
+        mut at := from
+        // Behind the last line that is not empty.
+        mut solid := 0
+        while at < src.len() {
+            next := headers.line_end(src, at, src.len())
+            mut end := next
+            if end > at and src[end - 1] == '\n' { end -= 1 }
+            if end > at and src[end - 1] == '\r' { end -= 1 }
+            before := out.len()
+            self is {
+                Simple => out.push_slice!(src, at, end)
+                Relaxed => lines(src, at, end, &mut out)
+            }
+            filled := out.len() > before
+            out.push_str!("\r\n")
+            if filled { solid = out.len() }
+            at = next
+        }
+        out.truncate!(solid)
+        if solid == 0 and self is Simple { out.push_str!("\r\n") }
+        out
+    }
+}
+is_blank := (c: u8) -> bool { c == ' ' or c == '\t' }
+// Each row of blanks as one, and none at the end.
+lines := (src: &str, from: int, to: int, out: &mut List(u8)) {
+    mut blank := False
+    for i in from..to {
+        if is_blank(src[i]) {
+            blank = True
+        } else {
+            if blank { out.push!(' ') }
+            blank = False
+            out.push!(src[i])
+        }
+    }
+}
+// The same of a header, where a fold is a blank as well, and none stands at the start.
+pub pressed := (src: &str, from: int, to: int, out: &mut List(u8)) {
+    mut blank := False
+    start := out.len()
+    for i in from..to {
+        c := src[i]
+        if c.is_space() {
+            blank = True
+        } else {
+            if blank and out.len() > start { out.push!(' ') }
+            blank = False
+            out.push!(c)
+        }
+    }
+}
+
+// The headers of these names, each name the next one from the bottom. One that is not there counts
+// as nothing, so that nobody can add it.
+pub chosen := (src: &str, form: &Form, all: &List(headers.Span), names: &List(str)) -> List(u8) {
+    mut left: maps.Map(str, List(int)) = maps.Map.new()
+    for i in 0..all.len() {
+        name := src.slice(all[i].from, all[i].end).lower()
+        left.entry_with!(&name, () -> List(int) { [] }).push!(i)
+    }
+    mut out: List(u8) = []
+    for name in names {
+        if left.change!(&name.lower(), (at) { at.pop!() }) is Some(Some(at)) {
+            form.header(src, &all[at], &mut out)
+        }
+    }
+    out
+}
+
+test "the examples of RFC 6376, 3.4.5" {
+    text := "A: X\r\nB : Y\t\r\n\tZ  \r\n\r\n C \r\nD \t E\r\n\r\n\r\n"
+    block := headers.split(&text, 0, text.len(), 10)?
+    names := ["a", "B", "b", "c"]
+    str.from(&chosen(&text, &Relaxed, &block.spans, &names)) == "a:X\r\nb:Y Z\r\n"
+    str.from(&Relaxed.body(&text, block.body)) == " C\r\nD E\r\n"
+    str.from(&chosen(&text, &Simple, &block.spans, &names)) == "A: X\r\nB : Y\t\r\n\tZ  \r\n"
+    str.from(&Simple.body(&text, block.body)) == " C \r\nD \t E\r\n"
+}
+test "a body of nothing" {
+    for text in ["", "\r\n\r\n"] {
+        str.from(&Simple.body(&text, 0)) == "\r\n" and Relaxed.body(&text, 0) == []
+    }
+    str.from(&Relaxed.body("a", 0)) == "a\r\n" and str.from(&Relaxed.body(" \r\n", 0)) == ""
+}

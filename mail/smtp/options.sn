@@ -1,0 +1,163 @@
+pub(package, smtp)
+
+use smtp.errors.SendError
+use std.crypto.tls
+use std.strings
+use std.time
+use std.urls
+
+// Where the server is, who we are, and how the connection is encrypted.
+
+// There is no mode that goes on without TLS when the server has none: who cuts `STARTTLS` out of
+// the answers of a server would get every password.
+//
+// `Implicit`: TLS from the first byte, which RFC 8314 wants. `Starttls`: it begins in the open and
+// changes to TLS, or fails. `Off`: everybody on the way reads all of it.
+pub Tls := Implicit | Starttls | Off {
+    // The port that is usual.
+    pub port := (&self) -> int { self is { Implicit => 465, Starttls => 587, Off => 25 } }
+}
+// Who we are. A token is one of OAuth 2, for XOAUTH2.
+pub Login := Password(user: str, password: str) | Token(user: str, token: str) {
+    pub user := (&self) -> str { self is { Password(user, _) => user, Token(user, _) => user } }
+    // Never the secret.
+    pub str := (&self) -> str { "the login of {self.user()}" }
+    checked := (&self) -> Result((), SendError) {
+        (user, secret) := self is { Password(a, b) => (a, b), Token(a, b) => (a, b) }
+        for text in [&user, &secret] {
+            // Zero and one end the fields of PLAIN and of XOAUTH2.
+            if text == "" or text.find_by((c) { c < ' ' }) is Some(_) {
+                return Err(Config("the login has an empty field, or a control character in one"))
+            }
+        }
+        Ok(())
+    }
+}
+
+pub Options := (
+    host: str
+    // The usual one of `tls` when it is left out.
+    port: Option(int) = None
+    tls: Tls = .Implicit
+    login: Option(Login) = None
+    // How we greet: the name of this machine in DNS, or its address in brackets.
+    hello: str = "[127.0.0.1]"
+    // How long each wait takes at most, in nanoseconds.
+    timeout: int = time.minute
+    // The same for the answer to a whole message, for which RFC 5321 gives the server ten minutes.
+    // Who gives up sooner sends some messages twice.
+    patience: int = 10 * time.minute
+    // Many servers have nothing newer.
+    oldest: tls.Version = tls.V12
+    // Whether a login may go out without TLS, where everybody on the way reads it.
+    cleartext: bool = False
+) {
+    // Never the secret.
+    pub str := (&self) -> str {
+        place := "{self.host}:{self.port.or(self.tls.port())}"
+        self.login is Some(login) => "{login.user()} at {place}"
+        place
+    }
+    // From `smtps://user:password@host` for TLS from the start, or `smtp://` for STARTTLS. Behind a
+    // `?` come `hello=NAME`, `timeout=SECONDS`, `login=token` for a token in place of the
+    // password, and `tls=off` for a server next door.
+    pub parse := (address: &str) -> Result(Options, SendError) {
+        url := urls.parse(address).map_err((why) { SendError.Config("the address: {why}") })?
+        mut out := Options("")
+        url.scheme() is {
+            "smtps" => out.tls = .Implicit
+            "smtp" => out.tls = .Starttls
+            _ => return Err(Config("the address has to begin with smtps:// or smtp://"))
+        }
+        out.host = url.host().or("")
+        out.host == "" => Err(Config("the address has no host"))
+        out.port = url.port()
+        url.path() != "" and url.path() != "/" =>
+            Err(Config("the address has a path, which means nothing"))
+        mut is_token := False
+        for (name, value) in url.pairs() {
+            name is {
+                "hello" => out.hello = value
+                "timeout" => {
+                    seconds := int.parse(&value).or(0)
+                    if seconds <= 0 or seconds > 1_000_000 {
+                        return Err(Config("timeout={value}: seconds are wanted"))
+                    }
+                    out.timeout = seconds * time.second
+                }
+                "login" => value is {
+                    "token" => is_token = True
+                    "password" => is_token = False
+                    _ => return Err(Config("login={value}: password or token is wanted"))
+                }
+                "tls" => {
+                    if value != "off" or out.tls is Implicit {
+                        return Err(Config("tls={value}: only smtp:// takes it, and only `off`"))
+                    }
+                    out.tls = .Off
+                }
+                _ => return Err(Config(
+                    "`{name}` in the address is not known: hello, timeout, login, tls"
+                ))
+            }
+        }
+        if url.user() is Some(both) {
+            Some((user, secret)) := both.cut(":") else =>
+                return Err(Config("the address has a user without a password"))
+            (name, word) := (plain(user)?, plain(secret)?)
+            out.login = Some({ is_token => Token(name, word), Password(name, word) })
+        }
+        Ok(out)
+    }
+    pub(smtp) checked := (&self) -> Result((), SendError) {
+        is_name := self.hello != "" and self.hello.len() <= 255 and self.hello.find_by((c) {
+            c <= ' ' or c > 126
+        }) is None
+        not is_name => Err(Config("`hello` is the name of a machine, in ASCII and without a blank"))
+        if self.login is Some(login) {
+            login.checked()?
+            if self.tls is Off and not self.cleartext {
+                return Err(Config(
+                    "a login without TLS is for everybody to read: use TLS, or set `cleartext = True`"
+                ))
+            }
+        }
+        Ok(())
+    }
+}
+plain := (text: &str) -> Result(str, SendError) {
+    urls.unescape(text).ok_or(SendError.Config("the address has a `%` without two hex digits"))
+}
+
+test "an address says what the fields say" {
+    one := Options.parse("smtps://ann%40a.org:p%3Aw@mail.a.org")?
+    one.tls is Implicit and one.port == None and one.host == "mail.a.org"
+    one.login is Some(Password(user, secret)) and user == "ann@a.org" and secret == "p:w"
+    "{one}" == "ann@a.org at mail.a.org:465"
+    two := Options.parse("smtp://a:b@h:2525/?login=token&hello=me.org&timeout=5")?
+    two.tls is Starttls and two.login is Some(Token(_, _)) and two.hello == "me.org"
+    two.timeout == 5 * time.second and two.port == Some(2525)
+    Options.parse("smtp://h?tls=off")?.tls is Off
+}
+test "what an address may not say" {
+    said := (address: str) -> str {
+        Options.parse(&address) is {
+            Ok(one) => one.checked() is { Ok(_) => "taken", Err(why) => why.str() }
+            Err(why) => why.str()
+        }
+    }
+    said("http://h").has("begin with smtps://") and said("smtp://").has("no host")
+    said("smtps://h?tls=off").has("tls=off") and said("smtp://h?tls=maybe").has("tls=maybe")
+    said("smtp://a@h").has("without a password") and said("smtp://h/x").has("path")
+    said("smtp://h?colour=1").has("`colour`") and said("smtp://h?timeout=x").has("seconds")
+    said("smtp://a:b@h?tls=off").has("everybody to read")
+        and said("smtp://h?hello=a%0d").has("hello")
+    said("smtp://a:b%00c@h").has("control character")
+    for address in [
+        "smtp://a:hunter2@h?x=y"
+        "smtp://a:hunter2@h?tls=off"
+        "smtp://a:hunter2%00@h"
+    ] {
+        not said(address.copy()).has("hunter2")
+    }
+}
