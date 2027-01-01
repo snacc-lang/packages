@@ -68,7 +68,7 @@ pub open := (bytes: List(u8)) -> Result(source.Source, source.Error) {
     order := bytes[5] is { 1 => binary.Little, 2 => binary.Big, _ => return Err(source.NotElf) }
     Ok(source.Source(bytes, wide, order))
 }
-pub read := (src: &source.Source) -> Result(Layout, source.Error) {
+pub read := (src: &source.Source, room: &mut int) -> Result(Layout, source.Error) {
     header := "the header"
     small := (wide: int, narrow: int) -> Result(int, source.Error) {
         src.count(src.place(wide, narrow), 2, header)
@@ -82,7 +82,7 @@ pub read := (src: &source.Source) -> Result(Layout, source.Error) {
     for at in &src.table(programs, small(56, 44)?, small(54, 42)?, "the table of segments")? {
         segments.push(segment(src, at)?)
     }
-    Ok(Layout(Cpu.from(machine), moves, entry, segments, sections(src)?))
+    Ok(Layout(Cpu.from(machine), moves, entry, segments, sections(src, room)?))
 }
 segment := (src: &source.Source, at: int) -> Result(Segment, source.Error) {
     what := "a segment"
@@ -95,7 +95,10 @@ segment := (src: &source.Source, at: int) -> Result(Segment, source.Error) {
         Rights(bits.and(flags, 2) != 0, bits.and(flags, 1) != 0)
     ))
 }
-sections := (src: &source.Source) -> Result(List(Section), source.Error) {
+sections := (
+    src: &source.Source
+    room: &mut int
+) -> Result(List(Section), source.Error) {
     header := "the header"
     from := src.count(src.place(40, 32), src.step(), header)?
     // A file can do without.
@@ -115,7 +118,7 @@ sections := (src: &source.Source) -> Result(List(Section), source.Error) {
         flags := src.count(at + 8, src.step(), what)?
         name := texts + src.count(at, 4, what)?
         out.push(Section(
-            src.text(name, "the name of a section")?
+            src.text(name, "the name of a section", room)?
             src.wide_word(at + src.place(16, 12), what)?
             src.count(at + src.place(24, 16), src.step(), what)?
             src.count(at + src.place(32, 20), src.step(), what)?

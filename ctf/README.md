@@ -104,6 +104,8 @@ An integer is as wide as its type. An `int` is refused, since nobody means its 8
 | `symbols`, `imports.got`, `imports.plt`, `sections()` | all of them, without the `base` |
 | `cpu()`, `bits()`, `entry()` | what it is for, and where it starts |
 
+A file whose names take over four times its own size is refused with `ElfError.LongNames`, where it used to be read into all the memory there is. A `match` on an `ElfError` needs an arm for it.
+
 `plt` works for x86 and ARM of 64 bits. Names come from the table of sections, so a file without one has none.
 
 Every name, in tests:

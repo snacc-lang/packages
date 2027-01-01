@@ -1,6 +1,7 @@
 use std.encoding.binary
 use std.numbers
 use std.ranges
+use text
 
 // The bytes of an ELF file, which nobody vouches for.
 
@@ -13,14 +14,19 @@ pub Error :=
         // No symbol, GOT entry and so on of this name, and one that is close.
         Missing(what: str, name: str, near: Option(str)) |
         // These bytes stand nowhere in what is loaded.
-        NotFound(str) {
+        NotFound(str) |
+        // The names are over `most` bytes together: many of them stand at the same bytes.
+        LongNames(most: int) {
     pub str := (&self) -> str {
         self is {
             NotElf => "it is no ELF file"
-            Cut(what, at) => "the file is cut: {what} would be at byte {at}"
-            Missing(what, name, Some(near)) => "no {what} `{name}`, did you mean `{near}`?"
+            // What and a near name are the file's.
+            Cut(what, at) => "the file is cut: {text.escaped(what)} would be at byte {at}"
+            Missing(what, name, Some(near)) =>
+                "no {what} `{name}`, did you mean `{text.escaped(near)}`?"
             Missing(what, name, None) => "no {what} `{name}`"
             NotFound(what) => "{what} is nowhere in what is loaded"
+            LongNames(most) => "its names are over {most} bytes together, which no linker writes"
         }
     }
 }
@@ -46,11 +52,17 @@ pub Source := (bytes: List(u8), wide: bool, order: binary.Order) {
     pub step := (&self) -> int { { self.wide => 8, 4 } }
     // One of two places, the first for 64 bits.
     pub place := (&self, wide: int, narrow: int) -> int { { self.wide => wide, narrow } }
-    // A string that ends with a 0.
-    pub text := (&self, at: int, what: &str) -> Result(str, Error) {
+    // How many bytes the names of the file may take together, which are copied out of it. Each
+    // stands in the file once, and few tables name the same one.
+    pub names := (&self) -> int { 4 * self.bytes.len() }
+    // A string that ends with a 0, taken from what is left of `names`.
+    pub text := (&self, at: int, what: &str, room: &mut int) -> Result(str, Error) {
         at < 0 or at >= self.bytes.len() => Err(Cut(what.copy(), at))
         mut end := at
-        while end < self.bytes.len() and self.bytes[end] != 0 { end += 1 }
+        while end < self.bytes.len() and self.bytes[end] != 0 and end - at < room { end += 1 }
+        // The 0 counts, so that empty names have an end too.
+        end - at >= room => Err(LongNames(self.names()))
+        room -= end - at + 1
         Ok(str.from_slice(&self.bytes, at, end))
     }
     // Where the entries of a table stand, each of `step` bytes, when all are in the file.
@@ -66,4 +78,10 @@ pub Source := (bytes: List(u8), wide: bool, order: binary.Order) {
         end > self.bytes.len() => Err(Cut(what.copy(), from))
         Ok((from..end).step_by(numbers.max(step, 1)).map((at) { at }))
     }
+}
+
+test "what a file names reaches no terminal as it is" {
+    near := Missing("symbol", "mian", Some("ma\x1B[2Jin")).str()
+    near == "no symbol `mian`, did you mean `ma\\x1b[2Jin`?"
+    Cut("the table `\x1B`", 4).str() == "the file is cut: the table `\\x1b` would be at byte 4"
 }

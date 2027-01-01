@@ -121,3 +121,23 @@ test "over to who sits at the terminal" {
         one.rest()? == ""
     }
 }
+// A service whose bytes are all there, and that gives one at each read.
+Trickle := (from: testing.Input) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.from.read(most) }
+    pub write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
+    pub shutdown := (&self) -> Result((), io.Error) { Ok(()) }
+    pub set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+}
+test "a pattern takes what is there before it looks again" {
+    // Each look goes over all that is held: one for each piece would take the square of them.
+    mut one := ctf.over(Trickle(testing.input("000012222", chunk = 1)), short)
+    one.find(&regex.new("1"))?.before == "0000" and one.held() == "222"
+}
+test "a pattern does not look at all that is held for each piece that comes" {
+    // 10 MB in pieces of 64 bytes: a look for each would go over 780 GB.
+    src := "{"a".repeat(10_000_000)}1x"
+    mut one := ctf.over(Trickle(testing.input(src, chunk = 64)), short)
+    one.find(&regex.new("[0-9]x"))?.before.len() == 10_000_000
+}

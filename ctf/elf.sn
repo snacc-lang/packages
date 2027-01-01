@@ -43,11 +43,12 @@ pub Elf := (
     // From the bytes of the file.
     pub parse := (bytes: List(u8)) -> Result(Elf, source.Error) {
         src := layout.open(bytes)?
-        of := layout.read(&src)?
+        mut room := src.names()
+        of := layout.read(&src, &mut room)?
         dynamic := tags(&src, &of)?
-        got := symbols.got(&src, &of)?
+        got := symbols.got(&src, &of, &mut room)?
         plt := stubs.find(&src, &of, &got, value(&dynamic, 3))
-        all := symbols.defined(&src, &of)?
+        all := symbols.defined(&src, &of, &mut room)?
         Ok(Elf(src, of, dynamic, all, (got = got, plt = plt)))
     }
     pub cpu := (&self) -> layout.Cpu { self.layout.cpu }
@@ -204,4 +205,32 @@ value := (all: &List((u64, u64)), tag: u64) -> Option(u64) {
 }
 has_flag := (all: &List((u64, u64)), tag: u64, flag: u64) -> bool {
     value(all, tag) is Some(flags) and bits.and(flags, flag) != 0
+}
+
+// A file of 64 bits with `count` sections whose name is the one string of `size` bytes.
+named_alike := (count: int, size: int) -> List(u8) {
+    mut out: List(u8) = [0x7F, 'E', 'L', 'F', 2, 1, 1]
+    put := (to: &mut List(u8), value: int, width: int) {
+        for i in 0..width { to.push(u8.truncate({ i < 8 => bits.shr(value, 8 * i), 0 })) }
+    }
+    put(&mut out, 0, 9)
+    // Type, machine, version, entry, no segments, and the sections behind the header.
+    for (value, width) in [(2, 2), (62, 2), (1, 4), (0, 16), (64, 8), (0, 4), (64, 2), (0, 4)] {
+        put(&mut out, value, width)
+    }
+    for (value, width) in [(64, 2), (count, 2), (0, 2)] { put(&mut out, value, width) }
+    // The first section has the names: they begin behind the table.
+    for _ in 0..count {
+        for (value, width) in [(0, 4), (1, 4), (0, 16), (64 + count * 64, 8), (0, 32)] {
+            put(&mut out, value, width)
+        }
+    }
+    out.extend(&List.repeat(u8('a'), size))
+    out.push(0)
+    out
+}
+test "names are not copied out of a file without end" {
+    Elf.parse(named_alike(2, 100)) is Ok(two) and two.sections().len() == 2
+    // 200 KB of file that would be 400 MB of names.
+    Elf.parse(named_alike(2_000, 200_000)) is Err(why) and why.str().has("names")
 }

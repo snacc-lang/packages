@@ -3,6 +3,7 @@ use elf.source
 use elf.symbols
 use std.encoding.binary
 use std.lists
+use std.maps
 use std.strings
 
 // The PLT: a few instructions for each function of another file, which jump to where its word of
@@ -15,6 +16,11 @@ pub find := (
     got: &List(symbols.Import)
     table: Option(u64)
 ) -> List(symbols.Import) {
+    // By its word, and the first of those that share one.
+    mut named: maps.Map(u64, int) = maps.Map.new()
+    for (i, one) in got.enumerate() {
+        if not named.has(&one.address) { named.set(one.address, i) }
+    }
     mut out: List(symbols.Import) = []
     for section in &of.sections {
         // `.plt`, `.plt.sec` and `.plt.got`.
@@ -26,7 +32,7 @@ pub find := (
             _ => []
         }
         for (place, word) in &found {
-            if got.find((one) { one.address == word }) is Some(i) {
+            if named.get(&word) is Some(i) {
                 out.push(symbols.Import(got[i].name, place))
             }
         }

@@ -13,7 +13,11 @@ pub Symbol := (name: str, address: u64, size: u64, kind: Kind)
 pub Import := (name: str, address: u64)
 
 // What the file defines. The names that it exports come last, and are mostly those of before.
-pub defined := (src: &source.Source, of: &layout.Layout) -> Result(List(Symbol), source.Error) {
+pub defined := (
+    src: &source.Source
+    of: &layout.Layout
+    room: &mut int
+) -> Result(List(Symbol), source.Error) {
     mut out: List(Symbol) = []
     mut seen: maps.Map((str, u64), ()) = maps.Map.new()
     for wanted in [layout.symbol_table, layout.dynamic_symbols] {
@@ -21,7 +25,7 @@ pub defined := (src: &source.Source, of: &layout.Layout) -> Result(List(Symbol),
             if table.code() != wanted { continue }
             names := texts(of, table)
             for at in &entries(src, table, src.place(24, 16))? {
-                one := symbol(src, at, names)? is { Some(one) => one, None => continue }
+                one := symbol(src, at, names, room)? is { Some(one) => one, None => continue }
                 if seen.has((one.name, one.address)) { continue }
                 seen.set((one.name, one.address), ())
                 out.push(one)
@@ -36,6 +40,7 @@ symbol := (
     src: &source.Source
     at: int
     names: int
+    room: &mut int
 ) -> Result(Option(Symbol), source.Error) {
     about := src.count(at + src.place(4, 12), 1, what)? % 16
     kind := about is {
@@ -48,7 +53,7 @@ symbol := (
     }
     section := src.count(at + src.place(6, 14), 2, what)?
     section == 0 => Ok(None)
-    full := name_of(src, at, names)?
+    full := name_of(src, at, names, room)?
     // A linker writes `stdout@GLIBC_2.2.5` for what has a version.
     name := full.cut("@") is { Some((name, _)) => name.copy(), None => full }
     name == "" => Ok(None)
@@ -59,8 +64,13 @@ symbol := (
         kind
     )))
 }
-name_of := (src: &source.Source, at: int, names: int) -> Result(str, source.Error) {
-    src.text(names + src.count(at, 4, what)?, "the name of a symbol")
+name_of := (
+    src: &source.Source
+    at: int
+    names: int
+    room: &mut int
+) -> Result(str, source.Error) {
+    src.text(names + src.count(at, 4, what)?, "the name of a symbol", room)
 }
 // Where the names of a table begin.
 texts := (of: &layout.Layout, table: &layout.Section) -> int {
@@ -77,7 +87,11 @@ entries := (
 
 // The words that the loader fills with the addresses of other files. A function can have two: the
 // one that calls go through comes first, and the one of its address when that is taken behind it.
-pub got := (src: &source.Source, of: &layout.Layout) -> Result(List(Import), source.Error) {
+pub got := (
+    src: &source.Source
+    of: &layout.Layout
+    room: &mut int
+) -> Result(List(Import), source.Error) {
     (call, data) := filled(&of.cpu)
     mut out: List(Import) = []
     mut others: List(Import) = []
@@ -96,7 +110,7 @@ pub got := (src: &source.Source, of: &layout.Layout) -> Result(List(Import), sou
             is_call := call == Some(type)
             if number == 0 or not (is_call or data.has(&type)) { continue }
             place := symbols.offset + int(number) * src.place(24, 16)
-            name := name_of(src, place, names)?
+            name := name_of(src, place, names, room)?
             if name == "" { continue }
             one := Import(name, src.wide_word(at, "a relocation")?)
             if is_call { out.push(one) } else { others.push(one) }

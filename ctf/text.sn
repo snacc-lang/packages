@@ -5,8 +5,10 @@ use std.strings
 // Bytes as people read them.
 
 // As a string of a program: what has no sign of its own is an escape.
-pub quoted := (text: &str) -> str {
-    mut out := ['"']
+pub quoted := (text: &str) -> str { "\"{escaped(text)}\"" }
+// The same without the quotes around it.
+pub escaped := (text: &str) -> str {
+    mut out: List(u8) = []
     for c in text {
         c is {
             '\n' => out.push_str("\\n")
@@ -17,7 +19,6 @@ pub quoted := (text: &str) -> str {
             _ => if is_shown(c) { out.push(c) } else { out.push_str("\\x{hex.print(&[c])}") }
         }
     }
-    out.push('"')
     str.from(&out)
 }
 // Whether a terminal shows a sign for this byte, and obeys none.

@@ -123,6 +123,9 @@ pub Tube(S: link.End = link.Link) := (
             }
             tried = src.len()
             self.wait(Pattern(pattern.str()), &timeout)?
+            // A look goes over all that is held. What is there already is taken first, until that
+            // is twice as much, so that the looks together take time in proportion to it.
+            self.gather(2 * tried)?
         }
     }
 
@@ -247,6 +250,22 @@ pub Tube(S: link.End = link.Link) := (
         self.at += count
         out
     }
+    keep := (&mut self, bytes: &List(u8)) {
+        if self.options.log is Some(log) { log.came(bytes) }
+        self.came.extend(bytes)
+    }
+    // Takes what is there without a wait, until so many bytes are held. The end of the other side
+    // is left for `wait` to see.
+    gather := (&mut self, count: int) -> Result((), Error) {
+        most := numbers.min(count, self.options.most)
+        while not self.is_over and self.waiting() < most {
+            self.far.receive(chunk, 0).map_err(Io)? is {
+                Piece(bytes) => self.keep(&bytes)
+                Quiet | Ended => break
+            }
+        }
+        Ok(())
+    }
     // Waits for more, and says what of it is there when nothing comes.
     wait := (&mut self, wanted: Wanted, timeout: &Option(int)) -> Result((), Error) {
         self.is_over => Err(Ended(wanted, self.held(), self.far.ending(0).map_err(Io)?))
@@ -259,8 +278,7 @@ pub Tube(S: link.End = link.Link) := (
         most := timeout.copy().or(self.options.timeout)
         self.far.receive(chunk, most).map_err(Io)? is {
             Piece(bytes) => {
-                if self.options.log is Some(log) { log.came(&bytes) }
-                self.came.extend(&bytes)
+                self.keep(&bytes)
                 Ok(())
             }
             Quiet => Err(TimedOut(wanted, most, self.held()))
