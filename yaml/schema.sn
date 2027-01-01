@@ -7,13 +7,16 @@ pub Core := Null | Bool(bool) | Integer | Real | Text
 
 pub resolve := (text: &str) -> Core {
     text.len() == 0 => Null
-    c := text[0]
-    // Most text is a word, and begins like none of the others.
-    not c.is_digit() and not c.is_in("+-.~nNtTfF") => Text
-    text == "~" or text == "null" or text == "Null" or text == "NULL" => Null
-    text == "true" or text == "True" or text == "TRUE" => Bool(True)
-    text == "false" or text == "False" or text == "FALSE" => Bool(False)
-    number(text)
+    // By the first byte, since most text is a word and begins like none of the others.
+    text[0] is {
+        '~' => { text.len() == 1 => Null, Text }
+        'n' | 'N' => { text == "null" or text == "Null" or text == "NULL" => Null, Text }
+        't' | 'T' => { text == "true" or text == "True" or text == "TRUE" => Bool(True), Text }
+        'f' | 'F' => { text == "false" or text == "False" or text == "FALSE" => Bool(False), Text }
+        '+' | '-' | '.' => number(text)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => number(text)
+        _ => Text
+    }
 }
 number := (text: &str) -> Core {
     size := text.len()

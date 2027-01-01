@@ -1,0 +1,106 @@
+use edit.lines
+use nodes
+use nodes.Kind
+use std.strings
+
+// Takes a member out of a collection.
+
+// `src` without member `at` of the collection.
+pub splice := (src: &str, tree: &nodes.Tree, collection: int, at: int) -> str {
+    node := &tree.all[collection]
+    (items, flow, width) := {
+        node.kind is {
+            Sequence(items, flow) => (items, flow, 1)
+            Mapping(items, flow) => (items, flow, 2)
+            _ => panic("only a collection has members")
+        }
+    }
+    count := items.len() / width
+    // The last one: an empty collection stays, since no text at all would be a null.
+    count == 1 => emptied(src, tree, node, { width == 1 => "[]", "\{\}" })
+    from := begins(src, tree, node, items, at * width)
+    end := tree.all[items[at * width + width - 1]].end
+    flow => between(src, tree, from, end)
+    mut to := lines.end(src, end)
+    if lines.keeps(src, tree, items[at * width + width - 1]) { to = lines.past_blank(src, to) }
+    if lines.first(src, from) {
+        mut head := lines.start(src, from)
+        // The value in front keeps the empty lines at its end, and must not get more.
+        if at > 0 and lines.keeps(src, tree, items[at * width - 1]) {
+            to = lines.past_blank(src, to)
+        }
+        // The last line of a text without a line end takes the one in front with it.
+        if to == src.len() and head > 0 {
+            while head > 0 and (src[head - 1] == '\n' or src[head - 1] == '\r') { head -= 1 }
+            return src.slice(0, head)
+        }
+        return without(src, head, lines.next(src, to))
+    }
+    // The first one stands behind the `-` or `?` of what is around it, where the next one moves.
+    mut head := from
+    mut next := lines.next(src, to)
+    while next < src.len() and src[lines.text(src, next)].is_in("\r\n") {
+        next = lines.next(src, lines.text(src, next))
+    }
+    stop := lines.text(src, next)
+    if src.get(stop) == Some('#') {
+        while head > 0 and src[head - 1] == ' ' { head -= 1 }
+        return without(src, head, to)
+    }
+    without(src, head, stop)
+}
+// Where member `item` begins, with its `-` or `?`.
+pub begins := (
+    src: &str
+    tree: &nodes.Tree
+    node: &nodes.Node
+    items: &List(int)
+    item: int
+) -> int {
+    block := node.kind is Sequence(_, False) or node.kind is Mapping(_, False)
+    own := tree.all[items[item]].from()
+    item == 0 and block => node.start
+    floor := { item == 0 => node.start, tree.all[items[item - 1]].end }
+    mark := lines.before(src, &tree.comments, own)
+    mark < floor => own
+    block and node.kind is Sequence(_, _) => mark
+    src[mark] == '?' => mark
+    own
+}
+// Between brackets: the member with its comma, and its lines when it has them for itself.
+between := (src: &str, tree: &nodes.Tree, from: int, end: int) -> str {
+    mut comma := end
+    while comma < src.len() and src[comma].is_in(" \t\r\n") { comma += 1 }
+    followed := src.get(comma) == Some(',')
+    after := { followed => comma + 1, end }
+    rest := lines.text(src, after)
+    ends := rest >= src.len() or src[rest].is_in("\r\n#")
+    lines.first(src, from) and ends =>
+        without(src, lines.start(src, from), lines.next(src, lines.end(src, rest)))
+    followed => without(src, from, rest)
+    // The last one goes with the comma in front, unless a comment stands between them.
+    mark := lines.before(src, &tree.comments, from)
+    mark < 0 or src[mark] != ',' => without(src, from, end)
+    for place in &tree.comments {
+        if place > mark and place < from { return without(src, from, end) }
+    }
+    without(src, mark, end)
+}
+// An empty collection where the one with a single member stood.
+emptied := (src: &str, tree: &nodes.Tree, node: &nodes.Node, empty: str) -> str {
+    block := node.kind is Sequence(_, False) or node.kind is Mapping(_, False)
+    mut from := node.start
+    mut to := node.end
+    mut gap := ""
+    if block {
+        from = lines.pulled(src, &tree.comments, from)
+        if from != node.start { gap = " " }
+        // The comment behind the line of the member goes with it.
+        stop := lines.text(src, to)
+        if src.get(stop) == Some('#') { to = lines.end(src, stop) }
+    }
+    "{src.view(0, from)}{gap}{empty}{src.view(to, src.len())}"
+}
+without := (src: &str, from: int, to: int) -> str {
+    "{src.view(0, from)}{src.view(to, src.len())}"
+}

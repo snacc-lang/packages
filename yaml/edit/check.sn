@@ -1,0 +1,112 @@
+use fault
+use nodes
+use nodes.Kind
+use std.maps
+use stream
+use values
+use walk
+
+// Whether a changed text holds the nodes of the old one, but for the change.
+
+pub Change :=
+    Set(values.Value) |
+    // In front of the member of this number, with a key in a mapping.
+    Insert(at: int, key: Option(str), value: values.Value) |
+    Remove(at: int)
+
+Pairing := (
+    old: &nodes.Tree
+    new: &nodes.Tree
+    // The collection or the value that changes, in the old tree.
+    target: int
+    change: &Change
+    // The new node of each old one that was seen, which an alias has to follow.
+    seen: maps.Map(int, int)
+)
+
+pub all := (
+    old: &nodes.Tree
+    text: &str
+    target: int
+    change: &Change
+) -> Result((), fault.Fault) {
+    at := old.all[target].start
+    // What the change itself made is no text of the caller, so a fault is placed at the target.
+    Ok(new) := stream.compose(text, 128) else => return Err(fault.Fault.new(at, fault.Spreads))
+    new.documents.len() != old.documents.len() => Err(fault.Fault.new(at, fault.Spreads))
+    mut pairing := Pairing(old, &new, target, change, maps.Map.new())
+    for i in 0..old.documents.len() {
+        if not pairing.same!(old.documents[i].root, new.documents[i].root) {
+            return Err(fault.Fault.new(at, fault.Spreads))
+        }
+    }
+    Ok(())
+}
+
+Pairing {
+    same! := (&mut self, a: int, b: int) -> bool {
+        self.seen.set!(&a, b)
+        a == self.target => self.changed!(a, b)
+        one := &self.old.all[a]
+        two := &self.new.all[b]
+        one.anchor != two.anchor or one.tag != two.tag => False
+        one.kind is {
+            Scalar(text, style) => two.kind is Scalar(other, how) and other == text and how == style
+            Alias(name, to) =>
+                two.kind is Alias(other, at) and other == name and self.seen.get(&to) == Some(&at)
+            Sequence(items, _) => two.kind is Sequence(others, _) and self.members!(items, others)
+            Mapping(items, _) => two.kind is Mapping(others, _) and self.members!(items, others)
+        }
+    }
+    members! := (&mut self, items: &List(int), others: &List(int)) -> bool {
+        items.len() != others.len() => False
+        for i in 0..items.len() { if not self.same!(items[i], others[i]) { return False } }
+        True
+    }
+    // The new node at `b` is the old one at `a` with the change.
+    changed! := (&mut self, a: int, b: int) -> bool {
+        one := &self.old.all[a]
+        two := &self.new.all[b]
+        one.anchor != two.anchor => False
+        self.change is Change.Set(value) => self.holds(b, value)
+        one.tag != two.tag => False
+        (items, others, width) := {
+            one.kind is {
+                Sequence(items, _) and two.kind is Sequence(others, _) => (items, others, 1)
+                Mapping(items, _) and two.kind is Mapping(others, _) => (items, others, 2)
+                _ => return False
+            }
+        }
+        self.change is {
+            Change.Insert(at, key, value) => {
+                from := at * width
+                if others.len() != items.len() + width { return False }
+                if key is Some(name) {
+                    node := &self.new.all[others[from]]
+                    if not (node.kind is Scalar(text, _) and text == name) { return False }
+                }
+                if not self.holds(others[from + width - 1], value) { return False }
+                for i in 0..items.len() {
+                    to := { i < from => i, i + width }
+                    if not self.same!(items[i], others[to]) { return False }
+                }
+                True
+            }
+            Change.Remove(at) => {
+                from := at * width
+                if others.len() != items.len() - width { return False }
+                for i in 0..others.len() {
+                    old := { i < from => i, i + width }
+                    if not self.same!(items[old], others[i]) { return False }
+                }
+                True
+            }
+            Change.Set(_) => panic("a set was compared above")
+        }
+    }
+    holds := (&self, at: int, value: &values.Value) -> bool {
+        mut trail := walk.Walk.new(128, int.max(), False)
+        got := values.read(&self.new.all, at, &mut trail)
+        got is Ok(found) and found == value
+    }
+}

@@ -24,6 +24,8 @@ again := (text: &str) -> Result(str) {
 | `print(&value, depth = 128)` | `Result(str, yaml.PrintError)` |
 | `print_all(&values, depth = 128)` | the same, with `---` between them |
 | `set(&text, path, &value, document = 0)` | `Result(str, yaml.Error)`, the text with one value changed |
+| `insert(&text, path, &value, document = 0)` | the text with one key or item more |
+| `remove(&text, path, document = 0)` | the text with one key or item less |
 | `value(&of)`, `from(&value)` | any value as a `yaml.Value`, and back |
 | `events(&text, depth = 128)` | what the text holds node by node, as the test suite writes it |
 
@@ -60,13 +62,33 @@ A plain scalar is read by the core schema of 1.2: `null`, `true`, `false`, numbe
 - More than `aliases` nodes reached through aliases, which stops a text that names billions of nodes in a few lines. A text of a scalar counts as one more node for each KiB.
 - An alias inside of what it names, since no value of a type holds itself.
 - A tag that the core schema does not have, when a type is read. `yaml.Value` keeps it as `Tagged`. Nothing drops a tag without saying so.
-- Comments are read and not kept, except by `set`.
+- Comments are read and not kept, except by `set`, `insert` and `remove`.
 
 ## Writing
 
 Blocks with two spaces, lists indented below their key, fields in the order of the type and maps in the order of their keys. Text is plain where that is safe and quoted where it would be read as something else, and text of several lines is a `|` block.
 
-`set` changes what a JSON pointer such as `/servers/0/port` leads to, and no other byte: comments, quotes and layout stay. It writes a collection between brackets. It refuses to replace one with comments inside or a tag of your own, and to go through an alias, which would change other places too. It cannot add or remove.
+## Changing a file
+
+`set`, `insert` and `remove` change what a JSON pointer such as `/jobs/test/steps/0` leads to. Comments, quotes and layout stay, and so does every line that the change is not about.
+
+```test
+use yaml
+
+test "a step more in a workflow, and a key less" {
+    file := "jobs:\n  test:\n    timeout: 10  # minutes\n    steps:\n      - run: make\n"
+    more := yaml.insert(&file, "/jobs/test/steps/-", &(run = "make check"))?
+    more == "{file}      - run: make check\n"
+    yaml.remove(&more, "/jobs/test/timeout")
+        == Ok("jobs:\n  test:\n    steps:\n      - run: make\n      - run: make check\n")
+}
+```
+
+- `insert` adds a key behind the others and refuses one that is there. In a list it puts the item in front of the number that the path ends in, and `-` is behind the last.
+- What `insert` writes is laid out as the file is: in blocks, lists under their keys or not, or between brackets inside of brackets.
+- `remove` takes the lines of the entry, with the comments on them and inside. Comments above it stay. A collection that loses its last member becomes `[]` or `{}`.
+- `set` writes a collection between brackets. It refuses to replace one with comments inside or a tag of your own.
+- All three refuse to change what would show in other places too, as a value with an anchor does. The text they return has been read again and differs from the old one by the change alone.
 
 ## How it was checked
 

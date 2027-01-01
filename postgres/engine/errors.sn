@@ -5,7 +5,8 @@ use std.crypto.tls
 use std.io
 use std.strings
 
-// Why a call did not work.
+// Why a call did not work. No value or password of the program is in any of these, but for what
+// the server says itself: the `detail` of a report can name the row that stood in the way.
 
 pub Error :=
         // The server refused.
@@ -25,6 +26,8 @@ pub Error :=
         ManyRows(sql: str) |
         // A wait took longer than the timeout, and the server was told to stop the statement.
         Timeout(sql: str) |
+        // No connection of the pool came back in time.
+        Exhausted |
         // Rows, results or a copy of this connection are still being read.
         Busy |
         // Notifications were dropped because nobody took them.
@@ -66,6 +69,8 @@ pub Error :=
             NoRow(sql) => "no row{inside(&sql)}"
             ManyRows(sql) => "more than one row where one was asked for{inside(&sql)}"
             Timeout(sql) => "the server took longer than the timeout{inside(&sql)}"
+            Exhausted =>
+                "no connection of the pool came back in time: give loans back sooner, or raise `most`"
             Busy => "the connection is in use: drop its rows first, or take another connection"
             Missed(count) =>
                 "{count} notifications were dropped: take them more often, or raise `limits.notifications`"

@@ -54,7 +54,8 @@ shown := (sql: &str, at: Option(int)) -> str {
     mut line := 1
     for i in 0..place { if sql[i] == '\n' { from = i + 1, line += 1 } }
     end := sql.find("\n", from).or(sql.len())
-    mark := " ".repeat(place - from)
+    // One blank for each character, not for each byte.
+    mark := " ".repeat(sql.view(from, place).count_chars())
     "\n  {sql.slice(from, end)}\n  {mark}^ line {line}"
 }
 // The name that SQLite has for a result code.

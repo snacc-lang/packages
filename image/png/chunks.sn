@@ -7,6 +7,7 @@ use std.compress
 use std.hash.crc32
 use std.lists
 use std.numbers
+use std.strings
 
 // A file as its chunks say it, before the pixels are unpacked.
 pub File := (
@@ -132,6 +133,11 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
         bad := (what: str) -> Error { Error(Some(.Png), place, Broken(what)) }
         if length > 0x7FFF_FFFF { return Err(bad("a chunk of {length} bytes")) }
         name := from.take!(4, "the name of a chunk")?
+        // Four letters, by the specification: the messages repeat the name, and whoever wrote the
+        // file must not get to write to a terminal.
+        for i in name..name + 4 {
+            if not src[i].is_letter() { return Err(bad("the name of a chunk is not four letters")) }
+        }
         kind := str.from(&src.slice(name, name + 4))
         start := from.take!(length, "the `{kind}` chunk")?
         end := start + length
@@ -226,4 +232,11 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
     file.form.color is Indexed and file.palette.len() == 0 =>
         Err(from.broken("an indexed picture without `PLTE`"))
     Ok(file)
+}
+
+test "a chunk name is letters, and no message repeats another byte" {
+    mut file := format.signature.copy()
+    file.extend!(&[0, 0, 0, 9, 27, '[', '2', 'J'])
+    said := read(&file, &Limits()) is { Ok(_) => "read", Err(why) => why.str() }
+    said == "PNG: byte 8: the name of a chunk is not four letters"
 }

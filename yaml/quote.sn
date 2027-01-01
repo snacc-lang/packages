@@ -5,37 +5,85 @@ use typed
 
 // How a string is written so that it is read as the same string, by a reader of YAML 1.1 too.
 
+// What one pass over a string finds, which says how it can be written.
+pub Seen := (
+    // A byte of a longer character, so that the text may be no UTF-8.
+    high: bool = False
+    // A character that only an escape can say.
+    odd: bool = False
+    lines: bool = False
+    // Anything but line ends.
+    words: bool = False
+    quotes: bool = False
+    // A tab, `: `, ` #`, or with `flow` a character that ends a plain scalar between brackets.
+    marked: bool = False
+)
+pub look := (text: &str, flow: bool) -> Seen {
+    mut seen := Seen()
+    mut before: u8 = 0
+    for i in 0..text.len() {
+        c := text[i]
+        if c == '\n' {
+            seen.lines = True
+            before = c
+            continue
+        }
+        seen.words = True
+        c is {
+            '\t' => seen.marked = True
+            ' ' => if before == ':' { seen.marked = True }
+            '#' => if before == ' ' { seen.marked = True }
+            '"' | '\\' => seen.quotes = True
+            ',' | '[' | ']' | '\{' | '\}' | ':' => if flow { seen.marked = True }
+            _ => {
+                if c >= 0x80 {
+                    seen.high = True
+                    if escaped(text, i) is Some(_) { seen.odd = True }
+                } else if c < ' ' or c == 0x7F {
+                    seen.odd = True
+                }
+            }
+        }
+        before = c
+    }
+    seen
+}
 // Writes the string plain where that is safe, and in quotes where it would be read as something
-// else. `flow` is between brackets.
-pub put := (out: &mut List(u8), text: &str, flow: bool) {
-    if plain(text, flow) {
+// else. `flow` is between brackets, and `seen` is what `look` found with the same.
+pub put := (out: &mut List(u8), text: &str, seen: &Seen) {
+    if plain(text, seen) {
         out.push_str!(text)
-    } else if (text.has("\"") or text.has("\\")) and printable(text) and not text.has("\n") {
+    } else if seen.quotes and not seen.odd and not seen.lines {
         single(out, text)
     } else {
         double(out, text)
     }
 }
-pub plain := (text: &str, flow: bool) -> bool {
+plain := (text: &str, seen: &Seen) -> bool {
     size := text.len()
-    size == 0 => False
+    size == 0 or seen.odd or seen.lines or seen.marked => False
     first := text[0]
-    first == ' ' or text[size - 1] == ' ' or first.is_in(",[]\{\}#&*!|>'\"%@`") => False
-    // `-v` is a word, `- v` is a list.
-    first.is_in("-?:") and (size == 1 or text[1] == ' ') => False
-    text.starts_with("---") or text.starts_with("...") or text[size - 1] == ':' => False
-    not printable(text) or text.has("\t") or text.has("\n") or text.has(": ") or text.has(" #") =>
-        False
-    if flow {
-        for c in text { if c.is_in(",[]\{\}") or c == ':' { return False } }
+    first == ' ' or text[size - 1] == ' ' or text[size - 1] == ':' => False
+    first is {
+        ',' | '[' | ']' | '\{' | '\}' | '#' | '&' | '*' | '!' | '|' | '>' => return False
+        '\'' | '"' | '%' | '@' | '`' => return False
+        // `-v` is a word, `- v` is a list.
+        '-' | '?' | ':' => if size == 1 or text[1] == ' ' { return False }
+        _ => ()
     }
+    (first == '-' or first == '.') and (text.starts_with("---") or text.starts_with("...")) => False
     schema.resolve(text) is Text and not old(text)
 }
 // Whether YAML 1.1 reads something else than a string: `no`, `1:30`, `1_000` or a date.
-pub old := (text: &str) -> bool {
-    text == "<<" or text == "=" or typed.old_bool(text) is Some(_) => True
+old := (text: &str) -> bool {
     first := text[0]
-    not first.is_digit() and not first.is_in("+-.") => False
+    first is {
+        '<' => return text == "<<"
+        '=' => return text.len() == 1
+        'y' | 'Y' | 'n' | 'N' | 'o' | 'O' => return typed.old_bool(text) is Some(_)
+        '+' | '-' | '.' => ()
+        _ => if not first.is_digit() { return False }
+    }
     rest := { first == '+' or first == '-' => text.slice(1, text.len()), text.copy() }
     rest.starts_with("0b") or rest.starts_with("0x") or rest.starts_with("0o") => True
     sexagesimal(&rest) or dated(text) => True
@@ -44,6 +92,7 @@ pub old := (text: &str) -> bool {
 }
 // `1:30`, and `1:30.5`.
 sexagesimal := (text: &str) -> bool {
+    not text.has(":") => False
     parts := text.split(":")
     parts.len() < 2 => False
     for i in 0..parts.len() {
@@ -66,17 +115,6 @@ dated := (text: &str) -> bool {
     day := schema.digits(text, month + 1, 10)
     day == month + 1 or day > month + 3 => False
     day == text.len() or text[day] == 'T' or text[day] == 't' or text[day] == ' '
-}
-// Whether every character can stand in a text as it is. A tab and a line end are left to the
-// caller, which is why they count.
-pub printable := (text: &str) -> bool {
-    for i in 0..text.len() {
-        c := text[i]
-        if c >= ' ' and c < 0x7F { continue }
-        if c == '\t' or c == '\n' { continue }
-        if c < 0x80 or escaped(text, i) is Some(_) { return False }
-    }
-    True
 }
 // The character at `at` that no text shows, and its bytes: the C1 controls, which hold a line end
 // of YAML 1.1, its two line separators and the byte order mark.

@@ -65,13 +65,14 @@ pub Statement := priv (
     // Runs it to the end and says how many rows it changed. One that gives rows is refused.
     pub exec(P) := (&self, params: &P = &()) -> Result(int, errors.Error) {
         self.start(params)?
-        db := self.db.connection()
-        before := linked.total_changes(db)
-        if self.step()? {
-            self.finish()
+        // Before it runs, since a change with `returning` would be made and then refused.
+        if linked.columns(self.stmt) > 0 {
             why := "the statement gives rows: ask for them with `all`, `get` or `rows`"
             return Err(errors.Column(why, self.sql.copy()))
         }
+        db := self.db.connection()
+        before := linked.total_changes(db)
+        _ = self.step()?
         { linked.total_changes(db) == before => Ok(0), Ok(linked.changes(db)) }
     }
     // All rows, each as an `R`.

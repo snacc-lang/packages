@@ -16,9 +16,9 @@ test "a tree that was built" {
     root.set!("lang", "en", xml.xml_space)
     mut entry := xml.Element.new("entry", atom)
     entry.set!("kind", "a<\"b\n", "urn:other")
-    entry.say!("1 < 2 & 3 ]]> \r")
-    root.add!(entry)
-    root.add!(xml.Element.new("plain"))
+    entry.push_text!("1 < 2 & 3 ]]> \r")
+    root.push!(entry)
+    root.push!(xml.Element.new("plain"))
     text := xml.print(&root)?
     text == "<feed xmlns=\"{atom}\" xml:lang=\"en\"><entry xmlns:ns1=\"urn:other\" ns1:kind=\"a&lt;&quot;b&#xA;\">1 &lt; 2 &amp; 3 ]]&gt; &#xD;</entry><plain xmlns=\"\"/></feed>"
     back: xml.Element = xml.parse(text)?
@@ -44,7 +44,7 @@ test "what has no XML is refused" {
         ("\xEF\xBF\xBE", "the characters U+FFFE and U+FFFF have no place in XML")
     ] {
         mut element := xml.Element.new("a")
-        element.say!(text)
+        element.push_text!(text)
         said(xml.print(&element)) == why
         mut other := xml.Element.new("a")
         other.set!("b", text)

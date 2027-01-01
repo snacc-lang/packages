@@ -95,6 +95,8 @@ test "an error shows its place" {
 }
 ```
 
+No error repeats a value or a password of the program, so it can go into a log. The one place to think about is what the server says itself: the `detail` of a broken constraint names the values of the row. A `pool` with no connection to lend gives `Error.Exhausted`.
+
 A statement that is written once can be checked while compiling, as far as the number of its parameters goes:
 
 ```test

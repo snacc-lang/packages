@@ -1,4 +1,5 @@
 use std.encoding.problem
+use std.lists
 use std.maps
 use std.strings
 use std.testing
@@ -236,4 +237,173 @@ test "an empty value is set wherever it stands" {
             }
         }
     }
+}
+// The value with a member put in or taken out where the steps lead, or `None` where there is none.
+edited := (
+    was: &yaml.Value
+    steps: &List(str)
+    at: int
+    new: &Option(yaml.Value)
+) -> Option(yaml.Value) {
+    step := &steps[at]
+    last := at == steps.len() - 1
+    was is {
+        Array(all) => {
+            mut out := all.copy()
+            place := { step == "-" => out.len(), int.parse(step)? }
+            if place > out.len() or (place == out.len() and not (last and new is Some(_))) {
+                return None
+            }
+            if not last {
+                out[place] = edited(&all[place], steps, at + 1, new)?
+            } else if new is Some(value) {
+                out.insert!(place, value.copy())
+            } else {
+                _ = out.remove!(place)
+            }
+            Some(yaml.Value.Array(out))
+        }
+        Object(all) => {
+            mut found: Option(yaml.Value) = None
+            for (key, _) in all.pairs() { if named(key, step) { found = Some(key.copy()) } }
+            mut out := all.copy()
+            if last and new is Some(value) {
+                if found is Some(_) { return None }
+                key := yaml.Value.String(step.copy())
+                out.set!(&key, value.copy())
+            } else {
+                key := found?
+                if last {
+                    _ = out.remove!(&key)
+                } else {
+                    next := edited(all.get(&key)?, steps, at + 1, new)?
+                    out.set!(&key, next)
+                }
+            }
+            Some(yaml.Value.Object(out))
+        }
+        _ => None
+    }
+}
+// Every path of a value to a member, and one behind each collection where a member can be put.
+paths_of := (value: &yaml.Value, before: str, out: &mut List((str, bool))) {
+    value is {
+        Array(all) => {
+            for i in 0..all.len() + 1 { out.push!(("{before}/{i}", True)) }
+            for i in 0..all.len() {
+                out.push!(("{before}/{i}", False))
+                paths_of(&all[i], "{before}/{i}", out)
+            }
+        }
+        Object(all) => {
+            out.push!(("{before}/new", True))
+            for (key, one) in all.pairs() {
+                Some(name) := key is { String(text) => Some(text), _ => None } else => continue
+                path := "{before}/{name.replace("~", "~0").replace("/", "~1")}"
+                out.push!((path.copy(), False))
+                paths_of(one, path, out)
+            }
+        }
+        _ => ()
+    }
+}
+split := (path: &str) -> List(str) {
+    mut out: List(str) = []
+    for part in &path.slice(1, path.len()).split("/") {
+        out.push!(part.replace("~1", "/").replace("~0", "~"))
+    }
+    out
+}
+// `Some(True)` when the change was made and is the one asked for, `Some(False)` when it was made
+// and is another, and `None` when it was refused.
+changes := (text: &str, path: &str, new: &Option(str)) -> Option(bool) {
+    got: Result(str, yaml.Error) = {
+        new is {
+            Some(value) => yaml.insert(text, path, value)
+            None => yaml.remove(text, path)
+        }
+    }
+    Ok(out) := got else => return None
+    Ok(before) := before_and_after(text) else => return Some(False)
+    Ok(after) := before_and_after(&out) else => return Some(False)
+    after.len() != before.len() => Some(False)
+    value := new.map((it) { yaml.Value.String(it.copy()) })
+    Some(edited(&before[0], &split(path), 0, &value) == Some(after[0].copy()))
+}
+before_and_after := (text: &str) -> Result(List(yaml.Value), yaml.Error) { yaml.parse_all(text) }
+
+// Values of every shape, out of bytes.
+shaped := (bytes: &List(u8), at: &mut int, depth: int) -> yaml.Value {
+    pick := { at < bytes.len() => int(bytes[at]), 0 }
+    at += 1
+    kind := { depth > 3 => 0, pick % 5 }
+    kind is {
+        1 | 2 => {
+            mut out: List(yaml.Value) = []
+            for _ in 0..(pick / 5) % 4 { out.push!(shaped(bytes, at, depth + 1)) }
+            yaml.Value.Array(out)
+        }
+        3 | 4 => {
+            mut out: maps.Map(yaml.Value, yaml.Value) = maps.Map.new()
+            for i in 0..(pick / 5) % 4 {
+                key := yaml.Value.String("k{i}")
+                out.set!(&key, shaped(bytes, at, depth + 1))
+            }
+            yaml.Value.Object(out)
+        }
+        _ => yaml.Value.String(news[(pick / 5) % news.len()].copy())
+    }
+}
+// With comments behind some lines and on lines of their own, as people write them.
+decorated := (text: &str, seed: int) -> str {
+    mut out: List(str) = []
+    mut block := False
+    for (i, line) in text.split("\n").enumerate() {
+        mixed := (i * 7 + seed) % 11
+        // A comment inside or behind a `|` would be a part of its text.
+        block = block or line.has("|")
+        if not block and line.len() > 0 {
+            if mixed == 0 { out.push!("# alone") }
+            if mixed == 1 { out.push!("") }
+            out.push!({ mixed == 2 => "{line}  # behind", line.copy() })
+        } else {
+            out.push!(line.copy())
+        }
+    }
+    out.join("\n")
+}
+test "a member of any printed value is put in and taken out" {
+    testing.counterexample(
+        (it: &(bytes: List(u8), which: u8, new: u8)) {
+            mut at := 0
+            value := shaped(&it.bytes, &mut at, 0)
+            Ok(printed) := yaml.print(&value) else => return False
+            text := decorated(&printed, int(it.which))
+            mut all: List((str, bool)) = []
+            paths_of(&value, "", &mut all)
+            all.len() == 0 => True
+            (path, adds) := &all[(int(it.which) * 31) % all.len()]
+            new: Option(str) = { adds => Some(news[int(it.new) % news.len()].copy()), None }
+            // Nothing of a printed text stands in the way of a change.
+            changes(&text, path, &new) == Some(True)
+        }
+        tries = 20_000
+    ) == None
+}
+test "a member in any mix of lines, or why not" {
+    testing.counterexample(
+        (it: &(chosen: List(u8), path: u8, new: u8)) {
+            mut out := ""
+            for one in &it.chosen { out = "{out}{lines[int(one) % lines.len()]}\n" }
+            path := &paths[int(it.path) % paths.len()]
+            path.len() == 0 => True
+            new: Option(str) = {
+                it.new % 2 == 0 => Some(news[(int(it.new) / 2) % news.len()].copy())
+                None
+            }
+            // With anchors a change can show in other places, and the tags of a text do not count.
+            out.has("&") or changes(&out, path, &new) != Some(False)
+        }
+        tries = 40_000
+    ) == None
 }

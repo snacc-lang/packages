@@ -35,16 +35,33 @@ pub Secret := priv (content: secret.Secret(List(u8))) {
 }
 // What signs, and with that the algorithm.
 pub Signer :=
-    Hs256(Secret) |
-    Es256(ecdsa.PrivateKey256) |
-    EdDsa(ed25519.PrivateKey) |
-    Rs256(rsa.PrivateKey)
+        Hs256(Secret) |
+        Es256(ecdsa.PrivateKey256) |
+        EdDsa(ed25519.PrivateKey) |
+        Rs256(rsa.PrivateKey) {
+    algorithm := (&self) -> str {
+        self is {
+            Hs256(_) => "HS256"
+            Es256(_) => "ES256"
+            EdDsa(_) => "EdDSA"
+            Rs256(_) => "RS256"
+        }
+    }
+}
 // What checks: the caller says with it which algorithm it expects.
 pub Verifier :=
         Hs256(Secret) |
         Es256(ecdsa.PublicKey256) |
         EdDsa(ed25519.PublicKey) |
         Rs256(rsa.PublicKey) {
+    algorithm := (&self) -> str {
+        self is {
+            Hs256(_) => "HS256"
+            Es256(_) => "ES256"
+            EdDsa(_) => "EdDSA"
+            Rs256(_) => "RS256"
+        }
+    }
     verifies := (&self, bytes: &List(u8), signature: &List(u8)) -> bool {
         self is {
             Hs256(held) => {
@@ -115,13 +132,12 @@ pub seal := (
     kind: Option(str) = None
     id: Option(str) = None
 ) -> str {
-    name := key is {
-        Hs256(_) => "HS256"
-        Es256(_) => "ES256"
-        EdDsa(_) => "EdDSA"
-        Rs256(_) => "RS256"
+    name := key.algorithm()
+    // Only text that is not UTF-8 cannot be written, and a token without a header is none.
+    header := json.print(&Written(name, id.copy(), kind.copy())) is {
+        Ok(written) => written
+        Err(why) => panic("the `kind` and `id` of a token have to be text: {why}")
     }
-    header := json.print(&Written(name, id.copy(), kind.copy())).or("")
     text := "{base64.print(&header.bytes(), url = True)}.{base64.print(payload, url = True)}"
     bytes := text.bytes()
     signature := key is {
@@ -134,33 +150,36 @@ pub seal := (
 }
 // The payload of a token whose signature is that of `key`. No claim is looked at: `verify` does.
 pub open := (token: &str, key: &Verifier, kind: Option(str) = None) -> Result(List(u8), Problem) {
-    parts := token.split(".")
-    parts.len() != 3 => Err(Malformed)
-    Some(found) := header(token) else => return Err(Malformed)
-    name := key is {
-        Hs256(_) => "HS256"
-        Es256(_) => "ES256"
-        EdDsa(_) => "EdDSA"
-        Rs256(_) => "RS256"
-    }
+    // Cut twice and not split, which would make a list of every dot that a stranger sends.
+    Some((head, rest)) := token.cut(".") else => return Err(Malformed)
+    Some((body, tail)) := rest.cut(".") else => return Err(Malformed)
+    tail.has(".") => Err(Malformed)
+    Some((found, crit)) := unpacked(&head) else => return Err(Malformed)
+    name := key.algorithm()
     found.alg != name => Err(Problem.Algorithm(found.alg.copy()))
-    critical(&parts[0]) => Err(Critical)
+    crit => Err(Critical)
     if kind is Some(wanted) {
         same := found.typ is Some(typ) and short(&typ) == short(&wanted)
         if not same { return Err(Kind) }
     }
-    Ok(signature) := base64.parse(&parts[2], url = True) else => return Err(Malformed)
-    bytes := token.slice(0, parts[0].len() + 1 + parts[1].len()).bytes()
+    Ok(signature) := base64.parse(&tail, url = True) else => return Err(Malformed)
+    bytes := token.view(0, head.len() + 1 + body.len()).bytes()
     not key.verifies(&bytes, &signature) => Err(Forged)
-    Ok(payload) := base64.parse(&parts[1], url = True) else => return Err(Malformed)
+    Ok(payload) := base64.parse(&body, url = True) else => return Err(Malformed)
     Ok(payload)
 }
 // The header, unchecked.
 pub header := (token: &str) -> Option(Header) {
     (first, _) := token.cut(".")?
-    text := str.from(&base64.parse(&first, url = True).ok()?)
+    (found, _) := unpacked(&first)?
+    Some(found)
+}
+// The first part of a token, and whether it has `crit`.
+unpacked := (part: &str) -> Option((Header, bool)) {
+    text := str.from(&base64.parse(part, url = True).ok()?)
     value: json.Value = json.parse(&text).ok()?
-    Some(Header(member(&value, "alg")?, member(&value, "kid"), member(&value, "typ")))
+    found := Header(member(&value, "alg")?, member(&value, "kid"), member(&value, "typ"))
+    Some((found, value.get("crit") is Some(_)))
 }
 // A token of these claims: a record, whose `exp`, `nbf`, `iss` and `aud` are those of RFC 7519.
 pub sign(T) := (
@@ -200,6 +219,13 @@ Keys := (keys: List(json.Value))
 // The key of one JWK, RFC 7518 and RFC 8037.
 imported := (jwk: &json.Value) -> Option(Verifier) {
     member(jwk, "use") is Some(purpose) and purpose != "sig" => None
+    // A key that its owner says is not for checking signatures.
+    if jwk.get("key_ops") is Some(operations) {
+        checking := operations is json.Value.Array(all) and all.any((one) {
+            one == json.Value.String("verify")
+        })
+        if not checking { return None }
+    }
     decoded := (name: str) -> Option(List(u8)) {
         base64.parse(&member(jwk, name)?, url = True).ok()
     }
@@ -270,11 +296,6 @@ member := (value: &json.Value, name: &str) -> Option(str) {
         Some(String(text)) => Some(text)
         _ => None
     }
-}
-critical := (first: &str) -> bool {
-    Ok(bytes) := base64.parse(first, url = True) else => return True
-    got: Result(json.Value, json.Error) = json.parse(&str.from(&bytes))
-    got is Ok(value) and value.get("crit") is Some(_)
 }
 // `application/` in front of a type says nothing, and the case does not matter.
 short := (kind: &str) -> str {
@@ -388,6 +409,7 @@ test "what checks no token is left out of a set" {
     for one in [
         "\{\"kty\": \"oct\", \"k\": \"AAAA\"\}"
         "\{\"kty\": \"OKP\", \"crv\": \"X25519\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
+        "\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"key_ops\": [\"sign\"], \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
         "\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"use\": \"enc\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
         "\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"alg\": \"ES256\", \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"\}"
         "\{\"kty\": \"RSA\", \"e\": \"AQAB\", \"n\": \"AQAB\"\}"
@@ -397,4 +419,9 @@ test "what checks no token is left out of a set" {
         keys(&"\{\"keys\": [{one}]\}") is Ok(found) and found.len() == 0
     }
     keys("\{\}") is Err(_)
+}
+test "a `kid` that is no text makes no token" {
+    signer := Signer.Hs256(Secret.from(&List.repeat(1, 32))?)
+    bad := str.from(&[255])
+    testing.panics(() { seal(&[1], &signer, id = Some(bad.copy())) }) is Some(_)
 }

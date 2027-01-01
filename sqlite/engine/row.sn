@@ -156,7 +156,7 @@ test "what does not fit says which column, which type and where" {
     sample.said(ages)
         == "column `age`: expected int, found NULL\n  in: select full_name, age from person"
     narrow: Result(u8, errors.Error) = db.one("select 300 as n")
-    sample.said(narrow).starts_with("column `n`: 300 is out of range for u8")
+    sample.said(narrow).starts_with("column `n`: it is out of range for u8")
     short: Result(List(sample.Person), errors.Error) = db.all("select id from person")
     sample.said(short)
         .starts_with("no column for the field `full_name` of Person; the columns are id")

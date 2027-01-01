@@ -1,0 +1,122 @@
+use edit
+use edit.lines
+use fault
+use nodes
+use nodes.(Kind, Style)
+use std.strings
+use values
+use write
+use writer
+
+// Writes another value where one stands.
+
+// The key of an empty value, and where and how its mapping stands.
+Entry := (start: int, key: int, flow: bool)
+// A node, and its key when it is an empty value.
+pub Place := (node: int, entry: Option(Entry) = None)
+// The node that the steps lead to, as `splice` needs it.
+pub place := (
+    tree: &nodes.Tree
+    document: int
+    steps: &List(str)
+) -> Result(Place, fault.Fault) {
+    count := steps.len()
+    at := edit.reach(tree, document, steps, count)?
+    node := &tree.all[at]
+    count == 0 or node.from() != node.end => Ok(Place(at))
+    above := edit.reach(tree, document, steps, count - 1)?
+    parent := &tree.all[above]
+    Mapping(items, flow) := &parent.kind else => return Ok(Place(at))
+    Some(i) := edit.member(tree, above, &steps[count - 1])? else => return Ok(Place(at))
+    Ok(Place(at, Some(Entry(parent.start, items[i * 2], flow))))
+}
+// `src` with the value at `path` written anew, between brackets when it is a collection.
+pub splice(T) := (
+    src: &str
+    tree: &nodes.Tree
+    spot: &Place
+    value: &T
+) -> Result(Result(str, writer.PrintError), fault.Fault) {
+    node := &tree.all[spot.node]
+    mut out := writer.Writer(flow = True)
+    if node.kind is Scalar(_, style) {
+        style is {
+            Double => out.marks = '"'
+            Single => out.marks = '\''
+            _ => ()
+        }
+    }
+    write.write(value, &mut out)
+    out.wrong is Some(why) => Ok(Err(writer.PrintError(out.path.copy(), why)))
+    node.tag is Some(tag) and not values.known(tag) =>
+        Err(fault.Fault.new(node.start, fault.KeepsTag(tag.copy())))
+    mut from := node.from()
+    end := node.end
+    // A comment inside of what is replaced would be lost. That of a `|` or `>` line is kept.
+    mut kept := ""
+    for place in &tree.comments {
+        if place < from or place >= end { continue }
+        if node.kind is Scalar(_, style) and (style is Literal or style is Folded) {
+            mut to := place
+            while to < src.len() and src[to] != '\n' and src[to] != '\r' { to += 1 }
+            if not src.slice(node.start, place).has("\n") {
+                kept = " {src.view(place, to)}"
+                continue
+            }
+        }
+        return Err(fault.Fault.new(node.start, fault.Comments))
+    }
+    new := str.from(&out.bytes)
+    anchor := { node.anchor is Some(name) => "&{name} ", "" }
+    // A key that no `:` follows needs one, on a line of its own unless brackets are around.
+    mut colon := True
+    if spot.entry is Some(entry) {
+        colon = follows(src, tree.all[entry.key].end, from)
+        if not colon and not entry.flow {
+            trailing := lines.keeps(src, tree, entry.key)
+            return Ok(Ok(below(src, entry.start, end, trailing, "{anchor}{new}")))
+        }
+    }
+    mut gap := ""
+    if node.kind is Sequence(_, False) or node.kind is Mapping(_, False) {
+        from = lines.pulled(src, &tree.comments, from)
+        if from != node.from() { gap = " " }
+    }
+    // An empty value stands right behind its `:` or `-`.
+    if from == end and from > 0 {
+        // A `:` right behind a tag or a name would be a part of it.
+        if not colon {
+            gap = { named(src, from) => " : ", ": " }
+        } else if src[from - 1] == ':' or src[from - 1] == '-' {
+            gap = { named(src, from) => " : ", " " }
+        }
+    }
+    // A `#` only begins a comment behind a blank.
+    apart := { kept == "" and src.get(end) == Some('#') => " ", "" }
+    Ok(Ok("{src.view(0, from)}{gap}{anchor}{new}{apart}{kept}{src.view(end, src.len())}"))
+}
+// Whether a `:` stands between `from` and `to`, outside of comments.
+follows := (src: &str, from: int, to: int) -> bool {
+    mut comment := False
+    for i in from..to {
+        if src[i] == '#' { comment = True }
+        if src[i] == '\n' or src[i] == '\r' { comment = False }
+        if src[i] == ':' and not comment { return True }
+    }
+    False
+}
+// Whether the word that ends at `end` is a tag, an anchor or an alias.
+named := (src: &str, end: int) -> bool {
+    mut at := end
+    while at > 0 and not src[at - 1].is_in(" \t\r\n[\{,") { at -= 1 }
+    at < end and src[at].is_in("!&*")
+}
+// `: value` on a line of its own, behind the key that ends at `end` and under the `?` of the
+// mapping that begins at `start`.
+below := (src: &str, start: int, end: int, kept: bool, value: &str) -> str {
+    pad := " ".repeat(start - lines.start(src, start))
+    broken := lines.broken(src)
+    mut at := lines.end(src, end)
+    if kept { at = lines.past_blank(src, at) }
+    "{src.view(0, at)}{broken}{pad}: {value}{src.view(at, src.len())}"
+}

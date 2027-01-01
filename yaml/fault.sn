@@ -20,7 +20,11 @@ pub Problem :=
         UnknownTag(tag: str) |
         Comments |
         KeepsTag(tag: str) |
-        Through(name: str) {
+        Through(name: str) |
+        // A change that would reach further than what was asked for.
+        Spreads |
+        // A pair between `[ ]`, which has no braces to take a second one.
+        Unbraced {
     pub str := (&self) -> str {
         self is {
             Std(other) => other.str()
@@ -38,6 +42,8 @@ pub Problem :=
             KeepsTag(tag) => "has the tag `{excerpt.brief(tag)}`, which a new value would drop"
             Through(name) =>
                 "goes through `*{excerpt.brief(name)}`, set it where `&{excerpt.brief(name)}` stands"
+            Spreads => "cannot change this without changing something else too, change it by hand"
+            Unbraced => "is a pair without braces, put it between `\{ \}` first"
         }
     }
 }

@@ -12,10 +12,12 @@ use std.encoding.binary
 use std.encoding.json
 use std.encoding.record
 use std.lists
+use std.strings
 use std.uuid
+use std.version
 
 // A value of a row as a type of the program. The error says why not, and is "" where the two types
-// do not go together at all.
+// do not go together at all. It never says what the value is, which may be a secret.
 
 // Bytes of a value, from `from` to `to`, and none for NULL, which has `from` below 0.
 pub Cell := (bytes: &List(u8), from: int, to: int, oid: u32, binary: bool) {
@@ -44,7 +46,7 @@ Cell {
         if T is Integer {
             if self.oid == oids.numeric {
                 whole := numeric.read(&self.copied())?.trimmed()
-                whole.scale() != 0 => return Err("{whole} is no whole number")
+                whole.scale() != 0 => return Err("it is no whole number")
                 units := whole.units()
                 if units.int() is Some(small) {
                     if T.from(small) is Some(out) { return Ok(out) }
@@ -54,11 +56,11 @@ Cell {
                         return Ok(out)
                     }
                 }
-                return Err("{whole} is out of range for {T.name}")
+                return Err("it is out of range for {T.name}")
             }
             n := self.signed()?
             if T.from(n) is Some(out) { return Ok(out) }
-            return Err("{n} is out of range for {T.name}")
+            return Err("it is out of range for {T.name}")
         }
         if T is Float {
             if self.oid == oids.float4 and self.len() == 4 {
@@ -84,11 +86,11 @@ Cell {
                 return Ok(id)
             }
             not self.is_text() => return Err("")
-            return uuid.parse(&self.text()).map_err((why) { why.str() })
+            return uuid.parse(&self.text()).map_err((_) { "it is no UUID" })
         }
         if T is big.Int {
             n := self.decimal()?.trimmed()
-            n.scale() != 0 => return Err("{n} is no whole number")
+            n.scale() != 0 => return Err("it is no whole number")
             return Ok(n.units())
         }
         T is big.Decimal => self.decimal()
@@ -97,7 +99,10 @@ Cell {
         if @(T.attr() is Some(record.Text(_))) {
             not self.is_text() => return Err("")
             text := self.text()
-            Ok(out) := record.parse(&text) else => return Err(record.unread(@T.attr(), &text).str())
+            mark: Option(record.Text) = @T.attr()
+            what := mark.map((it) { it.what.copy() }).or(T.name)
+            Ok(out) := record.parse(&text) else =>
+                return Err("expected {what}, found a string that is none")
             return Ok(out)
         }
         if @{
@@ -111,7 +116,7 @@ Cell {
                     return Ok(v.new(for _ in @v.fields { self.get()? }))
                 }
             }
-            return Err("`{name}` is no variant of {T.name}")
+            return Err("it is no variant of {T.name}")
         } else {
             @panic(
                 "{T.name} is no value of a column: a record is read from `json` as postgres.Json"
@@ -150,7 +155,10 @@ Cell {
             from += 1
         }
         text := str.from_slice(self.bytes, from, self.to)
-        json.parse(text).map_err((why) { why.str() })
+        // The text of the error would quote the value.
+        json.parse(text).map_err(
+            (why) { "JSON that does not fit the type, at line {why.line}, column {why.column}" }
+        )
     }
     items(T) := (&self) -> Result(List(T), str) {
         if oids.element(self.oid) is None {
@@ -223,3 +231,28 @@ read_u64 := (bytes: &List(u8), at: int) -> u64 { binary.read(bytes, at, binary.B
 read_int := (bytes: &List(u8), at: int) -> int { binary.read(bytes, at, binary.Big) }
 read_i32 := (bytes: &List(u8), at: int) -> i32 { binary.read(bytes, at, binary.Big) }
 read_i16 := (bytes: &List(u8), at: int) -> i16 { binary.read(bytes, at, binary.Big) }
+
+test "what does not fit is said without what it is" {
+    for (oid, text) in [
+        (oids.uuid, "hunter2")
+        (oids.numeric, "hunter2")
+        (oids.jsonb, "\{\"hunter2\": ")
+    ] {
+        bytes := text.bytes()
+        cell := Cell(&bytes, 0, bytes.len(), oid, False)
+        number: Result(uuid.Uuid, str) = cell.get()
+        number is Err(why) and not why.has("hunter2")
+        document: Result(json.Value, str) = cell.get()
+        document is Err(other) and not other.has("hunter2")
+    }
+    mut wide: List(u8) = []
+    binary.push(&mut wide, i32(424_242), binary.Big)
+    narrow: Result(u8, str) = Cell(&wide, 0, 4, oids.int4, True).get()
+    narrow == Err("it is out of range for u8")
+    secret := "hunter2".bytes()
+    release: Result(version.Version, str) = Cell(&secret, 0, 7, oids.text, False).get()
+    release == Err("expected a version, found a string that is none")
+    colour: Result(Colour, str) = Cell(&secret, 0, 7, oids.text, False).get()
+    colour is Err(named) and not named.has("hunter2")
+}
+Colour := Red | Blue

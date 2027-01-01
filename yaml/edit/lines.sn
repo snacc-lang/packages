@@ -1,0 +1,87 @@
+use nodes
+use nodes.(Kind, Style)
+use std.strings
+
+// The lines of a text, which a change keeps whole where it can.
+
+// Where the line of `at` begins, behind a byte order mark.
+pub start := (src: &str, at: int) -> int {
+    mut from := at
+    while from > 0 and src[from - 1] != '\n' and src[from - 1] != '\r' { from -= 1 }
+    from == 0 and src.starts_with("\xEF\xBB\xBF") => 3
+    from
+}
+// Where the line of `at` ends, in front of its line end.
+pub end := (src: &str, at: int) -> int {
+    mut to := at
+    while to < src.len() and src[to] != '\n' and src[to] != '\r' { to += 1 }
+    to
+}
+// Where the line behind the one that ends at `at` begins.
+pub next := (src: &str, at: int) -> int {
+    at >= src.len() => at
+    src[at] == '\r' and src.get(at + 1) == Some('\n') => at + 2
+    at + 1
+}
+// Where the first byte of a line that is no blank stands.
+pub text := (src: &str, from: int) -> int {
+    mut at := from
+    while at < src.len() and (src[at] == ' ' or src[at] == '\t') { at += 1 }
+    at
+}
+// Whether only blanks stand in front of `at` on its line.
+pub first := (src: &str, at: int) -> bool { text(src, start(src, at)) >= at }
+// The end of the last of the empty lines behind the line that ends at `at`.
+pub past_blank := (src: &str, at: int) -> int {
+    mut to := at
+    while to < src.len() {
+        from := next(src, to)
+        stop := text(src, from)
+        if stop >= src.len() or (src[stop] != '\n' and src[stop] != '\r') { break }
+        to = stop
+    }
+    to
+}
+// The line end that the text uses.
+pub broken := (src: &str) -> str { src.has("\r\n") => "\r\n", "\n" }
+// The byte in front of `at` that is no blank, no line end and no part of a comment, or -1.
+pub before := (src: &str, comments: &List(int), at: int) -> int {
+    mut to := at
+    while to > 0 {
+        c := src[to - 1]
+        if c == ' ' or c == '\t' or c == '\n' or c == '\r' { to -= 1, continue }
+        line := start(src, to - 1)
+        mut comment := -1
+        for place in comments { if place >= line and place < to { comment = place } }
+        if comment < 0 { return to - 1 }
+        to = comment
+    }
+    -1
+}
+// Whether the text of a node ends in a block with `+`, whose empty lines at the end are its own.
+pub keeps := (src: &str, tree: &nodes.Tree, node: int) -> bool {
+    tree.all[node].kind is {
+        Scalar(_, style) => {
+            from := tree.all[node].start
+            marked := src.get(from + 1) == Some('+') or src.get(from + 2) == Some('+')
+            (style is Literal or style is Folded) and marked
+        }
+        Sequence(items, False) => items.len() > 0 and keeps(src, tree, items[items.len() - 1])
+        Mapping(items, False) => items.len() > 0 and keeps(src, tree, items[items.len() - 1])
+        _ => False
+    }
+}
+// A block that stands below its key moves up behind the `:`, unless a comment is in the way.
+pub pulled := (src: &str, comments: &List(int), from: int) -> int {
+    mut at := from
+    while at > 0 and (src[at - 1] == ' ' or src[at - 1] == '\n' or src[at - 1] == '\r') {
+        at -= 1
+    }
+    at == from or at == 0 or src[at - 1] != ':' => from
+    for place in comments {
+        // Behind the `:` stands a comment, or the `:` is a part of one.
+        if place >= at and place < from { return from }
+        if place < at and not src.slice(place, at).has("\n") { return from }
+    }
+    { src.slice(at, from).has("\n") => at, from }
+}

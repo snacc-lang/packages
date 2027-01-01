@@ -1,0 +1,141 @@
+use std.maps
+use std.strings
+use yaml
+
+// Changes of files as they are found, each with all of its text before and after: no byte outside
+// of the change may move.
+
+Step := (name: str, run: str)
+
+inserted(T) := (text: str, path: str, value: &T) -> str {
+    yaml.insert(&text, &path, value) is { Ok(out) => out, Err(why) => "{why.problem}" }
+}
+removed := (text: str, path: str) -> str {
+    yaml.remove(&text, &path) is { Ok(out) => out, Err(why) => "{why.problem}" }
+}
+
+workflow :=
+    "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest  # the cheap one\n    steps:\n      - uses: actions/checkout@v4\n\n      # the tests\n      - name: Test\n        run: |\n          cargo nextest run\n          cargo clippy\n\n  lint:\n    runs-on: ubuntu-latest\n"
+kube :=
+    "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: web\n        image: nginx:1.27\n        ports:\n        - containerPort: 80\n      - name: log\n        image: vector\n---\nkind: Service\n"
+compose :=
+    "services:\n    db:\n        image: postgres:17\n        environment:\n            POSTGRES_PASSWORD: secret\n        volumes: [data:/var/lib/postgresql/data]\nvolumes:\n    data:\n"
+
+test "a workflow gets a step and a job" {
+    inserted(workflow, "/jobs/test/steps/-", &Step("Doc", "cargo doc\n")) == workflow.replace(
+        "          cargo clippy\n"
+        "          cargo clippy\n      - name: Doc\n        run: |\n          cargo doc\n"
+    )
+    // In front of a step means in front of its comment too.
+    inserted(
+        workflow
+        "/jobs/test/steps/1"
+        &(uses = "dtolnay/rust-toolchain@stable")
+    ) == workflow.replace(
+        "      # the tests\n"
+        "      - uses: dtolnay/rust-toolchain@stable\n      # the tests\n"
+    )
+    inserted(workflow, "/jobs/test/timeout-minutes", &10) == workflow.replace(
+        "          cargo clippy\n"
+        "          cargo clippy\n    timeout-minutes: 10\n"
+    )
+    inserted(workflow, "/on/-", &"pull_request")
+        == workflow.replace("[push]", "[push, pull_request]")
+    inserted(workflow, "/on/0", &"pull_request")
+        == workflow.replace("[push]", "[pull_request, push]")
+}
+test "a workflow loses a step and a key" {
+    removed(workflow, "/jobs/test/steps/0")
+        == workflow.replace("      - uses: actions/checkout@v4\n", "")
+    removed(workflow, "/jobs/test/runs-on")
+        == workflow.replace("    runs-on: ubuntu-latest  # the cheap one\n", "")
+    // The comment above stays: it may be about what follows as well.
+    removed(workflow, "/jobs/test/steps/1") == workflow.replace(
+        "      - name: Test\n        run: |\n          cargo nextest run\n          cargo clippy\n"
+        ""
+    )
+    removed(workflow, "/jobs/lint") == workflow.replace("  lint:\n    runs-on: ubuntu-latest\n", "")
+    removed(workflow, "/jobs/lint/runs-on")
+        == workflow.replace("  lint:\n    runs-on: ubuntu-latest\n", "  lint: \{\}\n")
+    removed(workflow, "/on/0") == workflow.replace("[push]", "[]")
+}
+test "a manifest keeps its lists under their keys" {
+    inserted(kube, "/spec/template/spec/containers/0/ports/-", &(container_port = 443))
+        == kube.replace("containerPort: 80\n", "containerPort: 80\n        - container_port: 443\n")
+    inserted(kube, "/spec/template/spec/containers/1/args", &["-q"])
+        == kube.replace("image: vector\n", "image: vector\n        args:\n        - -q\n")
+    // The first key of an item leaves its `-` to the next one.
+    removed(kube, "/spec/template/spec/containers/0/name")
+        == kube.replace("- name: web\n        image", "- image")
+    removed(kube, "/spec/template/spec/containers/0") == kube.replace(
+        "      - name: web\n        image: nginx:1.27\n        ports:\n        - containerPort: 80\n"
+        ""
+    )
+    got: Result(str, yaml.Error) = yaml.insert(&kube, "/metadata", &(name = "web"), document = 1)
+    got is Ok(text) and text == "{kube}metadata:\n  name: web\n"
+}
+test "a compose file keeps its four blanks" {
+    inserted(compose, "/services/db/environment/POSTGRES_USER", &"app")
+        == compose.replace("secret\n", "secret\n            POSTGRES_USER: app\n")
+    inserted(compose, "/services/web", &(image = "nginx", ports = ["80:80"])) == compose.replace(
+        "data]\n"
+        "data]\n    web:\n      image: nginx\n      ports:\n        - \"80:80\"\n"
+    )
+    removed(compose, "/services/db/volumes/0")
+        == compose.replace("[data:/var/lib/postgresql/data]", "[]")
+    removed(compose, "/services/db/environment/POSTGRES_PASSWORD") == compose.replace(
+        "environment:\n            POSTGRES_PASSWORD: secret"
+        "environment: \{\}"
+    )
+    // A key without a value is a null, and nothing can be put into one.
+    inserted(compose, "/volumes/data/driver", &"local")
+        == "expected a list or a mapping, found a scalar"
+}
+test "line ends, marks and the end of the file" {
+    inserted("a: 1\r\nb: 2\r\n", "/c", &3) == "a: 1\r\nb: 2\r\nc: 3\r\n"
+    inserted("a: 1", "/b", &2) == "a: 1\nb: 2"
+    inserted("a: 1", "/b", &"x\n") == "a: 1\nb: |\n  x\n"
+    removed("a: 1\nb: 2", "/b") == "a: 1"
+    removed("\xEF\xBB\xBFa: 1\nb: 2\n", "/a") == "\xEF\xBB\xBFb: 2\n"
+    // Empty lines at the end of a string would take in the empty lines behind it.
+    // Behind a `|` block these blanks would be a line of it.
+    inserted("a: 1\n      \n", "/b", &"x\n") == "a: 1\nb: \"x\\n\"\n      \n"
+    inserted("a: 1\n  # more\n", "/b", &"x\n") == "a: 1\nb: \"x\\n\"\n  # more\n"
+    inserted("a: 1\n# more\n", "/b", &"x\n") == "a: 1\nb: |\n  x\n# more\n"
+    inserted("\{ a: \}", "/b", &1) == "\{ a: , b: 1 \}"
+    inserted("a: 1\n\nb: 2\n", "/c", &"x\n\n") == "a: 1\n\nb: 2\nc: \"x\\n\\n\"\n"
+    removed("a: |+\n  x\n\nb: 1\n\nc: 2\n", "/b") == "a: |+\n  x\n\nc: 2\n"
+}
+test "between brackets over lines" {
+    list := "a: [\n  x,  # first\n  y,\n  z\n  ]\n"
+    inserted(list, "/a/-", &"w") == list.replace("  z\n", "  z,\n  w\n")
+    inserted(list, "/a/1", &"w") == list.replace("  y,\n", "  w,\n  y,\n")
+    removed(list, "/a/1") == list.replace("  y,\n", "")
+    removed(list, "/a/0") == list.replace("  x,  # first\n", "")
+    removed(list, "/a/2") == list.replace("  z\n", "")
+    removed("\{a: 1, b: 2, c: 3\}", "/b") == "\{a: 1, c: 3\}"
+    removed("\{a: 1, b: 2\}", "/b") == "\{a: 1\}"
+    inserted("\{\}", "/a", &1) == "\{a: 1\}"
+    inserted("[a, b,]", "/-", &"c") == "[a, b, c,]"
+}
+test "what cannot be done is said" {
+    inserted("a: 1\n", "/a", &2) == "expected a key that is not there, or `set`, found `a`"
+    removed("a: 1\n", "/b") == "missing member b"
+    removed("a: 1\n", "") == "expected the path of a member, found that of the document"
+    inserted("[a]\n", "/3", &1) == "expected a number up to 1, or `-`, found `3`"
+    removed("[a]\n", "/1") == "expected the number of an item below 1, found `1`"
+    inserted("[k: v]\n", "/0/x", &1) == "is a pair without braces, put it between `\{ \}` first"
+    // The alias would stand for nothing.
+    removed("a: &x 1\nb: *x\n", "/a").has("without changing something else")
+    // It would stand for another value.
+    removed("a: &x 1\nb: &x 2\nc: *x\n", "/b").has("without changing something else")
+    removed("a: &x [1]\nb: *x\n", "/b/0").has("goes through `*x`")
+}
+test "a value of any type" {
+    mut env: maps.Map(str, str) = maps.Map.new()
+    env.set!(&"KEY", "a: b # no comment")
+    inserted("jobs:\n  a: 1\n", "/jobs/env", &env)
+        == "jobs:\n  a: 1\n  env:\n    KEY: 'a: b # no comment'\n"
+        or inserted("jobs:\n  a: 1\n", "/jobs/env", &env)
+            == "jobs:\n  a: 1\n  env:\n    KEY: \"a: b # no comment\"\n"
+}

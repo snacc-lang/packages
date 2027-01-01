@@ -1,0 +1,36 @@
+use sqlite
+use std.strings
+use std.version
+
+// What a caller sees of a database, where a wrong answer would be quiet.
+
+Colour := Red | Green
+
+test "what does not fit is said without what it is" {
+    db := sqlite.memory()?
+    colour: Result(Colour, sqlite.Error) = db.one("select ?", "hunter2")
+    colour is Err(why) and not why.str().has("hunter2")
+    release: Result(version.Version, sqlite.Error) = db.one("select ?", "hunter2")
+    release is Err(said) and not said.str().has("hunter2") and said.str().has("a version")
+    narrow: Result(u8, sqlite.Error) = db.one("select ?", 424_242)
+    narrow is Err(wide) and not wide.str().has("424242")
+}
+test "`exec` of a statement with rows changes nothing" {
+    db := sqlite.memory()?
+    db.run("create table person(id integer primary key, name text)")?
+    db.exec("insert into person(name) values('c') returning id") is Err(why)
+        and why.str().starts_with("the statement gives rows")
+    count: int = db.one("select count(*) from person")?
+    count == 0
+}
+test "the mark stands below the character that is meant" {
+    db := sqlite.memory()?
+    db.exec("select 'éé', nope") is Err(why)
+        and why.str()
+            == "no such column: nope [SQLITE_ERROR 1]\n  select 'éé', nope\n               ^ line 1"
+}
+test "a wait that SQLite cannot count is the longest that it can" {
+    db := sqlite.memory(sqlite.Options(wait = int.max()))?
+    waits: int = db.one("pragma busy_timeout")?
+    waits == int(i32.max())
+}

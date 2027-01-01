@@ -1,4 +1,4 @@
-use edit
+change := use edit.change
 use fault
 use listing
 use nodes
@@ -121,37 +121,17 @@ pub from(T) := (value: &Value) -> Result(T, Error) {
 pub events := (src: &str, depth: int = 128) -> Result(str, Error) {
     listing.list(src, depth).map_err((fault) { fault.placed(src) })
 }
-// `src` with the value that `path`, a JSON pointer, leads to written anew. Comments and layout
-// stay. Only what is there can be changed.
+// `src` with the value that `path`, a JSON pointer, leads to written anew. This and the two below
+// keep the comments and the layout, and check that nothing else says something else afterwards.
 pub set(T) := (src: &str, path: &str, value: &T, document: int = 0) -> Result(str, Error) {
-    tree := stream.compose(src, 128).map_err((fault) { fault.placed(src) })?
-    at := edit.find(&tree, document, path).map_err((fault) { fault.placed(src) })?
-    changed := edit.set(src, &tree, &at, value).map_err((fault) { fault.placed(src) })?
-    changed is Err(why) => Err(
-        fault.Fault.std(
-            tree.all[at.node].start
-            problem.Expected("a value with a YAML form", why.str())
-        ).placed(
-            src
-        )
-    )
-    Ok(out) := changed else => panic("what is no error is a text")
-    // The new text is read once more: a change never leaves a text that says something else.
-    after := stream.compose(&out, 128).map_err((fault) { fault.placed(&out) })?
-    there := edit.find(&after, document, path).map_err((fault) { fault.placed(&out) })?
-    mut trail := walk.Walk.new(128, int.max(), False)
-    got := values.read(&after.all, there.node, &mut trail).map_err((fault) { fault.placed(&out) })?
-    mut wrote := writer.Writer(flow = True)
-    write.write(value, &mut wrote)
-    text := str.from(&wrote.bytes)
-    want: Value = parse(&text, int.max() / 2, int.max())?
-    got != want => Err(
-        fault.Fault.std(
-            tree.all[at.node].start
-            problem.Expected("the value that was set", "another one")
-        ).placed(
-            src
-        )
-    )
-    Ok(out)
+    change.set(src, path, value, document).map_err((fault) { fault.placed(src) })
+}
+// `src` with one member more: a key that the mapping does not have, or an item in front of the
+// one of this number. `-` is behind the last.
+pub insert(T) := (src: &str, path: &str, value: &T, document: int = 0) -> Result(str, Error) {
+    change.insert(src, path, value, document).map_err((fault) { fault.placed(src) })
+}
+// `src` without the key or the item that `path` leads to.
+pub remove := (src: &str, path: &str, document: int = 0) -> Result(str, Error) {
+    change.remove(src, path, document).map_err((fault) { fault.placed(src) })
 }

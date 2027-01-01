@@ -33,7 +33,7 @@ many := (
     small := client.pool(ann.copy(), most = 1, wait = Some(100 * time.millisecond))
     {
         _held := small.lease()?
-        must.that(small.lease() is Err(Timeout(_)))
+        must.that(small.lease() is Err(Exhausted))
     }
     must.that(small.one("select 1")? == 1)
     // A transaction that a dropped loan left open does not reach the next one.

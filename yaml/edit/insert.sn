@@ -1,0 +1,209 @@
+use edit
+use edit.lines
+taking := use edit.remove
+use fault
+use nodes
+use nodes.Kind
+use std.encoding.problem
+use std.strings
+use values
+use write
+use writer
+
+// Puts a member into a collection.
+
+// The number that the new member will have.
+pub place := (tree: &nodes.Tree, collection: int, name: &str) -> Result(int, fault.Fault) {
+    node := &tree.all[collection]
+    node.kind is {
+        Sequence(items, _) => {
+            if name == "-" { return Ok(items.len()) }
+            Some(at) := values.index(name) else => return Err(
+                fault.Fault.std(
+                    node.start
+                    problem.Expected("the number of an item, or `-`", "`{name}`")
+                )
+            )
+            at > items.len() => Err(
+                fault.Fault.std(
+                    node.start
+                    problem.Expected("a number up to {items.len()}, or `-`", "`{name}`")
+                )
+            )
+            Ok(at)
+        }
+        Mapping(items, _) => {
+            edit.member(tree, collection, name)? is Some(_) => Err(
+                fault.Fault.std(
+                    node.start
+                    problem.Expected("a key that is not there, or `set`", "`{name}`")
+                )
+            )
+            Ok(items.len() / 2)
+        }
+        _ => {
+            // Says what stands there instead.
+            _ = edit.member(tree, collection, name)?
+            Err(fault.Fault.std(node.start, problem.Expected("a list or a mapping", "a scalar")))
+        }
+    }
+}
+pub splice(T) := (
+    src: &str
+    tree: &nodes.Tree
+    collection: int
+    at: int
+    key: &Option(str)
+    value: &T
+) -> Result(str, fault.Fault) {
+    node := &tree.all[collection]
+    (items, flow, width) := {
+        node.kind is {
+            Sequence(items, flow) => (items, flow, 1)
+            Mapping(items, flow) => (items, flow, 2)
+            _ => panic("only a collection has members")
+        }
+    }
+    flow and src[node.start] != '[' and src[node.start] != '\{' =>
+        Err(fault.Fault.new(node.start, fault.Unbraced))
+    count := items.len() / width
+    column := node.start - lines.start(src, node.start)
+    // Where the line ends that a new last member goes behind.
+    tail := { not flow and at == count => behind(src, tree, items), 0 }
+    mut out := writer.Writer(
+        flow = flow
+        compact = compact(src, tree)
+        keeps = False
+        // Lines further down that are as far in as a `|` block would be its text.
+        blocks = tail == 0 or not absorbs(src, tail, column + 2)
+    )
+    write.member(key, value, &mut out)
+    out.wrong is Some(why) => Err(
+        fault.Fault.std(
+            node.start
+            problem.Expected(
+                "a value with a YAML form"
+                writer.PrintError(out.path.copy(), why).str()
+            )
+        )
+    )
+    mut text := str.from(&out.bytes)
+    flow => Ok(bracketed(src, tree, node, items, at, width, &text))
+    // One line end is that of the last line, and the rest belongs to a `|` block.
+    text = text.slice(0, text.len() - 1)
+    pad := " ".repeat(column)
+    broken := lines.broken(src)
+    mut shaped: List(str) = []
+    for line in &text.split("\n") {
+        shaped.push!({ line.len() == 0 => "", "{pad}{line}" })
+    }
+    block := shaped.join(&broken)
+    if at == count {
+        // A `|` block needs the line end behind its last line.
+        ending := { tail == src.len() and text.has("\n") => broken.copy(), "" }
+        return Ok("{src.view(0, tail)}{broken}{block}{ending}{src.view(tail, src.len())}")
+    }
+    from := taking.begins(src, tree, node, items, at * width)
+    if not lines.first(src, from) {
+        // Behind the `-` or `?` of what is around, and the old first one moves down.
+        head := block.slice(column, block.len())
+        return Ok("{src.view(0, from)}{head}{broken}{pad}{src.view(from, src.len())}")
+    }
+    head := heading(src, &tree.comments, lines.start(src, from), column)
+    Ok("{src.view(0, head)}{block}{broken}{src.view(head, src.len())}")
+}
+// The end of the last member's line, and of the empty lines that are its own.
+behind := (src: &str, tree: &nodes.Tree, items: &List(int)) -> int {
+    last := items[items.len() - 1]
+    to := lines.end(src, tree.all[last].end)
+    lines.keeps(src, tree, last) => lines.past_blank(src, to)
+    to
+}
+// Whether a block indented by `indent` behind the line that ends at `at` would take in what
+// follows: an empty line with more blanks, or a comment that is as far in.
+absorbs := (src: &str, at: int, indent: int) -> bool {
+    mut to := at
+    while to < src.len() {
+        from := lines.next(src, to)
+        stop := lines.text(src, from)
+        if stop < src.len() and src[stop] == '#' { return stop - from >= indent }
+        if stop < src.len() and src[stop] != '\n' and src[stop] != '\r' { break }
+        if stop - from > indent { return True }
+        to = stop
+    }
+    False
+}
+// Whether the text has its lists under their keys, as Kubernetes writes them.
+compact := (src: &str, tree: &nodes.Tree) -> bool {
+    for node in &tree.all {
+        Mapping(items, False) := &node.kind else => continue
+        column := node.start - lines.start(src, node.start)
+        for i in 0..items.len() / 2 {
+            value := &tree.all[items[i * 2 + 1]]
+            if value.kind is Sequence(_, False) {
+                return value.start - lines.start(src, value.start) == column
+            }
+        }
+    }
+    False
+}
+// Where the comment lines begin that stand right above the line at `line`, as far in as it is.
+heading := (src: &str, comments: &List(int), line: int, column: int) -> int {
+    mut head := line
+    mut i := comments.len() - 1
+    while i >= 0 {
+        comment := comments[i]
+        i -= 1
+        if comment >= head { continue }
+        from := lines.start(src, comment)
+        alone := lines.text(src, from) == comment and comment - from == column
+        if not alone or lines.next(src, lines.end(src, comment)) != head { break }
+        head = from
+    }
+    head
+}
+// `text` as one more member between brackets.
+bracketed := (
+    src: &str
+    tree: &nodes.Tree
+    node: &nodes.Node
+    items: &List(int)
+    at: int
+    width: int
+    text: &str
+) -> str {
+    count := items.len() / width
+    count == 0 => put(src, node.start + 1, text)
+    member := { at < count => at, count - 1 }
+    from := taking.begins(src, tree, node, items, member * width)
+    alone := lines.first(src, from)
+    broken := lines.broken(src)
+    // What stands between two members: a line of its own when the neighbor has one.
+    gap := { alone => "{broken}{src.view(lines.start(src, from), from)}", " " }
+    at < count => put(src, from, &"{text},{gap}")
+    end := tree.all[items[items.len() - 1]].end
+    mut comma := end
+    while comma < src.len() {
+        if src[comma].is_in(" \t\r\n") {
+            comma += 1
+        } else if src[comma] == '#' {
+            comma = lines.end(src, comma)
+        } else {
+            break
+        }
+    }
+    trails := src.get(comma) == Some(',')
+    // A `,` right behind the `:` of an empty value is read in two ways.
+    mark := { src.get(end - 1) == Some(':') => " ,", "," }
+    after := { trails => comma + 1, end }
+    rest := lines.text(src, after)
+    // The new line comes behind the comment of the last one.
+    own := alone and (rest >= src.len() or src[rest].is_in("\r\n#"))
+    to := { own => lines.end(src, rest), after }
+    trails => put(src, to, &"{gap}{text},")
+    not own => put(src, end, &"{mark}{gap}{text}")
+    "{src.view(0, end)}{mark}{src.view(end, to)}{gap}{text}{src.view(to, src.len())}"
+}
+put := (src: &str, at: int, text: &str) -> str {
+    "{src.view(0, at)}{text}{src.view(at, src.len())}"
+}

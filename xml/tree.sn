@@ -101,7 +101,7 @@ Element {
         self.attributes.push!(name.Attribute(called, value.copy()))
     }
     // Puts an element at the end.
-    pub add! := (&mut self, child: Element) { self.nodes.push!(Node.Element(child)) }
+    pub push! := (&mut self, child: Element) { self.nodes.push!(Node.Element(child)) }
     // Puts text at the end.
-    pub say! := (&mut self, text: &str) { self.nodes.push!(Node.Text(text.copy())) }
+    pub push_text! := (&mut self, text: &str) { self.nodes.push!(Node.Text(text.copy())) }
 }

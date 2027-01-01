@@ -8,6 +8,7 @@ use engine.linked
 use engine.place
 use std.c
 use std.fs
+use std.numbers
 use std.time
 
 // Opening: a database is below a directory that the program was given, or only in memory.
@@ -64,7 +65,9 @@ at := (path: str, flags: int, options: Options) -> Result(database.Database, err
 // What SQLite leaves open for programs that are older than it, closed.
 set := (db: &database.Database, options: Options) -> Result((), errors.Error) {
     conn := db.connection()
-    _ = linked.busy_timeout(conn, i32(options.wait / time.millisecond))
+    // SQLite counts in 32 bits, and a longer wait is as good as for ever.
+    wait := numbers.min(options.wait / time.millisecond, int(i32.max()))
+    _ = linked.busy_timeout(conn, i32(wait))
     for (what, on) in [
         // DEFENSIVE: SQL cannot damage the file.
         (1010, 1)

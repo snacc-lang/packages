@@ -1,0 +1,81 @@
+use edit
+use edit.check
+adding := use edit.insert
+taking := use edit.remove
+setting := use edit.set
+use fault
+use nodes
+use std.encoding.problem
+use stream
+use values
+use walk
+use write
+use writer
+
+// The three changes of a text. Each reads its own result again and compares it, node by node, with
+// what was asked for, so that no change ever leaves a text that says something else.
+
+pub set(T) := (
+    src: &str
+    path: &str
+    value: &T
+    document: int
+) -> Result(str, fault.Fault) {
+    tree := stream.compose(src, 128)?
+    steps := edit.steps(path)?
+    spot := setting.place(&tree, document, &steps)?
+    changed := setting.splice(src, &tree, &spot, value)?
+    changed is Err(why) => Err(unwritable(tree.all[spot.node].start, &why))
+    Ok(out) := changed else => panic("what is no error is a text")
+    want := asked(value, tree.all[spot.node].start)?
+    check.all(&tree, &out, spot.node, &check.Change.Set(want))?
+    Ok(out)
+}
+pub insert(T) := (
+    src: &str
+    path: &str
+    value: &T
+    document: int
+) -> Result(str, fault.Fault) {
+    tree := stream.compose(src, 128)?
+    steps := edit.steps(path)?
+    steps.len() == 0 => Err(
+        fault.Fault.std(0, problem.Expected("the path of a new member", "that of the document"))
+    )
+    parent := edit.reach(&tree, document, &steps, steps.len() - 1)?
+    name := &steps[steps.len() - 1]
+    node := &tree.all[parent]
+    at := adding.place(&tree, parent, name)?
+    key: Option(str) = { node.kind is nodes.Kind.Mapping(_, _) => Some(name.copy()), None }
+    out := adding.splice(src, &tree, parent, at, &key, value)?
+    want := asked(value, node.start)?
+    check.all(&tree, &out, parent, &check.Change.Insert(at, key, want))?
+    Ok(out)
+}
+pub remove := (src: &str, path: &str, document: int) -> Result(str, fault.Fault) {
+    tree := stream.compose(src, 128)?
+    steps := edit.steps(path)?
+    steps.len() == 0 => Err(
+        fault.Fault.std(0, problem.Expected("the path of a member", "that of the document"))
+    )
+    parent := edit.reach(&tree, document, &steps, steps.len() - 1)?
+    name := &steps[steps.len() - 1]
+    node := &tree.all[parent]
+    Some(at) := edit.member(&tree, parent, name)? else => return Err(edit.absent(node, name))
+    out := taking.splice(src, &tree, parent, at)
+    check.all(&tree, &out, parent, &check.Change.Remove(at))?
+    Ok(out)
+}
+// Why a value could not be written, at the place where it was meant to go.
+pub unwritable := (at: int, why: &writer.PrintError) -> fault.Fault {
+    fault.Fault.std(at, problem.Expected("a value with a YAML form", why.str()))
+}
+// The value that the new text has to have there.
+asked(T) := (value: &T, at: int) -> Result(values.Value, fault.Fault) {
+    mut out := writer.Writer(flow = True)
+    write.write(value, &mut out)
+    out.wrong is Some(why) => Err(unwritable(at, &writer.PrintError(out.path.copy(), why)))
+    tree := stream.compose(&str.from(&out.bytes), int.max() / 2)?
+    mut trail := walk.Walk.new(int.max() / 2, int.max(), False)
+    values.read(&tree.all, tree.documents[0].root, &mut trail)
+}

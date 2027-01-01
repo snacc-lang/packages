@@ -117,27 +117,49 @@ rooted(T) := (root: &tree.Element) -> Result(T, read.Fault) {
 }
 // A fault of an element as an error, with its line where the text is at hand.
 placed := (src: &str, fault: &read.Fault) -> Error {
-    line := src.split("\n").get(fault.at.line - 1).map((one) { one.trim_end("\r") }).or("")
-    mark := fault.at.column - 1
-    mut excerpt := ""
-    mut shift := 0
-    // A long line is shown around the place.
-    if line.count_chars() > 100 and mark > 60 { shift = mark - 60 }
-    chars := line.chars()
-    mut out: List(u8) = []
-    for i in shift..chars.len() {
-        if i - shift == 100 { break }
-        out.push_str!({ chars[i] == "\t" or chars[i].control_len(0) > 0 => " ", chars[i] })
+    // Found by walking, since the text of a stranger can be one line of megabytes, or millions.
+    mut from := 0
+    for _ in 1..fault.at.line {
+        Some(end) := src.find("\n", from) else => break
+        from = end + 1
     }
-    excerpt = str.from(&out)
+    end := src.find("\n", from).or(src.len())
+    line := src.view(from, end).trim_end("\r")
+    mark := fault.at.column - 1
+    // A long line is shown around the place.
+    mut width := 0
+    mut at := 0
+    while at < line.len() and width <= 100 {
+        at += next_char(&line, at)
+        width += 1
+    }
+    shift := { width > 100 and mark > 60 => mark - 60, 0 }
+    at = 0
+    for _ in 0..shift { if at < line.len() { at += next_char(&line, at) } }
+    mut out: List(u8) = []
+    for _ in 0..100 {
+        if at >= line.len() { break }
+        size := next_char(&line, at)
+        if line[at] == '\t' or line.control_len(at) > 0 {
+            out.push!(' ')
+        } else {
+            out.push_str!(&line.view(at, at + size))
+        }
+        at += size
+    }
     Error(
         fault.at.line
         fault.at.column
         fault.path.copy()
         fault.problem.copy()
-        excerpt
+        str.from(&out)
         mark - shift
     )
+}
+// How many bytes the character at `at` has, one for a byte that begins none.
+next_char := (text: &str, at: int) -> int {
+    text.char(at) is Some(one) => one.len()
+    1
 }
 // A record out of an element that was read or built. Its name is not looked at.
 pub from(T) := (element: &Element) -> Result(T, Error) {
@@ -221,6 +243,18 @@ test "errors" {
     why(
         got
     ) == "3:3: feed.entry[0]: missing element `<title>` of the namespace `urn:atom`\n    <entry>\n    ^"
+}
+test "the place in a long line and behind many lines" {
+    text := "{"\n".repeat(3)}<Link href=\"{"é".repeat(200)}\" other=\"1\"/>\r\n"
+    got: Result(Link, Error) = parse(&text)
+    got is Err(error)
+        and error.line == 4
+        and error.mark == 0
+        and error.excerpt == "<Link href=\"{"é".repeat(88)}"
+    deep: Result(Drawing, Error) = parse("<Drawing>{" ".repeat(150)}<Br no=\"1\"/></Drawing>")
+    deep is Err(far)
+        and far.mark == 60
+        and far.excerpt == "{" ".repeat(60)}<Br no=\"1\"/></Drawing>"
 }
 test "broken" {
     got: Result(Element, Error) = parse("<a>\n  <b></c>\n</a>")

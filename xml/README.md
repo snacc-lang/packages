@@ -66,7 +66,7 @@ tree, for records and for the canonical form, so `child("entry")` does not find 
 say `child("entry", ns)`. Without `ns` it means no namespace.
 
 The tree has `attr(name, ns)`, `child(name, ns)`, `children(name, ns)`, `elements()`, `text()`,
-`set!`, `add!` and `say!`. There is no path language: two calls are as short as a path.
+`set!`, `push!` and `push_text!`. There is no path language: two calls are as short as a path.
 
 ## Records
 

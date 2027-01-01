@@ -170,7 +170,7 @@ rows := (db: &postgres.Connection) -> Result((), postgres.Error) {
         crossed is Err(why) and why.str().has("column `age` is int4, and is read as str: cast it")
     )
     narrow: Result(u8, postgres.Error) = db.one("select 300 as n")
-    must.that(narrow is Err(why) and why.str().has("300 is out of range for u8"))
+    must.that(narrow is Err(why) and why.str().has("it is out of range for u8"))
     two: Result(str, postgres.Error) = db.one("select name from person")
     must.that(two is Err(ManyRows(_)))
     none: Result(str, postgres.Error) = db.one("select name from person where false")

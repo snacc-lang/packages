@@ -28,7 +28,7 @@ pub Pool := priv (
     // A connection for as long as the loan lives.
     pub lease := (&self) -> Result(Lease, errors.Error) {
         permit := self.permits.acquire(timeout = self.wait.copy()).map_err((why) {
-            why.kind == io.TimedOut => errors.Timeout("")
+            why.kind == io.TimedOut => errors.Exhausted
             errors.Io(why.copy())
         })?
         while self.idle.change((all) { all.pop!() }) is Some(found) {

@@ -92,7 +92,7 @@ string := (text: &str, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) 
     Ok(Some(0))
 }
 integer := (n: int, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8), str) {
-    range := "{n} is out of range for {oids.name(oid)}"
+    range := "it is out of range for {oids.name(oid)}"
     if oid == oids.int2 {
         Some(small) := i16.from(n) else => return Err(range)
         binary.push(out, small, binary.Big)
@@ -104,7 +104,7 @@ integer := (n: int, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8
     } else if oid == oids.float8 or oid == oids.float4 {
         // The whole numbers that a float holds without loss.
         most := { oid == oids.float4 => 16_777_216, 9_007_199_254_740_992 }
-        n > most or n < -most => return Err("{n} loses digits as {oids.name(oid)}")
+        n > most or n < -most => return Err("it loses digits as {oids.name(oid)}")
         return float(f64(n), oid, what, out)
     } else if oid == oids.numeric {
         return decimal(&big.Decimal.new(n), oid, out)
@@ -118,7 +118,7 @@ float := (x: f64, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8),
         binary.push(out, x.bits(), binary.Big)
     } else if oid == oids.float4 {
         small := f32(x)
-        x.is_finite() and not f64(small).is_finite() => return Err("{x} is too large for float4")
+        x.is_finite() and not f64(small).is_finite() => return Err("it is too large for float4")
         binary.push(out, u32.truncate(small.bits()), binary.Big)
     } else if oid == oids.numeric {
         // The server reads a float written out, `NaN` and `inf` too.
@@ -130,12 +130,13 @@ float := (x: f64, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8),
     Ok(Some(1))
 }
 moment := (at: &date.Date, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
-    far := "{at} is further off than {oids.name(oid)} holds"
+    far := "it is further off than {oids.name(oid)} holds"
     if oid == oids.timestamp or oid == oids.timestamptz {
         Some(count) := moments.micros(at) else => return Err(far)
         binary.push(out, count, binary.Big)
     } else if oid == oids.date {
-        not moments.is_midnight(at) => return Err("the parameter is a date, and {at} has a time")
+        not moments.is_midnight(at) =>
+            return Err("the parameter is a date, and the value has a time")
         Some(count) := moments.days(at) else => return Err(far)
         Some(small) := i32.from(count) else => return Err(far)
         binary.push(out, small, binary.Big)
@@ -157,7 +158,7 @@ decimal := (n: &big.Decimal, oid: u32, out: &mut List(u8)) -> Result(Option(u8),
         Some(small) := {
             whole.scale() == 0 => whole.units().int()
             None
-        } else => return Err("{n} is out of range for {oids.name(oid)}")
+        } else => return Err("it is out of range for {oids.name(oid)}")
         return integer(small, oid, "Decimal", out)
     }
     written(oid, n.str(), "Decimal", out)
@@ -278,7 +279,7 @@ test "arrays, in binary and as text" {
     made(&[value.Value.Array([value.Value.Int(1)])], 1007).starts_with("item 0:")
 }
 test "what does not fit is said" {
-    made(&40_000, oids.int2) == "40000 is out of range for int2"
+    made(&40_000, oids.int2) == "it is out of range for int2"
     made(&3_000_000_000, oids.int4).has("out of range")
     made(&9_007_199_254_740_993, oids.float8).has("loses digits")
     made(&1e39, oids.float4).has("too large")

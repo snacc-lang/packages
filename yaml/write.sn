@@ -53,26 +53,35 @@ mapping(K: Eq, V) := (value: &maps.Map(K, V), out: &mut writer.Writer) {
     mut level := out.open!('\{')
     if out.failed() { return }
     for i in 0..value.len() {
-        name := key(&value.keys()[i], out)
+        from := out.key!(&mut level)
+        key(&value.keys()[i], out)
         if out.failed() { return }
-        out.key!(&mut level, &name)
+        to := out.bytes.len()
+        out.colon!(from)
         write(&value.values()[i], out)
-        if out.failed() { out.within!(step(&name)), return }
+        if out.failed() {
+            // A long key has moved behind its `? `.
+            start := { to - from > 1000 => from + 2, from }
+            out.within!(step(&str.from(&out.bytes.slice(start, start + to - from))))
+            return
+        }
     }
     out.close!(level)
 }
-// A key as it stands in front of its `:`, on one line.
-key(K) := (value: &K, out: &mut writer.Writer) -> str {
-    mut bytes: List(u8) = []
-    if K is str {
-        if not value.is_utf8() { out.fail!(writer.NotUtf8) }
-        quote.put(&mut bytes, value, out.flow)
-        return str.from(&bytes)
-    }
+// Writes a key as it stands in front of its `:`, on one line.
+key(K) := (value: &K, out: &mut writer.Writer) {
+    if K is str { word(value, out), return }
+    if K is Integer { out.bytes.push_int!(value), return }
+    if K is values.Value and value is String(text) { word(text, out), return }
     mut own := writer.Writer(flow = True, depth = out.depth - out.open)
     write(value, &mut own)
     if own.wrong is Some(why) { out.fail!(why) }
-    str.from(&own.bytes)
+    out.bytes.extend!(&own.bytes)
+}
+word := (text: &str, out: &mut writer.Writer) {
+    seen := quote.look(text, out.flow)
+    if seen.high and not text.is_utf8() { out.fail!(writer.NotUtf8) }
+    quote.put(&mut out.bytes, text, &seen)
 }
 step := (name: &str) -> str {
     plain := name.bytes().all((c) { c.is_letter() or c.is_digit() or c.is_in("_-") or c >= 0x80 })
@@ -151,13 +160,15 @@ variant(T) := (value: &T, out: &mut writer.Writer) {
             if form.several { out.string!(&name) } else { out.word!("null") }
             return
         }
-        mut outer := writer.Level(writer.After.Start, 0, 0, "")
+        mut outer := writer.Level(writer.After.Start, 0, 0, 0)
         if form.several {
             outer = out.open!('\{')
             if out.failed() { return }
-            out.key!(&mut outer, &key(&name, out))
+            from := out.key!(&mut outer)
+            word(&name, out)
+            out.colon!(from)
         }
-        mut level := writer.Level(writer.After.Start, 0, 0, "")
+        mut level := writer.Level(writer.After.Start, 0, 0, 0)
         if not form.alone {
             level = out.open!({ form.named => '\{', '[' })
             if out.failed() { return }
@@ -167,7 +178,9 @@ variant(T) := (value: &T, out: &mut writer.Writer) {
             field := @record.name(f.attr(), f.name)
             if record.is_none(&value.@f) and shape.omits[number] { number += 1, continue }
             if form.named {
-                out.key!(&mut level, &key(&field, out))
+                from := out.key!(&mut level)
+                word(&field, out)
+                out.colon!(from)
             } else if not form.alone {
                 out.item!(&mut level)
             }
@@ -187,5 +200,25 @@ variant(T) := (value: &T, out: &mut writer.Writer) {
         if not form.alone { out.close!(level) }
         if form.several { out.close!(outer) }
         return
+    }
+}
+// One member of a collection by itself: `- value` or `key: value`, and between brackets without
+// them.
+pub member(T) := (key: &Option(str), value: &T, out: &mut writer.Writer) {
+    bracket: u8 = { key is None => '[', '\{' }
+    mut level := out.open!(bracket)
+    from := out.bytes.len()
+    if key is Some(name) {
+        at := out.key!(&mut level)
+        word(name, out)
+        out.colon!(at)
+    } else {
+        out.item!(&mut level)
+    }
+    write(value, out)
+    out.close!(level)
+    if out.flow {
+        // Without the brackets around.
+        out.bytes = out.bytes.slice(from, out.bytes.len() - 1)
     }
 }

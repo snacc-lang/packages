@@ -30,6 +30,7 @@ who := (sys: &System, token: str, key: &jwt.Verifier) -> Result(str) {
 
 - A `Signer` or `Verifier` is a key of one algorithm: `Hs256`, `Es256`, `EdDsa` or `Rs256`. **The key says the algorithm.** A token that names another one is refused, and there is no `none`.
 - A key for `Hs256` is a `jwt.Secret` of at least 32 bytes, so no public key passes for one.
+- `exp` and `nbf` are JSON numbers, which some issuers write with a fraction (`1.5e9`, `1700000000.0`). An `int` field refuses that: say `f64` where you do not control the issuer.
 - A token needs an `exp`, unless `expiry = False`. One with an `aud` needs that `audience`. `kind` asks for a `typ`, and `leeway` allows for clocks that differ.
 - Encrypted tokens (JWE), writing a JWK and other algorithms such as `PS256` are not here.
 

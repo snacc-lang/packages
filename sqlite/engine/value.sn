@@ -20,7 +20,8 @@ Value {
             Blob(_) => "BLOB"
         }
     }
-    // The other way: what a value is as a `T`, or what was expected instead.
+    // The other way: what a value is as a `T`, or what was expected instead. It never says what the
+    // value is, which may be a secret.
     pub(engine) take(T) := (self) -> Result(T, str) {
         T is Value => Ok(self)
         T is bool => {
@@ -34,7 +35,7 @@ Value {
             { self } is {
                 Int(n) => {
                     T.from(n) is Some(it) => Ok(it)
-                    Err("{n} is out of range for {T.name}")
+                    Err("it is out of range for {T.name}")
                 }
                 other => Err(unfit(T.name, &other))
             }
@@ -53,7 +54,17 @@ Value {
         }
         T is Option(I) => { self is Null => Ok(None), Ok(Some(self.take()?)) }
         @(T.attr() is Some(record.Text(_))) => {
-            { self } is { Text(it) => record.parse(&it), other => Err(unfit(T.name, &other)) }
+            { self } is {
+                Text(it) => {
+                    mark: Option(record.Text) = @T.attr()
+                    what := mark.map((found) { found.what.copy() }).or(T.name)
+                    // Why would quote the value.
+                    record.parse(&it).map_err((_) {
+                        "expected {what}, found a string that is none"
+                    })
+                }
+                other => Err(unfit(T.name, &other))
+            }
         }
         @{ form: shape.Shape(T) = shape.Shape.of(), form.tagged } => {
             { self } is {
@@ -66,7 +77,7 @@ Value {
                         }
                         i += 1
                     }
-                    Err("`{it}` is no {T.name}")
+                    Err("it is no {T.name}")
                 }
                 other => Err(unfit(T.name, &other))
             }
@@ -104,7 +115,7 @@ pub(engine) value(T) := (of: &T) -> Result(Value, str) {
     )
 }
 whole(T: Integer) := (of: &T) -> Result(Value, str) {
-    T is u64 and of > u64(int.max()) => Err("{of} does not fit into 64 bits with a sign")
+    T is u64 and of > u64(int.max()) => Err("it does not fit into 64 bits with a sign")
     Ok(Int(int(of)))
 }
 // SQLite makes NULL of a NaN without saying so.

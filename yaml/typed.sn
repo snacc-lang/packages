@@ -345,6 +345,7 @@ expected := (node: &nodes.Node, what: str) -> fault.Fault {
 }
 // What YAML 1.1 took for a boolean besides `true` and `false`.
 pub old_bool := (text: &str) -> Option(bool) {
+    text.len() > 3 => None
     word := text.lower()
     word == "yes" or word == "on" or word == "y" => Some(True)
     word == "no" or word == "off" or word == "n" => Some(False)

@@ -28,7 +28,8 @@ screen := (from: &mut cursor.Cursor) -> Result((int, int), Error) {
     _ = from.take!(3, "the signature")?
     version := from.take!(3, "the signature")?
     old := str.from(&from.src.slice(version, version + 3))
-    old != "87a" and old != "89a" => Err(from.broken("a GIF of version `{old}`"))
+    // The bytes are a stranger's, and stay out of the message.
+    old != "87a" and old != "89a" => Err(from.broken("a GIF of a version other than 87a and 89a"))
     width := from.le16!("the screen")?
     height := from.le16!("the screen")?
     Ok((width, height))
@@ -205,4 +206,10 @@ pub read := (src: &List(u8), limits: &Limits, one: bool) -> Result(Read, Error) 
     }
     out.stills.len() == 0 => Err(from.broken("no image in the file"))
     Ok(out)
+}
+
+test "no message repeats a byte of the file" {
+    file := "GIF8\x1B[2J".bytes()
+    said := head(&file) is { Ok(_) => "read", Err(why) => why.str() }
+    said == "GIF: byte 6: a GIF of a version other than 87a and 89a"
 }
