@@ -1,0 +1,130 @@
+use must
+use proxy
+use redis
+use std.strings
+use std.time
+
+// Cut connections and late answers: every answer that comes is the right one, no command runs
+// twice, and the pool finds its way back.
+
+// What a failed call may say when the way to the server is broken.
+broken := (error: &redis.Error) -> bool {
+    error is {
+        Broken(_) | Io(_) | Timeout(_) | Tls(_) => True
+        _ => False
+    }
+}
+// How many of the calls of one task gave an answer, and how many did not.
+Tally := (right: int = 0, failed: int = 0)
+
+work := (pool: &redis.Pool, who: int, rounds: int) -> Result(Tally, redis.Error) {
+    mut tally := Tally()
+    for i in 0..rounds {
+        key := "chaos:{who}:{i}"
+        value := "{who}-{i}-{"x".repeat((i % 7) * 900)}"
+        pool.run(redis.set(key, value.copy())) is {
+            Ok(_) => ()
+            Err(why) => {
+                must.that(broken(&why))
+                tally.failed += 1
+                continue
+            }
+        }
+        got: Result(Option(str), redis.Error) = pool.run(redis.get(key))
+        got is {
+            // The answer of another command would show here.
+            Ok(found) => {
+                must.that(found == Some(value))
+                tally.right += 1
+            }
+            Err(why) => {
+                must.that(broken(&why))
+                tally.failed += 1
+            }
+        }
+        pool.run(redis.incr("chaos:count")) is {
+            Ok(_) => ()
+            Err(why) => must.that(broken(&why))
+        }
+        piped(pool, who, i) is {
+            Ok(_) => ()
+            Err(why) => must.that(broken(&why))
+        }
+    }
+    Ok(tally)
+}
+piped := (pool: &redis.Pool, who: int, i: int) -> Result((), redis.Error) {
+    lease := pool.lease()?
+    mut pipe := lease.db().pipeline()
+    mut places: List(redis.Place(str)) = []
+    for j in 0..20 { places.push!(pipe.add!(redis.command(("ECHO", "{who}.{i}.{j}")))) }
+    answers := pipe.send!()?
+    for j in 0..20 { must.that(answers.get(&places[j])? == "{who}.{i}.{j}") }
+    mut tx := lease.db().begin(watch = &["chaos:{who}"])?
+    one := tx.add!(redis.command(("ECHO", "{who}:{i}")))
+    two: redis.Place(str) = one
+    must.that(tx.commit!()?.get(&two)? == "{who}:{i}")
+    Ok(())
+}
+
+storm := (
+    sys: &System
+    client: &redis.Client
+    to: redis.Options
+    rounds: int
+) -> Result(Tally, redis.Error) {
+    pool := client.pool(to, most = 8, fresh = 0)
+    mut all := Tally()
+    mut who: List(int) = []
+    for i in 0..12 { who.push!(i) }
+    for done in sys.tasks.over(&who, 12, (i) { work(&pool, i, rounds) }) {
+        result: Result(Tally, redis.Error) = done
+        one := result?
+        all.right += one.right
+        all.failed += one.failed
+    }
+    Ok(all)
+}
+
+run := (
+    sys: &System
+    client: &redis.Client
+    to: &redis.Options
+    port: int
+    faults: proxy.Faults
+    name: str
+    rounds: int
+) -> Result((), redis.Error) {
+    clean := client.open(to.copy())?
+    clean.run(redis.flushdb())?
+    proxy.behind(sys, port, faults, (through) {
+        mut hurt := to.copy()
+        hurt.port = through
+        hurt.timeout = Some(200 * time.millisecond)
+        tally := storm(sys, client, hurt, rounds)?
+        sys.stdout.print("  {name}: {tally.right} answers right, {tally.failed} calls failed")
+        must.that(tally.right > 0 and tally.failed > 0)
+        // Nothing was sent twice.
+        count: Option(int) = clean.run(redis.get("chaos:count"))?
+        must.that(count.or(0) <= 12 * rounds and count.or(0) >= tally.right / 2)
+        Ok(())
+    })?
+    must.that(clean.run(redis.ping())? == "PONG")
+    Ok(())
+}
+
+pub all := (
+    sys: &System
+    client: &redis.Client
+    plain: &redis.Options
+    secure: &redis.Options
+) -> Result((), redis.Error) {
+    cut := proxy.Faults(cut = Some(40_000))
+    slow := proxy.Faults(one_in = Some(40), slow = 400 * time.millisecond)
+    run(sys, client, plain, plain.port, cut.copy(), "cut", 60)?
+    run(sys, client, plain, plain.port, slow, "slow", 30)?
+    run(sys, client, secure, secure.port, cut, "cut with TLS", 40)?
+    // Answers that come a byte at a time are still one answer: the proxy cannot do that, and the
+    // tests in memory do.
+    Ok(())
+}

@@ -1,0 +1,146 @@
+use engine.call
+use engine.client
+use engine.commands.hashes
+use engine.commands.keys
+use engine.commands.lists
+use engine.commands.sorted
+use engine.commands.streams
+use engine.commands.strings
+use engine.connection
+use engine.encode
+use engine.entry
+use engine.errors
+use engine.limits
+use engine.options
+use engine.pipeline
+use engine.pool
+use engine.pubsub
+use engine.scan
+use engine.spec.commands
+use engine.spec.faults
+use engine.spec.flows
+use engine.spec.steps
+use engine.transaction
+use engine.value
+use std.encoding.record
+use std.package
+
+// Redis and Valkey over their own protocol: connections with TLS, typed commands, pools,
+// pipelines, transactions, channels and streams.
+
+about := package.About("snacc/redis", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// Connecting.
+pub Client := client.Client
+pub Options := options.Options
+pub Tls := options.Tls
+pub Protocol := options.Protocol
+pub Limits := limits.Limits
+pub Connection := connection.Connection
+pub Pool := pool.Pool
+pub Lease := pool.Lease
+pub over := connection.over
+
+// Commands and their answers.
+pub Command := call.Command
+pub Wait := call.Wait
+pub Script := call.Script
+pub command := call.command
+pub Args := encode.Args
+pub Json := encode.Json
+pub Value := value.Value
+pub Entry := entry.Entry
+pub Pipeline := pipeline.Pipeline
+pub Transaction := transaction.Transaction
+pub Place := pipeline.Place
+pub Answers := pipeline.Answers
+pub Scan := scan.Scan
+pub Subscriber := pubsub.Subscriber
+pub Message := pubsub.Message
+pub subscriber_over := pubsub.subscriber_over
+pub Error := errors.Error
+// `@redis.Unknown.Ignored` in front of a record leaves out what no field takes.
+pub Unknown := record.Unknown
+pub Key := record.Key
+
+// Keys and the server.
+pub del := keys.del
+pub exists := keys.exists
+pub expire := keys.expire
+pub persist := keys.persist
+pub ttl := keys.ttl
+pub expiry := keys.expiry
+pub Expiry := keys.Expiry
+pub rename := keys.rename
+pub kind := keys.kind
+pub ping := keys.ping
+pub dbsize := keys.dbsize
+pub flushdb := keys.flushdb
+pub publish := keys.publish
+
+// Strings.
+pub get := strings.get
+pub set := strings.set
+pub setnx := strings.setnx
+pub setxx := strings.setxx
+pub getdel := strings.getdel
+pub mget := strings.mget
+pub mset := strings.mset
+pub incr := strings.incr
+pub incr_float := strings.incr_float
+pub append := strings.append
+pub strlen := strings.strlen
+
+// Hashes.
+pub hget := hashes.hget
+pub hset := hashes.hset
+pub hset_all := hashes.hset_all
+pub hgetall := hashes.hgetall
+pub hmget := hashes.hmget
+pub hdel := hashes.hdel
+pub hexists := hashes.hexists
+pub hincr := hashes.hincr
+pub hlen := hashes.hlen
+pub hkeys := hashes.hkeys
+
+// Lists and sets.
+pub lpush := lists.lpush
+pub rpush := lists.rpush
+pub lpop := lists.lpop
+pub rpop := lists.rpop
+pub lrange := lists.lrange
+pub llen := lists.llen
+pub lrem := lists.lrem
+pub ltrim := lists.ltrim
+pub blpop := lists.blpop
+pub brpop := lists.brpop
+pub sadd := lists.sadd
+pub srem := lists.srem
+pub sismember := lists.sismember
+pub smembers := lists.smembers
+pub scard := lists.scard
+pub spop := lists.spop
+
+// Sorted sets.
+pub zadd := sorted.zadd
+pub zadd_all := sorted.zadd_all
+pub zrem := sorted.zrem
+pub zscore := sorted.zscore
+pub zrank := sorted.zrank
+pub zincr := sorted.zincr
+pub zcard := sorted.zcard
+pub zrange := sorted.zrange
+pub zrange_scores := sorted.zrange_scores
+pub zrange_by_score := sorted.zrange_by_score
+pub zpopmin := sorted.zpopmin
+
+// Streams.
+pub xadd := streams.xadd
+pub xlen := streams.xlen
+pub xdel := streams.xdel
+pub xrange := streams.xrange
+pub xgroup_create := streams.xgroup_create
+pub xreadgroup := streams.xreadgroup
+pub xack := streams.xack
+pub xautoclaim := streams.xautoclaim
+pub xpending := streams.xpending

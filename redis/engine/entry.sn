@@ -1,0 +1,20 @@
+pub(package, engine)
+
+use engine.decode
+use engine.value
+
+// An entry of a stream: its id, and its fields as a type of the program.
+
+pub Entry(T) := (id: str, fields: T)
+
+pub(engine) read(T) := (from: &value.Value) -> Result(Entry(T), str) {
+    from is {
+        Array(two) => {
+            if two.len() != 2 { return Err("expected an entry, found a list of {two.len()}") }
+            id: str = decode.decode(&two[0])?
+            fields: T = decode.decode(&two[1])?
+            Ok(Entry(id, fields))
+        }
+        _ => Err("expected an entry of a stream, found {from.kind()}")
+    }
+}

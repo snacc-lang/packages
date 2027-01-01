@@ -1,0 +1,49 @@
+pub(package, engine)
+
+use engine.call
+use engine.commands.strings
+use std.numbers
+
+// Keys whatever they hold, and the server.
+
+// How long a key still stays.
+pub Expiry := Missing | Never | In(int) {
+    pub str := (&self) -> str {
+        self is {
+            Missing => "no such key"
+            Never => "no end"
+            In(left) => "{left} ns left"
+        }
+    }
+}
+
+// How many of them were there.
+pub del := (keys: List(str)) -> call.Command(int) { call.command(("DEL", keys)) }
+pub exists := (keys: List(str)) -> call.Command(int) { call.command(("EXISTS", keys)) }
+pub expire := (key: str, ttl: int) -> call.Command(bool) {
+    call.command(("PEXPIRE", key, strings.millis(ttl)))
+}
+pub persist := (key: str) -> call.Command(bool) { call.command(("PERSIST", key)) }
+// What `PTTL` says: read it with `expiry`.
+pub ttl := (key: str) -> call.Command(int) { call.command(("PTTL", key)) }
+// The answer of `ttl` with its two special cases named.
+pub expiry := (answer: int) -> Expiry {
+    answer == -2 => Expiry.Missing
+    answer < 0 => Expiry.Never
+    // More than nanoseconds hold is shown as the most that they do.
+    Expiry.In(numbers.min(answer, int.max() / 1_000_000) * 1_000_000)
+}
+pub rename := (key: str, to: str) -> call.Command(()) { call.command(("RENAME", key, to)) }
+// `string`, `list`, `set`, `zset`, `hash`, `stream`, or `none`.
+pub kind := (key: str) -> call.Command(str) { call.command(("TYPE", key)) }
+pub ping := () -> call.Command(str) { call.command("PING") }
+pub dbsize := () -> call.Command(int) { call.command("DBSIZE") }
+pub flushdb := () -> call.Command(()) { call.command("FLUSHDB") }
+pub publish(V) := (channel: str, payload: V) -> call.Command(int) {
+    call.command(("PUBLISH", channel, payload))
+}
+
+test "what `PTTL` says" {
+    expiry(-2) is Missing and expiry(-1) is Never
+    expiry(1_500) is In(left) and left == 1_500_000_000
+}

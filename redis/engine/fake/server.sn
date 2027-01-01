@@ -1,0 +1,135 @@
+pub(package, engine)
+
+use engine.fake.commands
+use engine.fake.keyspace
+use std.io
+use std.lists
+use std.numbers
+use std.tasks
+
+// A small server in memory, for the tests: what they need of the protocol and of the commands.
+// All its connections share one keyspace, so that one can get in the way of another.
+
+// One connection as the server sees it.
+pub Peer := (
+    // What the client wrote and is not yet a whole command.
+    heard: List(u8) = []
+    // What the server said and the client did not read.
+    said: List(u8) = []
+    resp: int = 2
+    user: Option(str) = None
+    watched: List((str, int)) = []
+    queued: Option(List(List(str))) = None
+    // A command in the queue was refused, so `EXEC` runs nothing.
+    spoiled: bool = False
+    channels: List(str) = []
+    patterns: List(str) = []
+)
+pub State := (
+    keys: keyspace.Keys = keyspace.Keys()
+    peers: List(Peer) = []
+    // A server from before `HELLO`.
+    old: bool = False
+    password: Option(str) = None
+    // Every command that came, for the tests to look at.
+    heard: List(List(str)) = []
+)
+
+// How a connection is made to fail.
+pub Faults := (
+    // How many bytes one read gives at most.
+    chunk: int = 65_536
+    // The connection ends once the client has read so many bytes.
+    cut: Option(int) = None
+    // The server stops answering once the client has read so many bytes.
+    mute: Option(int) = None
+)
+
+pub Stream := (
+    state: Rc(tasks.Shared(State))
+    at: int
+    faults: Faults
+    taken: tasks.Shared(int)
+) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        before := self.taken.get()
+        mut room := self.faults.chunk
+        if most < room { room = most }
+        if self.faults.cut is Some(end) {
+            if before >= end { return Ok([]) }
+            if end - before < room { room = end - before }
+        }
+        if self.faults.mute is Some(end) {
+            if before >= end { return Err(io.Error("the server in memory", io.TimedOut)) }
+            if end - before < room { room = end - before }
+        }
+        out := self.state.value().change_with((self.at, room), (state, ask) {
+            (at, count) := ask
+            peer := &mut state.peers[at]
+            size := numbers.min(peer.said.len(), count)
+            out := peer.said.slice(0, size)
+            peer.said = peer.said.slice(size, peer.said.len())
+            out
+        })
+        // Nothing to say is silence, as long as the client is willing to wait.
+        out.len() == 0 => Err(io.Error("the server in memory", io.TimedOut))
+        size := out.len()
+        self.taken.change_with(size, (count, more) { count += more })
+        Ok(out)
+    }
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self.state.value().change_with((self.at, bytes.copy()), (state, came) {
+            (at, more) := came
+            state.peers[at].heard.extend!(&more)
+            while request(&mut state.peers[at].heard) is Some(words) { state.run!(at, words) }
+        })
+        Ok(())
+    }
+    pub set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+
+// A new connection to the server.
+pub dial := (
+    all: &tasks.Tasks
+    state: &Rc(tasks.Shared(State))
+    faults: Faults = Faults()
+) -> Stream {
+    at := state.value().change((it) {
+        it.peers.push!(Peer())
+        it.peers.len() - 1
+    })
+    Stream(state.copy(), at, faults, all.shared(0))
+}
+
+// The first whole command of `bytes`, which is taken out of them.
+request := (bytes: &mut List(u8)) -> Option(List(str)) {
+    mut at := 0
+    count := header(bytes, &mut at, '*')?
+    mut words: List(str) = []
+    for _ in 0..count {
+        size := header(bytes, &mut at, '$')?
+        if at + size + 2 > bytes.len() { return None }
+        words.push!(str.from(&bytes.slice(at, at + size)))
+        at += size + 2
+    }
+    bytes = bytes.slice(at, bytes.len())
+    Some(words)
+}
+header := (bytes: &List(u8), at: &mut int, tag: u8) -> Option(int) {
+    at >= bytes.len() => None
+    if bytes[at] != tag { panic("the client wrote something else than a command") }
+    mut i := at + 1
+    mut out := 0
+    while i + 1 < bytes.len() {
+        if bytes[i] == '\r' {
+            at = i + 2
+            return Some(out)
+        }
+        out = out * 10 + int(bytes[i] - '0')
+        i += 1
+    }
+    None
+}

@@ -1,0 +1,179 @@
+pub(package, engine)
+
+use engine.client
+use engine.decode
+use engine.encode
+use engine.errors
+use engine.link
+use engine.options
+use engine.reading
+use engine.session
+use engine.value
+use engine.wire
+use std.crypto.tls
+use std.deque
+use std.lists
+use std.maps
+use std.numbers
+
+// A connection that listens to channels. What is published while it is not connected is gone, so
+// it says when it lost the server, and connects again only when told to.
+
+// What was published: on which channel, and by which pattern it was found.
+pub Message := (channel: str, payload: str, pattern: Option(str) = None)
+
+// What one message from the server is.
+Heard := Said(Message) | Confirmed(kind: str) | Pong
+
+pub Subscriber(S: tls.Transport = link.Link) := priv (
+    wire: wire.Wire(S)
+    // Where it came from, to go there again.
+    again: Option((&client.Client, options.Options))
+    channels: maps.Set(str) = maps.Set.new()
+    patterns: maps.Set(str) = maps.Set.new()
+    // What came while something else was waited for.
+    waiting: deque.Deque(Message) = deque.Deque.new()
+    // A `PING` was sent and nothing at all came since.
+    unheard: bool = False
+) {
+    // From now on `next!` gets what is published on these channels.
+    pub subscribe! := (&mut self, channels: &List(str)) -> Result((), errors.Error) {
+        self.tell!("SUBSCRIBE", channels)?
+        for one in channels { _ = self.channels.push!(one.copy()) }
+        Ok(())
+    }
+    // The same for all channels whose name matches, such as `news.*`.
+    pub psubscribe! := (&mut self, patterns: &List(str)) -> Result((), errors.Error) {
+        self.tell!("PSUBSCRIBE", patterns)?
+        for one in patterns { _ = self.patterns.push!(one.copy()) }
+        Ok(())
+    }
+    pub unsubscribe! := (&mut self, channels: &List(str)) -> Result((), errors.Error) {
+        self.tell!("UNSUBSCRIBE", channels)?
+        for one in channels { _ = self.channels.remove!(one) }
+        Ok(())
+    }
+    pub punsubscribe! := (&mut self, patterns: &List(str)) -> Result((), errors.Error) {
+        self.tell!("PUNSUBSCRIBE", patterns)?
+        for one in patterns { _ = self.patterns.remove!(one) }
+        Ok(())
+    }
+    // The next message, or `None` when the server says nothing for `wait` nanoseconds. Without a
+    // wait it is waited for as long as it takes, or until the task is stopped.
+    pub next! := (&mut self, wait: Option(int) = None) -> Result(Option(Message), errors.Error) {
+        while {
+            if self.waiting.pop_front!() is Some(found) { return Ok(Some(found)) }
+            if not self.wire.waits!(wait.copy())? { return Ok(None) }
+            if self.hear!()? is Said(message) { return Ok(Some(message)) }
+        }
+    }
+    // Asks for a sign of life, which `next!` takes. A second one with nothing at all in between
+    // says that the server is gone: a connection can die without either side being told.
+    pub ping! := (&mut self) -> Result((), errors.Error) {
+        if self.unheard {
+            why := "the server did not answer the last `ping!`"
+            self.wire.spoil!(&why)
+            return Err(errors.Broken(why))
+        }
+        mut args := encode.Args.new()
+        args.add!(&"PING")
+        self.put!(&args)?
+        self.unheard = True
+        Ok(())
+    }
+    pub str := (&self) -> str { "a subscriber" }
+
+    put! := (&mut self, args: &encode.Args) -> Result((), errors.Error) {
+        mut out: List(u8) = []
+        args.put(&mut out)
+        self.wire.send!(&out)
+    }
+    // Sends and reads until each name is confirmed.
+    tell! := (&mut self, verb: str, names: &List(str)) -> Result((), errors.Error) {
+        // Without names the server would take all that there are.
+        names.len() == 0 => Ok(())
+        mut args := encode.Args.new()
+        args.add!(&verb)
+        args.add!(names)
+        self.put!(&args)?
+        mut left := names.len()
+        while left > 0 {
+            self.hear!().map_err((why) { session.named(why, verb.copy()) })? is {
+                Said(message) => self.waiting.push!(message)
+                Confirmed(_) => left -= 1
+                Pong => ()
+            }
+        }
+        Ok(())
+    }
+    hear! := (&mut self) -> Result(Heard, errors.Error) {
+        got := self.wire.next!()?
+        self.unheard = False
+        items := got is {
+            Push(all) => all
+            Reply(one) => one is {
+                Array(all) => all
+                Text(_) => return Ok(Pong)
+                Failed(line) => return Err(errors.refusal(&line))
+                _ => return Err(self.wire.refuse!("an answer where a message was to come"))
+            }
+        }
+        heard(&items) is {
+            Some(found) => Ok(found)
+            None => Err(self.wire.refuse!("a message that says nothing"))
+        }
+    }
+}
+heard := (items: &List(value.Value)) -> Option(Heard) {
+    texts: Result(List(str), str) = decode.decode(
+        &value.Value.Array(items.slice(0, numbers.min(items.len(), 2)))
+    )
+    first := texts.ok()?
+    kind := first.get(0)?
+    text := (at: int) -> Option(str) {
+        items.get(at)? is { Text(found) => Some(found), _ => None }
+    }
+    kind is {
+        "message" | "smessage" => Some(Said(Message(text(1)?, text(2)?)))
+        "pmessage" => Some(Said(Message(text(2)?, text(3)?, Some(text(1)?))))
+        "subscribe" | "psubscribe" | "unsubscribe" | "punsubscribe" => Some(Confirmed(kind.copy()))
+        "pong" => Some(Pong)
+        _ => None
+    }
+}
+
+pub(engine) new := (
+    wire: wire.Wire(link.Link)
+    again: (&client.Client, options.Options)
+) -> Subscriber(link.Link) {
+    Subscriber(wire, Some(again))
+}
+// A subscriber over a stream that the program brings.
+pub subscriber_over(S: tls.Transport) := (
+    stream: S
+    to: options.Options = options.Options()
+) -> Result(Subscriber(S), errors.Error) {
+    mut wire := wire.new(stream, to.limits, to.timeout.copy())
+    wire.greet!(&to).map_err((why) { session.named(why, "HELLO") })?
+    Ok(Subscriber(wire, None))
+}
+
+// Only one that the client made knows how to get to its server again.
+Dialled := Subscriber(link.Link)
+
+Dialled {
+    // A new connection that listens to all that this one did. What was published in between is
+    // lost, which is why nothing does this by itself.
+    pub reconnect! := (&mut self) -> Result((), errors.Error) {
+        Some((client, to)) := self.again.copy() else => return Err(errors.Usage(
+            "a subscriber over a stream of the program cannot connect again"
+        ))
+        self.wire = client.session(&to)?
+        self.unheard = False
+        channels := self.channels.items()
+        patterns := self.patterns.items()
+        if channels.len() > 0 { self.tell!("SUBSCRIBE", &channels)? }
+        if patterns.len() > 0 { self.tell!("PSUBSCRIBE", &patterns)? }
+        Ok(())
+    }
+}

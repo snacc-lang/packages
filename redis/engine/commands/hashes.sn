@@ -1,0 +1,33 @@
+pub(package, engine)
+
+use engine.call
+
+// Hashes: fields and their values below one key.
+
+pub hget(V) := (key: str, field: str) -> call.Command(Option(V)) {
+    call.command(("HGET", key, field))
+}
+// 1 for a field that is new.
+pub hset(V) := (key: str, field: str, value: V) -> call.Command(int) {
+    call.command(("HSET", key, field, value))
+}
+// A record or a map, a field for each of its own. A record field that is `None` is not written.
+pub hset_all(R) := (key: str, fields: R) -> call.Command(int) {
+    call.command(("HSET", key, fields))
+}
+// All fields, as a record, a map or a list of pairs. A key that is not there has no fields.
+pub hgetall(R) := (key: str) -> call.Command(R) { call.command(("HGETALL", key)) }
+pub hmget(V) := (key: str, fields: List(str)) -> call.Command(List(Option(V))) {
+    call.command(("HMGET", key, fields))
+}
+pub hdel := (key: str, fields: List(str)) -> call.Command(int) {
+    call.command(("HDEL", key, fields))
+}
+pub hexists := (key: str, field: str) -> call.Command(bool) {
+    call.command(("HEXISTS", key, field))
+}
+pub hincr := (key: str, field: str, by: int = 1) -> call.Command(int) {
+    call.command(("HINCRBY", key, field, by))
+}
+pub hlen := (key: str) -> call.Command(int) { call.command(("HLEN", key)) }
+pub hkeys := (key: str) -> call.Command(List(str)) { call.command(("HKEYS", key)) }

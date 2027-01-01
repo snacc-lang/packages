@@ -1,0 +1,65 @@
+pub(package, engine)
+
+use engine.call
+use engine.encode
+
+// Sorted sets: members with a score, in the order of their scores.
+
+pub zadd(V) := (key: str, member: V, score: f64) -> call.Command(int) {
+    call.command(("ZADD", key, score, member))
+}
+// Many at once, each a pair of its score and the member.
+pub zadd_all(V) := (key: str, scored: List((f64, V))) -> call.Command(int) {
+    call.command(("ZADD", key, scored))
+}
+pub zrem(V) := (key: str, member: V) -> call.Command(int) {
+    call.command(("ZREM", key, member))
+}
+pub zscore(V) := (key: str, member: V) -> call.Command(Option(f64)) {
+    call.command(("ZSCORE", key, member))
+}
+// The place from the lowest score, from 0.
+pub zrank(V) := (key: str, member: V) -> call.Command(Option(int)) {
+    call.command(("ZRANK", key, member))
+}
+pub zincr(V) := (key: str, member: V, by: f64) -> call.Command(f64) {
+    call.command(("ZINCRBY", key, by, member))
+}
+pub zcard := (key: str) -> call.Command(int) { call.command(("ZCARD", key)) }
+// The members from place `from` to place `to`, both included, and -1 is the last one.
+pub zrange(V) := (
+    key: str
+    from: int = 0
+    to: int = -1
+    reverse: bool = False
+) -> call.Command(List(V)) {
+    call.made(ranged(key, from, to, reverse, False))
+}
+// The same with their scores.
+pub zrange_scores(V) := (
+    key: str
+    from: int = 0
+    to: int = -1
+    reverse: bool = False
+) -> call.Command(List((V, f64))) {
+    call.made(ranged(key, from, to, reverse, True))
+}
+// The members with a score from `least` to `most`, both included.
+pub zrange_by_score(V) := (
+    key: str
+    least: f64
+    most: f64
+) -> call.Command(List(V)) {
+    call.command(("ZRANGE", key, least, most, "BYSCORE"))
+}
+ranged := (key: str, from: int, to: int, reverse: bool, scores: bool) -> encode.Args {
+    mut args := encode.Args.new()
+    args.add!(&("ZRANGE", key, from, to))
+    if reverse { args.add!(&"REV") }
+    if scores { args.add!(&"WITHSCORES") }
+    args
+}
+// Takes out the member with the lowest score.
+pub zpopmin(V) := (key: str) -> call.Command(List((V, f64))) {
+    call.command(("ZPOPMIN", key, 1))
+}

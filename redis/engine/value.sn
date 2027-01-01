@@ -1,0 +1,43 @@
+pub(package, engine)
+
+// An answer of the server as it came, for both versions of the protocol.
+
+pub Value :=
+        // RESP2 has two of these, and no way to tell which was meant.
+        Null |
+        Bool(bool) |
+        Int(int) |
+        Double(f64) |
+        // Any bytes. A status such as `OK` too.
+        Text(str) |
+        // An integer beyond `int`, in its digits.
+        Big(str) |
+        Array(List(Value)) |
+        Set(List(Value)) |
+        Map(List((Value, Value))) |
+        // An error inside of a list, as `EXEC` gives.
+        Failed(line: str) {
+    // What kind it is, for messages. Never what is in it.
+    pub kind := (&self) -> str {
+        self is {
+            Null => "nothing"
+            Bool(_) => "a boolean"
+            Int(_) => "an integer"
+            Double(_) => "a number"
+            Text(_) => "a string"
+            Big(_) => "a big integer"
+            Array(items) => "a list of {items.len()}"
+            Set(items) => "a set of {items.len()}"
+            Map(pairs) => "a map of {pairs.len()}"
+            Failed(_) => "an error"
+        }
+    }
+}
+
+// Also `inf`, `-inf` and `nan`, as the server writes them.
+pub double := (text: &str) -> Option(f64) {
+    text == "inf" or text == "+inf" => Some(1.0 / 0.0)
+    text == "-inf" => Some(-1.0 / 0.0)
+    text == "nan" or text == "-nan" => Some(0.0 / 0.0)
+    f64.parse(text)
+}

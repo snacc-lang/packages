@@ -1,0 +1,103 @@
+pub(package, engine)
+
+use engine.encode
+use std.crypto.sha1
+use std.encoding.hex
+use std.numbers
+use std.strings
+
+// A command and the type of its answer, made once and run by a connection, a pool, a pipeline or
+// a transaction.
+
+// Whether the server may hold the answer back until there is something, and for how long.
+pub Wait := Not | For(int) | Forever {
+    // The longer of two.
+    pub(engine) over := (&self, other: Wait) -> Wait {
+        self is {
+            Not => other
+            Forever => Forever
+            For(mine) => other is {
+                Not => For(mine)
+                Forever => Forever
+                For(theirs) => For(numbers.max(mine, theirs))
+            }
+        }
+    }
+}
+
+pub Command(R) := priv (
+    args: encode.Args
+    wait: Wait
+    // The same with the source of a script, for a server that does not have it yet.
+    whole: Option(encode.Args)
+) {
+    // For a general command that blocks, such as `BLMOVE`: the timeout then counts from the end
+    // of the wait.
+    pub waiting := (self, wait: Wait) -> Command(R) {
+        Command(self.args.copy(), wait, self.whole.copy())
+    }
+    // The name of the command, and nothing else of it.
+    pub name := (&self) -> str {
+        (first, _) := self.args.words()
+        first.upper()
+    }
+    pub str := (&self) -> str { "the command {self.name()}" }
+    pub(engine) wire := (&self) -> &encode.Args { &self.args }
+    pub(engine) blocks := (&self) -> Wait { self.wait }
+    pub(engine) fallback := (&self) -> Option(&encode.Args) {
+        self.whole is { Some(all) => Some(&all), None => None }
+    }
+    // In a pipeline there is no second try, so a script goes with its source.
+    pub(engine) sure := (&self) -> &encode.Args {
+        self.whole is { Some(all) => &all, None => &self.args }
+    }
+    // Why it cannot be sent as a command: some change what a connection does from there on.
+    pub(engine) refused := (&self) -> Option(str) {
+        self.args.fault() is Some(why) => Some(why)
+        (first, second) := self.args.words()
+        name := first.upper()
+        why := name is {
+            "" => "a command has a name"
+            "SUBSCRIBE" | "PSUBSCRIBE" | "SSUBSCRIBE" | "UNSUBSCRIBE" | "PUNSUBSCRIBE" |
+                "SUNSUBSCRIBE" => "take a `redis.Client.subscriber` for this"
+            "MONITOR" | "SYNC" | "PSYNC" =>
+                "it turns the connection into a stream, which is not read"
+            "MULTI" | "EXEC" | "DISCARD" | "WATCH" | "UNWATCH" => "use `begin` for a transaction"
+            "HELLO" | "AUTH" | "SELECT" | "RESET" | "QUIT" =>
+                "it changes what the connection is: say so in `redis.Options`"
+            "CLIENT" => second.upper() is {
+                "REPLY" | "TRACKING" => "it changes what the server sends"
+                _ => return None
+            }
+            _ => return None
+        }
+        Some("`{name}` cannot be run as a command: {why}")
+    }
+}
+
+// Any command: its name and arguments, as a tuple, a list or `redis.Args`.
+pub command(R, A) := (args: A, wait: Wait = .Not) -> Command(R) {
+    mut out := encode.Args.new()
+    out.add!(&args)
+    Command(out, wait, None)
+}
+pub(engine) made(R) := (args: encode.Args, wait: Wait = .Not) -> Command(R) {
+    Command(args, wait, None)
+}
+
+// A script of Lua. The server is asked for it by its hash, and told it when it does not have it.
+pub Script := (source: str) {
+    pub sha := (&self) -> str { hex.print(&sha1.of(&self.source.bytes()).bytes()) }
+    // Runs it with `keys` as `KEYS` and `args` as `ARGV`.
+    pub call(R, A) := (&self, keys: List(str) = [], args: A = ()) -> Command(R) {
+        mut short := encode.Args.new()
+        short.add!(&("EVALSHA", self.sha(), keys.len()))
+        mut whole := encode.Args.new()
+        whole.add!(&("EVAL", self.source.copy(), keys.len()))
+        short.add!(&keys)
+        short.add!(&args)
+        whole.add!(&keys)
+        whole.add!(&args)
+        Command(short, .Not, Some(whole))
+    }
+}

@@ -1,0 +1,159 @@
+pub(package, engine)
+
+use std.date
+use std.encoding.json
+use std.encoding.record
+use std.maps
+use std.strings
+
+// The values of a command as the strings that the server takes. One value is one argument, and a
+// list, a tuple, a record or a map is as many as it holds.
+
+// A value that is kept as its JSON.
+pub Json(T) := (value: T)
+
+// Arguments that are built one by one, for commands whose number of them varies.
+pub Args := (
+    priv body: List(u8) = []
+    priv count: int = 0
+    priv first: str = ""
+    priv second: str = ""
+    priv wrong: Option(str) = None
+) {
+    pub new := () -> Args { Args() }
+    // Adds one argument, or as many as a list, a tuple, a record or a map holds.
+    pub add!(T) := (&mut self, value: &T) {
+        if T is str { self.string!(value), return }
+        if T is List(u8) { self.bytes!(value), return }
+        if T is Args {
+            if self.wrong is None { self.wrong = value.wrong.copy() }
+            if value.count > 0 {
+                if self.count == 0 {
+                    self.first = value.first.copy()
+                    self.second = value.second.copy()
+                }
+                self.body.extend!(&value.body)
+                self.count += value.count
+            }
+            return
+        }
+        if T is &I { self.add!(&value), return }
+        if T is bool { self.string!(&{ value => "1", "0" }), return }
+        if T is Integer { self.string!(&value.str()), return }
+        if T is Float { self.string!(&value.str()), return }
+        if T is date.Date { self.string!(&value.str()), return }
+        if T is Json(I) {
+            json.print(&value.value) is {
+                Ok(text) => self.string!(&text)
+                Err(why) => self.wrong = Some("a value has no JSON: {why}")
+            }
+            return
+        }
+        if @(T.attr() is Some(record.Text(_))) { self.string!(&value.str()), return }
+        if T is Option(I) {
+            @panic("an `Option` is no argument: leave it out, or say what stands for `None`")
+        }
+        if T is List(I) {
+            for one in value { self.add!(one) }
+            return
+        }
+        if T is maps.Map(str, V) { self.map!(value), return }
+        if T is maps.Map(int, V) { self.map!(value), return }
+        if @(T.variants.len() != 1) { @panic("{T.name} has no form as an argument") }
+        for v in @T.variants {
+            for f in @v.fields {
+                if @(f.name != "") {
+                    // A field that is `None` is not sent.
+                    self.field!(&@record.name(f.attr(), f.name), &value.@f)
+                } else {
+                    self.add!(&value.@f)
+                }
+            }
+        }
+    }
+    map!(K: Eq, V) := (&mut self, value: &maps.Map(K, V)) {
+        for i in 0..value.len() {
+            self.add!(&value.keys()[i])
+            self.add!(&value.values()[i])
+        }
+    }
+    field!(T) := (&mut self, name: &str, value: &T) {
+        if T is Option(I) {
+            if value is Some(inner) { self.field!(name, inner) }
+        } else {
+            self.string!(name)
+            self.add!(value)
+        }
+    }
+    string! := (&mut self, text: &str) {
+        self.begin!(text.len())
+        if self.count == 0 {
+            self.first = text.copy()
+        } else if self.count == 1 {
+            self.second = text.copy()
+        }
+        self.body.reserve!(text.len() + 2)
+        self.body.push_str!(text)
+        self.end!()
+    }
+    bytes! := (&mut self, all: &List(u8)) {
+        self.begin!(all.len())
+        self.body.extend!(all)
+        self.end!()
+    }
+    begin! := (&mut self, size: int) {
+        self.body.push!('$')
+        digits(&mut self.body, size)
+        self.body.push!('\r')
+        self.body.push!('\n')
+    }
+    end! := (&mut self) {
+        self.body.push!('\r')
+        self.body.push!('\n')
+        self.count += 1
+    }
+    // Why a value could not be made an argument.
+    pub(engine) fault := (&self) -> Option(str) { self.wrong.copy() }
+    // How many arguments there are.
+    pub len := (&self) -> int { self.count }
+    // The first two, which say what the command is.
+    pub(engine) words := (&self) -> (str, str) { (self.first.copy(), self.second.copy()) }
+    // The command as it is sent, behind what is in `out`.
+    pub(engine) put := (&self, out: &mut List(u8)) {
+        out.push!('*')
+        digits(out, self.count)
+        out.push!('\r')
+        out.push!('\n')
+        out.extend!(&self.body)
+    }
+    // Never the values.
+    pub str := (&self) -> str { "{self.count} arguments" }
+}
+
+// A number that is not negative, in its digits.
+digits := (out: &mut List(u8), number: int) {
+    if number >= 10 { digits(out, number / 10) }
+    out.push!('0' + u8.truncate(number % 10))
+}
+
+sent(T) := (value: &T) -> str {
+    mut args := Args()
+    args.add!(value)
+    mut out: List(u8) = []
+    args.put(&mut out)
+    str.from(&out).replace("\r\n", " ")
+}
+Person := (name: str, age: int, nick: Option(str) = None)
+
+test "how values become arguments" {
+    sent(&("SET", "k", 5)) == "*3 $3 SET $1 k $1 5 "
+    sent(&("a", [u8(0), 255])) == "*2 $1 a $2 \x00\xFF "
+    sent(&["x", ""]) == "*2 $1 x $0  "
+    sent(&Person("ann", 41)) == "*4 $4 name $3 ann $3 age $2 41 "
+    sent(&(True, 1.5, -12)) == "*3 $1 1 $3 1.5 $3 -12 "
+    sent(&Json([1, 2])) == "*1 $5 [1,2] "
+    mut args := Args()
+    args.add!(&Json(0.0 / 0.0))
+    args.fault() is Some(why) and why.has("no JSON")
+    sent(&maps.Map.from(&[("f", 1)])) == "*2 $1 f $1 1 "
+}

@@ -1,0 +1,31 @@
+pub(package, engine)
+
+use engine.connection
+use engine.errors
+use engine.fake.server
+use engine.options
+use std.tasks
+use std.testing
+
+// A server in memory and connections to it, for the tests.
+
+pub World := (schedule: testing.Schedule, state: Rc(tasks.Shared(server.State)))
+
+pub world := (state: server.State = server.State()) -> World {
+    schedule := testing.tasks(1)
+    shared := schedule.tasks.shared(state)
+    World(schedule, Rc(shared))
+}
+World {
+    pub connect := (
+        &self
+        faults: server.Faults = server.Faults()
+        to: options.Options = options.Options()
+    ) -> Result(connection.Connection(server.Stream), errors.Error) {
+        stream := server.dial(&self.schedule.tasks, &self.state, faults)
+        connection.over(&self.schedule.tasks, stream, to)
+    }
+}
+
+// A line that has to hold, outside of a test. The trace of the panic says which.
+pub that := (holds: bool) { if not holds { panic("it does not hold") } }

@@ -1,0 +1,129 @@
+pub(package, engine)
+
+use engine.errors
+use engine.limits
+use std.strings
+use std.time
+use std.urls
+
+// Where the server is, who we are, and what is asked of the connection.
+
+// `Verified`: TLS, with a certificate for the host that the roots of the client vouch for.
+// `Off`: nothing is encrypted, and nobody is checked.
+pub Tls := Verified | Off
+// `Newest`: RESP3, and RESP2 for a server that does not know it.
+pub Protocol := Newest | Resp2
+
+pub Options := (
+    host: str = "localhost"
+    port: int = 6379
+    // The path of a Unix socket, such as `/run/valkey/valkey.sock`, in place of `host`.
+    socket: Option(str) = None
+    // The user of an access list. Without one the server takes `default`.
+    user: Option(str) = None
+    password: Option(str) = None
+    database: int = 0
+    tls: Tls = .Verified
+    protocol: Protocol = .Newest
+    // How long each wait takes at most: for a connection, and for the next part of an answer.
+    timeout: Option(int) = Some(30 * time.second)
+    // The name that `CLIENT LIST` shows.
+    name: Option(str) = None
+    limits: limits.Limits = limits.Limits()
+) {
+    // Never the password.
+    pub str := (&self) -> str {
+        place := {
+            self.socket is Some(path) => "the socket {path}"
+            "{self.host}:{self.port}"
+        }
+        self.user is Some(user) => "{user} at {place}"
+        place
+    }
+    // From `redis://user:password@host:port/database`, or `rediss://` for TLS. `valkey://` and
+    // `valkeys://` mean the same.
+    pub parse := (address: &str) -> Result(Options, errors.Error) {
+        url := urls.parse(address).map_err((why) { errors.Config("the address: {why}") })?
+        mut out := Options()
+        url.scheme() is {
+            "redis" | "valkey" => out.tls = .Off
+            "rediss" | "valkeys" => out.tls = .Verified
+            _ => return Err(errors.Config(
+                "the address has to begin with redis://, rediss://, valkey:// or valkeys://"
+            ))
+        }
+        if url.user() is Some(both) {
+            (name, secret) := both.cut(":") is {
+                Some((name, secret)) => (name.copy(), Some(secret.copy()))
+                None => (both.copy(), None)
+            }
+            if name != "" { out.user = Some(plain(&name)?) }
+            if secret is Some(text) { out.password = Some(plain(&text)?) }
+        }
+        if url.host() is Some(host) and host != "" { out.host = host }
+        if url.port() is Some(port) { out.port = port }
+        path := url.path()
+        if path.len() > 1 {
+            number := path.slice(1, path.len())
+            out.database = int.parse(&number)
+                .ok_or(errors.Config("the path of the address is the number of a database"))?
+        }
+        if url.query() is Some(query) {
+            for pair in query.split("&") {
+                if pair == "" { continue }
+                Some((name, value)) := pair.cut("=") else =>
+                    return Err(errors.Config("`{pair}` in the address has no value"))
+                out.take!(&plain(&name)?, plain(&value)?)?
+            }
+        }
+        Ok(out)
+    }
+    take! := (&mut self, name: &str, value: str) -> Result((), errors.Error) {
+        name is {
+            "host" => {
+                if value.starts_with("/") { self.socket = Some(value) } else { self.host = value }
+            }
+            "client_name" => self.name = Some(value)
+            "connect_timeout" => {
+                Some(seconds) := int.parse(&value) else => return Err(bad(name, &value, "seconds"))
+                if seconds < 0 or seconds > 1_000_000 { return Err(bad(name, &value, "seconds")) }
+                self.timeout = { seconds == 0 => None, Some(seconds * time.second) }
+            }
+            "protocol" => value is {
+                "2" => self.protocol = .Resp2
+                "3" => self.protocol = .Newest
+                _ => return Err(bad(name, &value, "2 or 3"))
+            }
+            _ => return Err(errors.Config(
+                "`{name}` in the address is not known: host, client_name, connect_timeout, protocol"
+            ))
+        }
+        Ok(())
+    }
+}
+bad := (name: &str, value: &str, wanted: str) -> errors.Error {
+    errors.Config("{name}={value}: {wanted} is wanted")
+}
+plain := (text: &str) -> Result(str, errors.Error) {
+    urls.unescape(text).ok_or(errors.Config("the address has a `%` without two hex digits"))
+}
+
+test "an address says what the fields say" {
+    one := Options.parse("rediss://ann:p%40ss@cache.example:6000/3")?
+    one.user == Some("ann") and one.password == Some("p@ss") and one.host == "cache.example"
+    one.port == 6000 and one.database == 3 and one.tls is Verified
+    two := Options.parse("redis://:secret@/?host=/run/valkey.sock&protocol=2")?
+    two.socket == Some("/run/valkey.sock") and two.user == None
+    two.tls is Off and two.protocol is Resp2 and two.password == Some("secret")
+    "{one}" == "ann at cache.example:6000"
+}
+test "what an address may not say" {
+    said := (address: str) -> str {
+        Options.parse(&address) is { Ok(_) => "taken", Err(why) => why.str() }
+    }
+    said("http://a@b").has("has to begin with redis://")
+    said("redis://b/cache").has("number of a database")
+    said("redis://:hunter2@b?colour=red").has("`colour` in the address is not known")
+    not said("redis://:hunter2@b?colour=red").has("hunter2")
+    said("redis://b?connect_timeout=soon").has("seconds is wanted")
+}

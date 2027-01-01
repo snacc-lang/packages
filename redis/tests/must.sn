@@ -1,0 +1,2 @@
+// A line that has to hold. The trace of the panic says which.
+pub that := (holds: bool) { if not holds { panic("it does not hold") } }

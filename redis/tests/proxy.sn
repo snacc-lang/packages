@@ -1,0 +1,91 @@
+use redis
+use std.io
+use std.lists
+use std.net
+use std.time
+
+// A proxy in front of the server that cuts connections and holds answers back, by chance.
+
+pub Faults := (
+    // A connection is cut after so many bytes of answers, at most. None: never.
+    cut: Option(int) = None
+    // One answer in so many is held back for `slow`.
+    one_in: Option(int) = None
+    slow: int = 0
+)
+
+// Passes what one side says to the other until one of them ends or the cut comes.
+pump := (
+    sys: &System
+    from: &net.Stream
+    to: &net.Stream
+    faults: &Faults
+    answers: bool
+) -> Result((), io.Error) {
+    mut left := int.max()
+    if answers and faults.cut is Some(most) { left = int(sys.random.bytes(3)[0]) * most / 256 + 1 }
+    while {
+        got := from.read(4096)?
+        if got.len() == 0 { break }
+        if answers and faults.one_in is Some(n) and int(sys.random.bytes(1)[0]) % n == 0 {
+            sys.clock.sleep(faults.slow)?
+        }
+        if got.len() >= left {
+            to.write(&got.slice(0, left))?
+            break
+        }
+        left -= got.len()
+        to.write(&got)?
+    }
+    Ok(())
+}
+one := (sys: &System, client: net.Stream, port: int, faults: &Faults) -> Result((), io.Error) {
+    server := sys.net.host("127.0.0.1", port).connect()?
+    client.set_timeout(Some(5 * time.second), Some(5 * time.second))?
+    server.set_timeout(Some(5 * time.second), Some(5 * time.second))?
+    for done in sys.tasks.over(&[True, False], 2, (answers) {
+        out := {
+            answers => pump(sys, &server, &client, faults, True)
+            pump(sys, &client, &server, faults, False)
+        }
+        // The other way ends with this one.
+        _ = client.shutdown()
+        _ = server.shutdown()
+        out
+    }) {
+        // A side that was cut says so here, which is what the proxy is for.
+        _ = done
+    }
+    Ok(())
+}
+// Runs `work` with the port of a proxy to `port`.
+pub behind := (
+    sys: &System
+    port: int
+    faults: Faults
+    work: (int) -> Result((), redis.Error)
+) -> Result((), redis.Error) {
+    door := sys.net.listen(0).map_err((why) { redis.Error.Io(why) })?
+    own := door.port().map_err((why) { redis.Error.Io(why) })?
+    mut out: Result((), redis.Error) = Ok(())
+    for done in sys.tasks.over(&[True, False], 2, (serving) {
+        if serving {
+            for stream in sys.tasks.from(door.incoming(), 64, (stream) {
+                { stream } is {
+                    Ok(client) => one(sys, client, port, &faults)
+                    Err(why) => Err(why)
+                }
+            }) {
+                _ = stream
+            }
+            return Ok(())
+        }
+        got := work(own)
+        door.close()
+        got
+    }) {
+        result: Result((), redis.Error) = done
+        if result is Err(why) { out = Err(why.copy()) }
+    }
+    out
+}

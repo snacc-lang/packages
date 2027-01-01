@@ -1,0 +1,89 @@
+pub(package, engine)
+
+use engine.connection
+use engine.errors
+use engine.link
+use engine.options
+use engine.pool
+use engine.pubsub
+use engine.session
+use engine.wire
+use std.crypto.tls
+use std.crypto.x509
+use std.net
+use std.random
+use std.tasks
+use std.time
+
+// What connections are made with: the rights to the network, to tasks, to chance and to the clock.
+
+pub Client := (
+    net: &net.Net
+    tasks: &tasks.Tasks
+    source: &random.Entropy
+    clock: &time.SystemClock
+    // Who vouches for servers, as `x509.Roots.system(&sys.fs)` gives. TLS needs them.
+    roots: Option(&x509.Roots) = None
+) {
+    pub str := (&self) -> str { "a Redis client" }
+    // A connection to the server that an address names: `redis://host:6379/0`.
+    pub connect := (&self, address: str) -> Result(connection.Connection, errors.Error) {
+        self.open(options.Options.parse(&address)?)
+    }
+    // The same from its fields.
+    pub open := (&self, to: options.Options) -> Result(connection.Connection, errors.Error) {
+        wire := self.session(&to)?
+        Ok(connection.new(self.tasks, wire, to.str()))
+    }
+    // A pool of at most `most` connections, which opens them as they are asked for.
+    // `wait` is how long `lease` waits for one to come back, and one that lay idle for longer
+    // than `fresh` is first asked whether the server is still there.
+    pub pool := (
+        &self
+        to: options.Options
+        most: int = 10
+        wait: Option(int) = Some(30 * time.second)
+        fresh: int = time.second
+    ) -> pool.Pool {
+        pool.new(self, to, most, wait, fresh)
+    }
+    // A connection of its own that listens to channels.
+    pub subscriber := (
+        &self
+        to: options.Options
+    ) -> Result(pubsub.Subscriber(link.Link), errors.Error) {
+        wire := self.session(&to)?
+        Ok(pubsub.new(wire, (self, to)))
+    }
+
+    // A stream to the server, with TLS where it is asked for.
+    dial := (&self, to: &options.Options) -> Result(link.Link, errors.Error) {
+        wait := to.timeout.or(100 * 365 * time.day)
+        stream := {
+            to.socket is Some(path) => self.net.unix(path).connect(wait)
+            self.net.host(to.host.copy(), to.port).connect(wait)
+        }.map_err((why) { errors.Io(why) })?
+        stream.set_timeout(to.timeout.copy(), to.timeout.copy()).map_err((why) { errors.Io(why) })?
+        to.socket is Some(_) or to.tls is Off => Ok(link.Link.Plain(stream))
+        Some(roots) := self.roots else => return Err(errors.Config(
+            "TLS is on and the client has no roots: give `roots = Some(&x509.Roots.system(&sys.fs)?)`, or use redis://"
+        ))
+        secured := tls.Client(roots, self.source, self.clock, timeout = wait).connect(
+            stream
+            &to.host
+        ).map_err(
+            (why) { errors.Tls(why) }
+        )?
+        Ok(link.Link.Secure(secured))
+    }
+    // A session that is signed in and ready.
+    pub(engine) session := (
+        &self
+        to: &options.Options
+    ) -> Result(wire.Wire(link.Link), errors.Error) {
+        mut out := wire.new(self.dial(to)?, to.limits, to.timeout.copy())
+        if out.below is Secure(_) { out.window = Some(wire.record) }
+        out.greet!(to).map_err((why) { session.named(why, "HELLO") })?
+        Ok(out)
+    }
+}

@@ -1,0 +1,161 @@
+use engine.commands.keys
+use engine.commands.strings
+use engine.errors
+use engine.fake.server
+use engine.options
+use engine.reading
+use engine.spec.setup
+use engine.value
+use engine.wire
+use std.io
+text := use std.strings
+use std.testing
+
+// Answers that come in pieces, stop, are cut, or are none at all.
+
+// Some calls in a row, and what the first of them that failed said.
+session := (world: &setup.World, faults: server.Faults) -> Result(str, errors.Error) {
+    db := world.connect(faults = faults)?
+    db.run(strings.set("key", "value"))?
+    mut pipe := db.pipeline()
+    place := pipe.add!(strings.incr("n"))
+    _ = pipe.send!()?.get(&place)?
+    mut tx := db.begin(watch = &["key"])?
+    got: Option(str) = tx.run!(strings.get("key"))?
+    _ = tx.add!(keys.ping())
+    _ = tx.commit!()?
+    Ok(got.or(""))
+}
+
+test "cut anywhere, every call ends in an error or in what is right" {
+    mut done := 0
+    for end in 0..200 {
+        world := setup.world()
+        session(&world, server.Faults(cut = Some(end))) is {
+            Ok(text) => {
+                setup.that(text == "value")
+                done += 1
+            }
+            Err(why) => setup.that(why is Broken(_))
+        }
+    }
+    done > 0 and done < 200
+}
+test "a server that falls silent is a timeout, and the connection is gone" {
+    for end in 0..150 {
+        world := setup.world()
+        session(&world, server.Faults(mute = Some(end))) is {
+            Ok(text) => setup.that(text == "value")
+            Err(why) => setup.that(why is Timeout(_))
+        }
+    }
+    world := setup.world()
+    db := world.connect(faults = server.Faults(mute = Some(60)))?
+    mut failed := 0
+    for _ in 0..20 {
+        db.run(keys.ping()) is {
+            Ok(_) => ()
+            Err(why) => {
+                setup.that((failed == 0 and why is Timeout(_)) or (failed > 0 and why is Broken(_)))
+                failed += 1
+            }
+        }
+    }
+    failed > 0 and not db.is_open()
+}
+test "one byte at a time" {
+    world := setup.world()
+    session(&world, server.Faults(chunk = 1))? == "value"
+}
+
+// Bytes that no server sends, read as an answer.
+Bytes := (from: testing.Input) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.from.read(most) }
+    pub write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
+    pub set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+answers := (bytes: &List(u8), chunk: int) -> bool {
+    limits := options.Options().limits
+    mut out := wire.new(Bytes(testing.input(str.from(bytes), chunk = chunk)), limits, None)
+    while out.reply!() is Ok(_) { }
+    out.broken is Some(_)
+}
+answer := (text: &str) -> Result(value.Value, errors.Error) {
+    limits := options.Options().limits
+    mut out := wire.new(Bytes(testing.input(text.copy())), limits, None)
+    out.reply!()
+}
+
+test "every kind of answer" {
+    answer("+OK\r\n")? == .Text("OK")
+    answer(":-9223372036854775808\r\n")? == .Int(int.min())
+    answer("$5\r\na\r\nbc\r\n")? == .Text("a\r\nbc")
+    answer("$-1\r\n")? == .Null and answer("*-1\r\n")? == .Null and answer("_\r\n")? == .Null
+    answer("=7\r\ntxt:abc\r\n")? == .Text("abc")
+    answer("!6\r\nERR no\r\n")? == .Failed("ERR no")
+    answer("#t\r\n")? == .Bool(True) and answer(",-inf\r\n")? == .Double(-1.0 / 0.0)
+    answer("(123456789012345678901\r\n")? == .Big("123456789012345678901")
+    answer("~1\r\n:1\r\n")? == .Set([.Int(1)])
+    answer("%1\r\n+a\r\n:1\r\n")? == .Map([(.Text("a"), .Int(1))])
+    answer("|1\r\n+ttl\r\n:3600\r\n:7\r\n")? == .Int(7)
+    answer(">2\r\n+invalidate\r\n_\r\n:1\r\n")? == .Int(1)
+    answer("*2\r\n*0\r\n%0\r\n")? == .Array([.Array([]), .Map([])])
+}
+test "lengths that are lies" {
+    for text in [
+        "$99999999999\r\n"
+        "*99999999999\r\n"
+        "%99999999999\r\n"
+        "$-2\r\n"
+        "*-2\r\n"
+        "$3\r\nabcd\r\n"
+        ":9223372036854775808\r\n"
+        ":1x\r\n"
+        "=2\r\nab\r\n"
+        "#x\r\n"
+        "?\r\n"
+        "*2\r\n:1\r\n"
+    ] {
+        answer(text) is Err(_)
+    }
+    answer("*1\r\n".repeat(100_000)) is Err(why) and why.str().has("nested")
+    answer("+{"x".repeat(100_000)}") is Err(_)
+}
+test "any bytes" {
+    testing.counterexample(
+        (it: &(List(u8), u8)) {
+            (bytes, chunk) := it
+            answers(bytes, int(chunk) % 7 + 1)
+        }
+        tries = 3_000
+    ) == None
+    testing.counterexample(
+        (parts: &List((u8, i8, List(u8)))) {
+            tags := "+-:$=!*~>%|_#,("
+            mut all: List(u8) = []
+            for part in parts {
+                (tag, number, body) := part
+                all.push!(tags[int(tag) % tags.len()])
+                for b in number.str().bytes() { all.push!(b) }
+                all.push!('\r')
+                all.push!('\n')
+                all.extend!(&body)
+            }
+            answers(&all, 4096)
+        }
+        tries = 3_000
+    ) == None
+}
+test "addresses of any kind" {
+    testing.counterexample(
+        (text: &str) {
+            _ = options.Options.parse(text)
+            _ = options.Options.parse(&"redis://a@b/?{text}")
+            True
+        }
+        tries = 2_000
+    ) == None
+}

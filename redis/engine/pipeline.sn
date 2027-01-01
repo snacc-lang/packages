@@ -1,0 +1,106 @@
+pub(package, engine)
+
+use engine.call
+use engine.connection
+use engine.errors
+use engine.link
+use engine.session
+use engine.value
+use engine.wire
+use std.crypto.tls
+
+// Commands that are sent together, without waiting for each answer.
+
+// Where the answer of a command of a pipeline or a transaction will be, and its type.
+pub Place(R) := (priv at: int, priv name: str)
+
+// What was added and not yet sent.
+pub Batch := (
+    bytes: List(u8) = []
+    names: List(str) = []
+    // Where each command ends in `bytes`.
+    ends: List(int) = []
+    wait: call.Wait = .Not
+    // Why the first command that cannot be sent cannot be.
+    refused: Option(str) = None
+) {
+    pub add!(R) := (&mut self, item: &call.Command(R)) -> Place(R) {
+        if item.refused() is Some(why) {
+            if self.refused is None { self.refused = Some(why) }
+        } else {
+            item.sure().put(&mut self.bytes)
+        }
+        self.ends.push!(self.bytes.len())
+        self.wait = self.wait.over(item.blocks())
+        self.names.push!(item.name())
+        Place(self.names.len() - 1, item.name())
+    }
+}
+
+// The answers, in the order of the commands.
+pub Answers := priv (all: List(value.Value), names: List(str)) {
+    // The answer at a place. A command that the server refused is an error here.
+    pub get(R) := (&self, place: &Place(R)) -> Result(R, errors.Error) {
+        place.at >= self.all.len() or self.names[place.at] != place.name => Err(errors.Usage(
+            "this place is of another pipeline or transaction"
+        ))
+        got := &self.all[place.at]
+        got is Failed(line) => Err(errors.refusal(line))
+        connection.read(got, place.name.copy())
+    }
+    pub len := (&self) -> int { self.all.len() }
+    // The first command that failed, if one did.
+    pub(engine) check := (&self) -> Result((), errors.Error) {
+        for i in 0..self.all.len() {
+            if self.all[i] is Failed(line) {
+                errors.refusal(line) is {
+                    Server(code, message) => return Err(errors.Partial(i, code, message))
+                    other => return Err(other)
+                }
+            }
+        }
+        Ok(())
+    }
+}
+pub(engine) answers := (all: List(value.Value), names: List(str)) -> Answers {
+    Answers(all, names)
+}
+
+pub Pipeline(S: tls.Transport = link.Link) := priv (
+    db: &connection.Connection(S)
+    batch: Batch
+) {
+    // Adds a command. Nothing is sent yet.
+    pub add!(R) := (&mut self, command: call.Command(R)) -> Place(R) {
+        self.batch.add!(&command)
+    }
+    pub len := (&self) -> int { self.batch.names.len() }
+    // Sends what was added and takes all answers. The error is that of the connection: what the
+    // server refused stands at its place.
+    pub send! := (&mut self) -> Result(Answers, errors.Error) {
+        batch := replace(&mut self.batch, Batch())
+        batch.refused is Some(why) => Err(errors.Usage(why))
+        mut held := self.db.checkout()?
+        got := held.exchange!(&batch)
+        self.db.give(held)
+        Ok(Answers(got?, batch.names.copy()))
+    }
+    // The same for commands whose answers are not looked at: the first refusal is an error.
+    pub run! := (&mut self) -> Result((), errors.Error) {
+        self.send!()?.check()
+    }
+}
+pub(engine) new(S: tls.Transport) := (db: &connection.Connection(S)) -> Pipeline(S) {
+    Pipeline(db, Batch())
+}
+
+wire.Wire(S: tls.Transport) {
+    // Sends all of a batch and reads as many answers.
+    exchange! := (&mut self, batch: &Batch) -> Result(List(value.Value), errors.Error) {
+        batch.names.len() == 0 => Ok([])
+        if not (batch.wait is Not) { self.linger!(batch.wait)? }
+        out := self.trade!(&batch.bytes, &batch.ends, &batch.names, "a pipeline")?
+        if not (batch.wait is Not) { self.patience!(self.timeout.copy())? }
+        Ok(out)
+    }
+}

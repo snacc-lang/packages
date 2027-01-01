@@ -1,0 +1,19 @@
+pub(package, engine)
+
+use std.maps
+
+// What the keys of the server in memory hold.
+
+pub Held := Text(str) | Items(List(str)) | Fields(maps.Map(str, str))
+
+pub Keys := (
+    held: maps.Map(str, Held) = maps.Map.new()
+    // How often each key was written, which is what `WATCH` compares.
+    versions: maps.Map(str, int) = maps.Map.new()
+    scripts: List(str) = []
+) {
+    pub version := (&self, key: &str) -> int {
+        self.versions.get(key).map((it) { it }).or(0)
+    }
+    pub touch! := (&mut self, key: &str) { self.versions.entry!(key.copy(), 0) += 1 }
+}

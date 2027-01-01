@@ -1,0 +1,214 @@
+use must
+use redis
+use std.big
+use std.maps
+use std.time
+use std.uuid
+
+// Every typed command against the server.
+
+User := (name: str, visits: int, nick: Option(str), tags: int = 0)
+Job := (kind: str, size: int)
+
+keys := (db: &redis.Connection) -> Result((), redis.Error) {
+    db.run(redis.flushdb())?
+    must.that(db.run(redis.ping())? == "PONG")
+    db.run(redis.set("name", "ann"))?
+    name: Option(str) = db.run(redis.get("name"))?
+    must.that(name == Some("ann"))
+    must.that(not db.run(redis.setnx("name", "bob"))?)
+    must.that(db.run(redis.setxx("name", "bob", ttl = Some(time.minute)))?)
+    must.that(not db.run(redis.setxx("none", "x"))?)
+    must.that(db.run(redis.setnx("lock", "me", ttl = Some(time.second)))?)
+    must.that(redis.expiry(db.run(redis.ttl("none"))?) is Missing)
+    left := redis.expiry(db.run(redis.ttl("name"))?)
+    must.that(left is In(ns) and ns > 50 * time.second)
+    must.that(db.run(redis.persist("name"))?)
+    must.that(redis.expiry(db.run(redis.ttl("name"))?) is Never)
+    must.that(db.run(redis.expire("name", time.hour))?)
+    must.that(db.run(redis.kind("name"))? == "string")
+    db.run(redis.rename("name", "who"))?
+    must.that(db.run(redis.exists(["who", "name", "who"]))? == 2)
+    taken: Option(str) = db.run(redis.getdel("who"))?
+    must.that(taken == Some("bob"))
+    db.run(redis.mset([("a", 1), ("b", 2)]))?
+    many: List(Option(int)) = db.run(redis.mget(["a", "b", "c"]))?
+    must.that(many == [Some(1), Some(2), None])
+    must.that(db.run(redis.incr("a", by = 41))? == 42)
+    must.that(db.run(redis.incr_float("a", 0.5))? == 42.5)
+    must.that(db.run(redis.append("s", "abc"))? == 3)
+    must.that(db.run(redis.strlen("s"))? == 3)
+    must.that(db.run(redis.del(["a", "b", "s", "lock"]))? == 4)
+    must.that(db.run(redis.dbsize())? == 0)
+    Ok(())
+}
+values := (db: &redis.Connection) -> Result((), redis.Error) {
+    mut bytes: List(u8) = []
+    for i in 0..3_000_000 { bytes.push!(u8.truncate(i * 7)) }
+    db.run(redis.set("big", bytes.copy()))?
+    back: Option(List(u8)) = db.run(redis.get("big"))?
+    must.that(back == Some(bytes))
+    // A key of any bytes.
+    odd := "a\x00\r\n\xFF b"
+    db.run(redis.set(odd, u64.max()))?
+    most: Option(u64) = db.run(redis.get(odd))?
+    must.that(most == Some(u64.max()))
+    db.run(redis.set("flag", True))?
+    flag: Option(bool) = db.run(redis.get("flag"))?
+    must.that(flag == Some(True))
+    id := uuid.Uuid.parse("0190163d-8694-739b-aea5-966c26f8ad91").expect("one")
+    db.run(redis.set("id", id.copy()))?
+    got: Option(uuid.Uuid) = db.run(redis.get("id"))?
+    must.that(got == Some(id))
+    price := big.Decimal.parse("12.50").expect("a number")
+    db.run(redis.set("price", price.str()))?
+    db.run(redis.set("job", redis.Json(Job("mail", 3))))?
+    job: Option(redis.Json(Job)) = db.run(redis.get("job"))?
+    must.that(job is Some(found) and found.value == Job("mail", 3))
+    small: Result(Option(u8), redis.Error) = db.run(redis.get(odd))
+    must.that(small is Err(Reply(_, _)))
+    Ok(())
+}
+hashes := (db: &redis.Connection) -> Result((), redis.Error) {
+    must.that(db.run(redis.hset_all("user:1", User("cleo", 3, None)))? == 3)
+    must.that(db.run(redis.hset("user:1", "nick", "c"))? == 1)
+    user: User = db.run(redis.hgetall("user:1"))?
+    must.that(user == User("cleo", 3, Some("c")))
+    all: maps.Map(str, str) = db.run(redis.hgetall("user:1"))?
+    must.that(all.len() == 4)
+    pairs: List((str, str)) = db.run(redis.hgetall("user:1"))?
+    must.that(pairs.len() == 4)
+    nick: Option(str) = db.run(redis.hget("user:1", "nick"))?
+    must.that(nick == Some("c"))
+    some: List(Option(str)) = db.run(redis.hmget("user:1", ["name", "no"]))?
+    must.that(some == [Some("cleo"), None])
+    must.that(db.run(redis.hincr("user:1", "visits", by = 2))? == 5)
+    must.that(db.run(redis.hexists("user:1", "name"))?)
+    must.that(db.run(redis.hdel("user:1", ["nick", "tags"]))? == 2)
+    must.that(db.run(redis.hlen("user:1"))? == 2)
+    must.that(db.run(redis.hkeys("user:1"))?.len() == 2)
+    Ok(())
+}
+lists := (db: &redis.Connection) -> Result((), redis.Error) {
+    must.that(db.run(redis.rpush("l", ["b", "c"]))? == 2)
+    must.that(db.run(redis.lpush("l", "a"))? == 3)
+    all: List(str) = db.run(redis.lrange("l"))?
+    must.that(all == ["a", "b", "c"])
+    must.that(db.run(redis.llen("l"))? == 3)
+    must.that(db.run(redis.lrem("l", "b"))? == 1)
+    db.run(redis.ltrim("l", 0, 0))?
+    first: Option(str) = db.run(redis.lpop("l"))?
+    must.that(first == Some("a"))
+    none: Option(str) = db.run(redis.rpop("l"))?
+    must.that(none == None)
+    _ = db.run(redis.rpush("q", 7))?
+    popped: Option((str, int)) = db.run(redis.blpop(["empty", "q"]))?
+    must.that(popped == Some(("q", 7)))
+    nothing: Option((str, int)) = db.run(redis.brpop(["q"], wait = .For(50 * time.millisecond)))?
+    must.that(nothing == None)
+    at_once: Option((str, int)) = db.run(redis.blpop(["q"], wait = .Not))?
+    must.that(at_once == None)
+    must.that(db.run(redis.sadd("set", ["x", "y", "x"]))? == 2)
+    must.that(db.run(redis.sismember("set", "x"))?)
+    members: maps.Set(str) = db.run(redis.smembers("set"))?
+    must.that(members == maps.Set.from(&["x", "y"]))
+    must.that(db.run(redis.srem("set", "x"))? == 1)
+    must.that(db.run(redis.scard("set"))? == 1)
+    last: Option(str) = db.run(redis.spop("set"))?
+    must.that(last == Some("y"))
+    Ok(())
+}
+sorted := (db: &redis.Connection) -> Result((), redis.Error) {
+    must.that(db.run(redis.zadd("z", "b", 2.0))? == 1)
+    must.that(db.run(redis.zadd_all("z", [(1.0, "a"), (3.0, "c")]))? == 2)
+    all: List(str) = db.run(redis.zrange("z"))?
+    must.that(all == ["a", "b", "c"])
+    down: List((str, f64)) = db.run(redis.zrange_scores("z", reverse = True, to = 1))?
+    must.that(down == [("c", 3.0), ("b", 2.0)])
+    middle: List(str) = db.run(redis.zrange_by_score("z", 1.5, 1.0 / 0.0))?
+    must.that(middle == ["b", "c"])
+    score: Option(f64) = db.run(redis.zscore("z", "b"))?
+    must.that(score == Some(2.0))
+    must.that(db.run(redis.zrank("z", "c"))? == Some(2))
+    must.that(db.run(redis.zrank("z", "no"))? == None)
+    must.that(db.run(redis.zincr("z", "a", 10.0))? == 11.0)
+    must.that(db.run(redis.zcard("z"))? == 3)
+    must.that(db.run(redis.zrem("z", "a"))? == 1)
+    lowest: List((str, f64)) = db.run(redis.zpopmin("z"))?
+    must.that(lowest == [("b", 2.0)])
+    Ok(())
+}
+streams := (db: &redis.Connection) -> Result((), redis.Error) {
+    db.run(redis.xgroup_create("jobs", "workers"))?
+    again := db.run(redis.xgroup_create("jobs", "workers"))
+    must.that(again is Err(why) and why.code() == "BUSYGROUP")
+    one := db.run(redis.xadd("jobs", Job("mail", 1)))?
+    _ = db.run(redis.xadd("jobs", Job("sms", 2), keep = Some(100)))?
+    must.that(db.run(redis.xlen("jobs"))? == 2)
+    all: List(redis.Entry(Job)) = db.run(redis.xrange("jobs"))?
+    must.that(all.len() == 2 and all[0].id == one and all[1].fields == Job("sms", 2))
+    got: Option(List((str, List(redis.Entry(Job))))) = db.run(
+        redis.xreadgroup("workers", "w1", ["jobs"], count = Some(10))
+    )?
+    must.that(entries(&got) == 2)
+    none: Option(List((str, List(redis.Entry(Job))))) = db.run(
+        redis.xreadgroup("workers", "w1", ["jobs"], wait = .For(50 * time.millisecond))
+    )?
+    must.that(none == None)
+    (count, least, _, consumers) := db.run(redis.xpending("jobs", "workers"))?
+    must.that(count == 2 and least == Some(one) and consumers == Some([("w1", 2)]))
+    must.that(db.run(redis.xack("jobs", "workers", [one]))? == 1)
+    (_, claimed, _) := claim(db)?
+    must.that(claimed.len() == 1 and claimed[0].fields == Job("sms", 2))
+    // One that was deleted since has no fields.
+    must.that(db.run(redis.xdel("jobs", [claimed[0].id]))? == 1)
+    old: Option(List((str, List(redis.Entry(Option(Job)))))) = db.run(
+        redis.xreadgroup("workers", "w2", ["jobs"], from = "0")
+    )?
+    must.that(entries(&old) == 1)
+    must.that(old is Some(by) and gone(&by[0]))
+    Ok(())
+}
+entries(T) := (got: &Option(List((str, List(redis.Entry(T)))))) -> int {
+    got is Some(by) => {
+        mut all := 0
+        for one in by {
+            (_, found) := one
+            all += found.len()
+        }
+        all
+    }
+    0
+}
+gone := (one: &(str, List(redis.Entry(Option(Job))))) -> bool {
+    (_, found) := one
+    found[0].fields == None
+}
+claim := (db: &redis.Connection) -> Result((str, List(redis.Entry(Job)), List(str)), redis.Error) {
+    db.run(redis.xautoclaim("jobs", "workers", "w2", 0))
+}
+scripts := (db: &redis.Connection) -> Result((), redis.Error) {
+    script := redis.Script("return \{KEYS[1], ARGV[1] + ARGV[2]\}")
+    for _ in 0..2 {
+        out: (str, int) = db.run(script.call(keys = ["k"], args = (40, 2)))?
+        must.that(out == ("k", 42))
+    }
+    db.run(redis.command(("SCRIPT", "FLUSH")))?
+    mut pipe := db.pipeline()
+    place: redis.Place((str, int)) = pipe.add!(script.call(keys = ["p"], args = (1, 1)))
+    must.that(pipe.send!()?.get(&place)? == ("p", 2))
+    bad := redis.Script("this is no lua")
+    got: Result((), redis.Error) = db.run(bad.call())
+    must.that(got is Err(why) and why.code() == "ERR")
+    Ok(())
+}
+
+pub all := (db: &redis.Connection) -> Result((), redis.Error) {
+    keys(db)?
+    values(db)?
+    hashes(db)?
+    lists(db)?
+    sorted(db)?
+    streams(db)?
+    scripts(db)
+}

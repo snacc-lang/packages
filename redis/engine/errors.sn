@@ -1,0 +1,100 @@
+pub(package, engine)
+
+use std.crypto.tls
+use std.io
+use std.strings
+
+// Why a call did not work. No key, value or password of the program is in any of these.
+
+pub Error :=
+        // The server refused. `code` is its first word, such as `WRONGTYPE`.
+        Server(code: str, message: str) |
+        // One command of a pipeline or a transaction failed, and the others ran.
+        Partial(at: int, code: str, message: str) |
+        Io(io.Error) |
+        Tls(tls.Error) |
+        // The server did not take who we are.
+        Auth(why: str) |
+        // The server said something that it may not.
+        Protocol(why: str) |
+        // The answer of a command does not fit the type that was asked for.
+        Reply(why: str, command: str) |
+        // A call that cannot be made so. Nothing was sent.
+        Usage(why: str) |
+        // A wait took longer than the timeout. The connection is gone, since the answer may
+        // still come, and nobody knows whether the command ran.
+        Timeout(command: str) |
+        // A watched key changed before `commit!`, and nothing of the transaction ran.
+        Conflict |
+        // No connection of the pool came back in time.
+        Exhausted |
+        // The connection is in use by a transaction.
+        Busy |
+        // The connection is of no use anymore, and this is what happened to it.
+        Broken(why: str) |
+        // Options or an address that say nothing that can be done.
+        Config(why: str) {
+    // The first word of what the server said, and "" for every other error.
+    pub code := (&self) -> str {
+        self is {
+            Server(code, _) => code
+            Partial(_, code, _) => code
+            _ => ""
+        }
+    }
+    // Worth another try, and nothing was done: a watched key changed, or the server cannot take
+    // commands at the moment.
+    pub is_busy := (&self) -> bool {
+        self is {
+            Conflict => True
+            Server(code, _) => code == "BUSY"
+                or code == "LOADING"
+                or code == "TRYAGAIN"
+                or code == "CLUSTERDOWN"
+                or code == "MASTERDOWN"
+            _ => False
+        }
+    }
+    pub str := (&self) -> str {
+        self is {
+            Server(code, message) => "{code} {message}"
+            Partial(at, code, message) =>
+                "command {at + 1} failed and the others ran: {code} {message}"
+            Io(error) => error.str()
+            Tls(error) => "TLS: {error}"
+            Auth(why) => "cannot sign in: {why}"
+            Protocol(why) => "the server broke the protocol: {why}"
+            Reply(why, command) => "the answer to `{command}`: {why}"
+            Usage(why) => why
+            Timeout(command) =>
+                "`{command}` took longer than the timeout, and may or may not have run"
+            Conflict => "a watched key changed, and nothing of the transaction ran: try again"
+            Exhausted =>
+                "no connection of the pool came back in time: give loans back sooner, or raise `most`"
+            Busy => "the connection is in a transaction: end it first, or take another connection"
+            Broken(why) => "the connection is gone: {why}"
+            Config(why) => why
+        }
+    }
+}
+
+// What the server said, split at its first word. An unknown command is answered with its
+// arguments, which may be a password or a value: they are cut off here.
+pub(engine) refusal := (line: &str) -> Error {
+    (code, rest) := line.cut(" ") is {
+        Some((code, rest)) => (code.copy(), rest.copy())
+        None => (line.copy(), "")
+    }
+    message := rest.cut(", with args beginning with") is {
+        Some((before, _)) => before.copy()
+        None => rest
+    }
+    Error.Server(code, message)
+}
+
+test "a refusal never repeats the arguments" {
+    said := refusal(&"ERR unknown command 'AUHT', with args beginning with: 'hunter2' ")
+    said == Error.Server("ERR", "unknown command 'AUHT'")
+    said.code() == "ERR" and "{said}" == "ERR unknown command 'AUHT'"
+    refusal(&"NOPE") == Error.Server("NOPE", "")
+}

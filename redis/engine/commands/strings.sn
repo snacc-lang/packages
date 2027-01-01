@@ -1,0 +1,55 @@
+pub(package, engine)
+
+use engine.call
+use engine.encode
+use std.time
+
+// Strings, which hold any bytes, and counters.
+
+// A duration of `std.time` in the milliseconds of the server, none of which is lost to 0.
+pub(engine) millis := (duration: int) -> int {
+    out := duration / time.millisecond
+    duration % time.millisecond > 0 => out + 1
+    out
+}
+
+pub get(V) := (key: str) -> call.Command(Option(V)) { call.command(("GET", key)) }
+// `ttl` is how long the value stays. Without one it stays until it is changed or deleted.
+pub set(V) := (key: str, value: V, ttl: Option(int) = None) -> call.Command(()) {
+    call.made(stored(key, &value, ttl))
+}
+// Only where there is no value: False when there is one. A lock is this with a `ttl`.
+pub setnx(V) := (key: str, value: V, ttl: Option(int) = None) -> call.Command(bool) {
+    mut args := stored(key, &value, ttl)
+    args.add!(&"NX")
+    call.made(args)
+}
+// Only where there is a value already: False when there is none.
+pub setxx(V) := (key: str, value: V, ttl: Option(int) = None) -> call.Command(bool) {
+    mut args := stored(key, &value, ttl)
+    args.add!(&"XX")
+    call.made(args)
+}
+stored(V) := (key: str, value: &V, ttl: Option(int)) -> encode.Args {
+    mut args := encode.Args.new()
+    args.add!(&("SET", key))
+    args.add!(value)
+    if ttl is Some(duration) { args.add!(&("PX", millis(duration))) }
+    args
+}
+pub getdel(V) := (key: str) -> call.Command(Option(V)) { call.command(("GETDEL", key)) }
+pub mget(V) := (keys: List(str)) -> call.Command(List(Option(V))) {
+    call.command(("MGET", keys))
+}
+// A map, or a list of pairs of a key and its value.
+pub mset(P) := (pairs: P) -> call.Command(()) { call.command(("MSET", pairs)) }
+pub incr := (key: str, by: int = 1) -> call.Command(int) {
+    call.command(("INCRBY", key, by))
+}
+pub incr_float := (key: str, by: f64) -> call.Command(f64) {
+    call.command(("INCRBYFLOAT", key, by))
+}
+pub append(V) := (key: str, value: V) -> call.Command(int) {
+    call.command(("APPEND", key, value))
+}
+pub strlen := (key: str) -> call.Command(int) { call.command(("STRLEN", key)) }

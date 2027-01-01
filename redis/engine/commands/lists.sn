@@ -1,0 +1,69 @@
+pub(package, engine)
+
+use engine.call
+use engine.encode
+use std.numbers
+use std.time
+
+// Lists, which serve as queues, and sets.
+
+// `value` is one item, or a list of them. The length of the list after.
+pub lpush(V) := (key: str, value: V) -> call.Command(int) {
+    call.command(("LPUSH", key, value))
+}
+pub rpush(V) := (key: str, value: V) -> call.Command(int) {
+    call.command(("RPUSH", key, value))
+}
+pub lpop(V) := (key: str) -> call.Command(Option(V)) { call.command(("LPOP", key)) }
+pub rpop(V) := (key: str) -> call.Command(Option(V)) { call.command(("RPOP", key)) }
+// From `from` to `to`, both included, and -1 is the last one.
+pub lrange(V) := (key: str, from: int = 0, to: int = -1) -> call.Command(List(V)) {
+    call.command(("LRANGE", key, from, to))
+}
+pub llen := (key: str) -> call.Command(int) { call.command(("LLEN", key)) }
+pub lrem(V) := (key: str, value: V, count: int = 0) -> call.Command(int) {
+    call.command(("LREM", key, count, value))
+}
+pub ltrim := (key: str, from: int, to: int) -> call.Command(()) {
+    call.command(("LTRIM", key, from, to))
+}
+// The first item of the first of the lists that has one, with its key. Waits for one, and gives
+// `None` when the wait is over.
+pub blpop(V) := (
+    keys: List(str)
+    wait: call.Wait = .Forever
+) -> call.Command(Option((str, V))) {
+    popped("BLPOP", keys, wait)
+}
+pub brpop(V) := (
+    keys: List(str)
+    wait: call.Wait = .Forever
+) -> call.Command(Option((str, V))) {
+    popped("BRPOP", keys, wait)
+}
+popped(R) := (verb: str, keys: List(str), wait: call.Wait) -> call.Command(R) {
+    mut args := encode.Args.new()
+    args.add!(&(verb, keys))
+    // 0 is for ever, so no wait at all is the command that does not block.
+    seconds := wait is {
+        For(longer) => f64(numbers.max(longer, time.millisecond)) / f64(time.second)
+        Not => 0.001
+        Forever => 0.0
+    }
+    args.add!(&seconds)
+    call.made(args, wait = wait)
+}
+
+pub sadd(V) := (key: str, member: V) -> call.Command(int) {
+    call.command(("SADD", key, member))
+}
+pub srem(V) := (key: str, member: V) -> call.Command(int) {
+    call.command(("SREM", key, member))
+}
+pub sismember(V) := (key: str, member: V) -> call.Command(bool) {
+    call.command(("SISMEMBER", key, member))
+}
+// As a list or a `maps.Set`.
+pub smembers(R) := (key: str) -> call.Command(R) { call.command(("SMEMBERS", key)) }
+pub scard := (key: str) -> call.Command(int) { call.command(("SCARD", key)) }
+pub spop(V) := (key: str) -> call.Command(Option(V)) { call.command(("SPOP", key)) }

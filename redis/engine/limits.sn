@@ -1,0 +1,12 @@
+pub(package, engine)
+
+// How much of a server is taken at most.
+
+pub Limits := (
+    // Bytes of one string. The server's own limit is this unless somebody changed it.
+    string: int = 512 * 1_048_576
+    // Bytes of one whole answer.
+    reply: int = 1_073_741_824
+    // How deep lists and maps may stand in each other.
+    depth: int = 64
+)

@@ -1,0 +1,47 @@
+use chaos
+use commands
+use flows
+use redis
+use signing
+use std.crypto.x509
+use std.fs
+
+// What needs a server: run by `server.sh`, which starts one and says where it is.
+// `tests/server.sh snacc run tests/main.sn`
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    args.len() != 4 => Err("run this through tests/server.sh")
+    port := int.parse(&args[0]).expect("a port")
+    secure_port := int.parse(&args[1]).expect("a port")
+    work := args[2]
+    dir := sys.fs.dir(&work)?
+    roots := x509.Roots.from(&fs.read_str(&dir, "ca.pem")?).expect("a root")
+    other := x509.Roots.from(&fs.read_str(&dir, "other.pem")?).expect("a root")
+    client := redis.Client(&sys.net, &sys.tasks, &sys.random, &sys.clock, roots = Some(&roots))
+    stranger := redis.Client(&sys.net, &sys.tasks, &sys.random, &sys.clock, roots = Some(&other))
+    plain := redis.Options(port = port, password = Some("correct horse"), tls = .Off)
+    secure := redis.Options(port = secure_port, password = Some("correct horse"))
+
+    signing.all(&client, &stranger, &plain, &secure, &work)?
+    sys.stdout.print("signing in: done")
+    mut older := plain.copy()
+    older.protocol = .Resp2
+    for to in [&plain, &older, &secure] {
+        db := client.open(to.copy())?
+        commands.all(&db)?
+        sys.stdout.print("commands, RESP{db.protocol()?}: done")
+        flows.all(&sys.tasks, &client, to)?
+        sys.stdout.print("pools, transactions and channels: done")
+    }
+    chaos.all(&sys, &client, &plain, &secure)?
+    sys.stdout.print("cut and slow: done")
+    // The server itself goes away and comes back.
+    flows.restart(&client, &plain, () {
+        script :=
+            "kill $(cat {work}/pid) && while [ -f {work}/pid ]; do sleep 0.05; done && {args[3]} {work}/conf && while ! [ -f {work}/pid ] || ! [ -S {work}/socket ]; do sleep 0.05; done && sleep 0.2"
+        sys.process.program("/bin/sh")?.capture(&["-c", script]).map((_) { () })
+    })?
+    sys.stdout.print("restart: done")
+    Ok(())
+}

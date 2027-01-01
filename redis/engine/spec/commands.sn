@@ -1,0 +1,134 @@
+use engine.call
+use engine.commands.hashes
+use engine.commands.keys
+use engine.commands.lists
+use engine.commands.strings
+use engine.encode
+use engine.errors
+use engine.fake.server
+use engine.options
+use engine.spec.setup
+seqs := use std.lists
+use std.maps
+text := use std.strings
+use std.time
+use std.uuid
+
+// Commands and their answers, over both versions of the protocol.
+
+User := (name: str, visits: int, nick: Option(str))
+
+round := (world: &setup.World, to: options.Options, version: int) -> Result((), errors.Error) {
+    db := world.connect(to = to)?
+    setup.that(db.protocol()? == version)
+    db.run(strings.set("name", "ann"))?
+    name: Option(str) = db.run(strings.get("name"))?
+    setup.that(name == Some("ann"))
+    gone: Option(str) = db.run(strings.get("nothing"))?
+    setup.that(gone == None)
+    setup.that(not db.run(strings.setnx("name", "bob"))?)
+    setup.that(db.run(strings.setxx("name", "bob", ttl = Some(time.second)))?)
+    setup.that(db.run(strings.incr("visits", by = 5))? == 5)
+    count: Option(int) = db.run(strings.get("visits"))?
+    setup.that(count == Some(5))
+    setup.that(db.run(hashes.hset_all("user:1", User("cleo", 3, None)))? == 2)
+    user: User = db.run(hashes.hgetall("user:1"))?
+    setup.that(user == User("cleo", 3, None))
+    all: maps.Map(str, str) = db.run(hashes.hgetall("user:1"))?
+    setup.that(all.len() == 2)
+    // Any bytes go in and come out.
+    bytes: List(u8) = [0, 13, 10, 255, 36]
+    db.run(strings.set("raw", bytes.copy()))?
+    back: Option(List(u8)) = db.run(strings.get("raw"))?
+    setup.that(back == Some(bytes))
+    setup.that(db.run(lists.rpush("queue", ["a", "b"]))? == 2)
+    items: List(str) = db.run(lists.lrange("queue"))?
+    setup.that(items == ["a", "b"])
+    first: Option((str, str)) = db.run(lists.blpop(["queue"], wait = .For(time.second)))?
+    setup.that(first == Some(("queue", "a")))
+    setup.that(db.run(keys.del(["name", "visits", "nothing"]))? == 2)
+    // Any command at all.
+    echoed: str = db.run(call.command(("ECHO", 12)))?
+    setup.that(echoed == "12")
+    Ok(())
+}
+
+test "commands over RESP3" {
+    world := setup.world()
+    round(&world, options.Options(), 3)?
+}
+test "a server from before HELLO is spoken to in RESP2" {
+    world := setup.world(server.State(old = True, password = Some("secret")))
+    round(&world, options.Options(password = Some("secret")), 2)?
+}
+test "RESP2 when it is asked for" {
+    world := setup.world()
+    round(&world, options.Options(protocol = .Resp2, database = 2, name = Some("me")), 2)?
+}
+test "a wrong password says nothing of it" {
+    world := setup.world(server.State(password = Some("secret")))
+    for protocol in [options.Protocol.Newest, .Resp2] {
+        got := world.connect(
+            to = options.Options(password = Some("hunter2"), protocol = protocol.copy())
+        )
+        got is Err(why) and why is Auth(_) and not why.str().has("hunter2")
+    }
+}
+test "what the server refuses keeps the connection" {
+    world := setup.world()
+    db := world.connect()?
+    _ = db.run(lists.rpush("queue", "a"))?
+    got: Result(Option(str), errors.Error) = db.run(strings.get("queue"))
+    got is Err(why) and why.code() == "WRONGTYPE"
+    unknown: Result((), errors.Error) = db.run(call.command(("AUHT", "hunter2")))
+    unknown is Err(why) and not why.str().has("hunter2")
+    wrong: Result(Option(int), errors.Error) = db.run(strings.get("queue"))
+    wrong is Err(_)
+    db.run(keys.ping())? == "PONG"
+    db.is_open()
+}
+test "an answer that does not fit says nothing of what is in it" {
+    world := setup.world()
+    db := world.connect()?
+    db.run(strings.set("name", "hunter2"))?
+    got: Result(Option(int), errors.Error) = db.run(strings.get("name"))
+    got is Err(why) and why is Reply(_, _) and not why.str().has("hunter2")
+    db.run(keys.ping())? == "PONG"
+}
+test "commands that would leave the two sides apart are not sent" {
+    world := setup.world()
+    db := world.connect()?
+    for name in ["subscribe", "MULTI", "exec", "select", "auth", "monitor", "reset", "hello"] {
+        got: Result((), errors.Error) = db.run(call.command((name, "x")))
+        got is Err(why) and why is Usage(_)
+    }
+    tracking: Result((), errors.Error) = db.run(call.command(("CLIENT", "TRACKING", "ON")))
+    tracking is Err(_)
+    empty: List(str) = []
+    nothing: Result((), errors.Error) = db.run(call.command(empty))
+    nothing is Err(_)
+    db.run(keys.ping())? == "PONG"
+}
+test "a script is told to a server that does not have it" {
+    world := setup.world()
+    db := world.connect()?
+    script := call.Script("return ARGV[1]")
+    one: List(str) = db.run(script.call(args = "x"))?
+    one == ["x"]
+    two: List(str) = db.run(script.call(args = "y"))?
+    two == ["y"]
+    sent := world.state.value().change((it) {
+        it.heard.filter_map((words) { words[0].starts_with("EVAL") => Some(words[0].copy()), None })
+    })
+    sent == ["EVALSHA", "EVAL", "EVALSHA"]
+}
+
+test "an error of a value that does not parse does not quote it" {
+    world := setup.world()
+    db := world.connect()?
+    db.run(strings.set("name", "hunter2"))?
+    id: Result(Option(uuid.Uuid), errors.Error) = db.run(strings.get("name"))
+    id is Err(why) and not why.str().has("hunter2")
+    job: Result(Option(encode.Json(User)), errors.Error) = db.run(strings.get("name"))
+    job is Err(other) and other.str().has("line 1") and not other.str().has("hunter2")
+}

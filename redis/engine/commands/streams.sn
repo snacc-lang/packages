@@ -1,0 +1,96 @@
+pub(package, engine)
+
+use engine.call
+use engine.commands.strings
+use engine.encode
+use engine.entry
+use std.numbers
+
+// Streams, and the groups that share out their entries.
+
+// Adds an entry of the fields of a record or a map, and gives its id. With `keep` the stream is
+// cut to about that many.
+pub xadd(F) := (
+    key: str
+    fields: F
+    id: str = "*"
+    keep: Option(int) = None
+) -> call.Command(str) {
+    mut args := encode.Args.new()
+    args.add!(&("XADD", key))
+    if keep is Some(most) { args.add!(&("MAXLEN", "~", most)) }
+    args.add!(&id)
+    args.add!(&fields)
+    call.made(args)
+}
+pub xlen := (key: str) -> call.Command(int) { call.command(("XLEN", key)) }
+pub xdel := (key: str, ids: List(str)) -> call.Command(int) {
+    call.command(("XDEL", key, ids))
+}
+// The entries from one id to another, `-` and `+` the ends.
+pub xrange(F) := (
+    key: str
+    from: str = "-"
+    to: str = "+"
+    count: Option(int) = None
+) -> call.Command(List(entry.Entry(F))) {
+    mut args := encode.Args.new()
+    args.add!(&("XRANGE", key, from, to))
+    if count is Some(most) { args.add!(&("COUNT", most)) }
+    call.made(args)
+}
+// A group that reads from `from` on, `$` for what is added from now on. Makes the stream too.
+// A group that is there already is a server error with the code `BUSYGROUP`.
+pub xgroup_create := (key: str, group: str, from: str = "$") -> call.Command(()) {
+    call.command(("XGROUP", "CREATE", key, group, from, "MKSTREAM"))
+}
+// Entries for one consumer of a group: the new ones with `from` as `>`, and those that it has and
+// did not acknowledge with `0`. By stream, and `None` when the wait is over with nothing. Fields
+// of an entry that was deleted since are gone: read those with `Option(..)`.
+pub xreadgroup(F) := (
+    group: str
+    consumer: str
+    streams: List(str)
+    from: str = ">"
+    count: Option(int) = None
+    wait: call.Wait = .Not
+) -> call.Command(Option(List((str, List(entry.Entry(F)))))) {
+    mut args := encode.Args.new()
+    args.add!(&("XREADGROUP", "GROUP", group, consumer))
+    if count is Some(most) { args.add!(&("COUNT", most)) }
+    wait is {
+        Not => ()
+        For(longer) => args.add!(&("BLOCK", numbers.max(strings.millis(longer), 1)))
+        Forever => args.add!(&("BLOCK", 0))
+    }
+    args.add!(&"STREAMS")
+    args.add!(&streams)
+    for _ in 0..streams.len() { args.add!(&from) }
+    call.made(args, wait = wait)
+}
+// Done with these: how many the group still had.
+pub xack := (key: str, group: str, ids: List(str)) -> call.Command(int) {
+    call.command(("XACK", key, group, ids))
+}
+// Takes over entries that another consumer has had for `idle` without acknowledging: the id to go
+// on from, the entries, and the ids that are gone from the stream.
+pub xautoclaim(F) := (
+    key: str
+    group: str
+    consumer: str
+    idle: int
+    from: str = "0-0"
+    count: int = 100
+) -> call.Command((str, List(entry.Entry(F)), List(str))) {
+    mut args := encode.Args.new()
+    args.add!(&("XAUTOCLAIM", key, group, consumer, strings.millis(idle), from, "COUNT", count))
+    call.made(args)
+}
+// What a group has not acknowledged: how many, the lowest and highest id, and how many each
+// consumer has.
+pub xpending := (
+    key: str
+    group: str
+) -> call.Command((int, Option(str), Option(str), Option(List((str, int))))) {
+    call.command(("XPENDING", key, group))
+}

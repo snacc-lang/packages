@@ -1,0 +1,64 @@
+use engine.commands.keys
+use engine.connection
+use engine.options
+use engine.wire
+use std.io
+use std.lists
+use std.tasks
+use std.testing
+
+// Batches in steps. Redis drops a TLS connection when commands reach it while it still has
+// answers to write, so here such a write fails.
+
+Seen := (
+    // Answers that were not read yet.
+    due: List(u8) = []
+    // How many commands each write had.
+    writes: List(int) = []
+)
+
+// A server that takes `PING` and nothing while it has something to say.
+Strict := (seen: Rc(tasks.Shared(Seen))) {
+    pub read := (&self, _most: int) -> Result(List(u8), io.Error) {
+        Ok(self.seen.value().change((it) { replace(&mut it.due, []) }))
+    }
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        count := bytes.count((byte) { byte == '*' })
+        self.seen.value().change_with(count, (it, sent) {
+            it.due.len() > 0 => Err(io.Error("a write while answers wait", io.Closed))
+            it.writes.push!(sent)
+            for _ in 0..sent { it.due.extend!(&"+PONG\r\n".bytes()) }
+            Ok(())
+        })
+    }
+    pub set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+
+// The writes that `count` commands of 14 bytes take, with a window of `most` bytes.
+writes := (count: int, most: Option(int)) -> Result(List(int), str) {
+    schedule := testing.tasks(1)
+    seen := Rc(schedule.tasks.shared(Seen()))
+    mut held := wire.new(Strict(seen.copy()), options.Options().limits, None)
+    held.window = most
+    db := connection.new(&schedule.tasks, held, "a test")
+    mut pipe := db.pipeline()
+    for _ in 0..count { _ = pipe.add!(keys.ping()) }
+    answers := pipe.send!().map_err((why) { why.str() })?
+    answers.len() != count => Err("{answers.len()} answers")
+    Ok(seen.value().change((it) { it.writes.copy() }))
+}
+
+test "without a window a batch is one write" {
+    writes(10, None)? == [10]
+}
+test "with a window, whole commands up to it and each step answered first" {
+    writes(10, Some(42))? == [3, 3, 3, 1]
+    writes(3, Some(42))? == [3]
+    writes(3, Some(41))? == [2, 1]
+}
+test "a command larger than the window goes alone" {
+    writes(3, Some(1))? == [1, 1, 1]
+}

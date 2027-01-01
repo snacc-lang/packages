@@ -1,0 +1,121 @@
+pub(package, engine)
+
+use engine.call
+use engine.decode
+use engine.errors
+use engine.link
+use engine.options
+use engine.pipeline
+use engine.scan
+use engine.session
+use engine.transaction
+use engine.value
+use engine.wire
+use std.crypto.tls
+use std.tasks
+
+// One session with a server. Its calls take `&self`, so that pipelines and scans can stand beside
+// it; one call at a time has the wire, and another one meanwhile is `Busy`.
+
+// The wire, unless somebody has it.
+pub Slot(S: tls.Transport) := (wire: Option(wire.Wire(S)))
+
+// `S` is what it speaks over: a stream of the network, unless the program brings its own.
+pub Connection(S: tls.Transport = link.Link) := (
+    priv slot: tasks.Shared(Slot(S))
+    priv place: str
+) {
+    // Runs one command and gives its answer.
+    pub run(R) := (&self, command: call.Command(R)) -> Result(R, errors.Error) {
+        mut held := self.checkout()?
+        got := held.ask!(&command)
+        self.give(held)
+        read(&got?, command.name())
+    }
+    // Commands that are sent together and answered together.
+    pub pipeline := (&self) -> pipeline.Pipeline(S) { pipeline.new(self) }
+    // A transaction. What `watch` names may not change until `commit!`, or nothing runs.
+    pub begin := (
+        &self
+        watch: &List(str) = &[]
+    ) -> Result(transaction.Transaction(S), errors.Error) {
+        transaction.new(self, watch)
+    }
+    // The keys that match, a few at a time, without holding up the server.
+    pub scan(R) := (&self, pattern: str = "*", count: int = 100) -> scan.Scan(R, S) {
+        scan.Source.One(self).scan("SCAN", None, pattern, count)
+    }
+    // The fields of a hash, each with its value.
+    pub hscan(R) := (&self, key: str, pattern: str = "*", count: int = 100) -> scan.Scan(R, S) {
+        scan.Source.One(self).scan("HSCAN", Some(key), pattern, count)
+    }
+    // The members of a set.
+    pub sscan(R) := (&self, key: str, pattern: str = "*", count: int = 100) -> scan.Scan(R, S) {
+        scan.Source.One(self).scan("SSCAN", Some(key), pattern, count)
+    }
+    // The members of a sorted set, each with its score.
+    pub zscan(R) := (&self, key: str, pattern: str = "*", count: int = 100) -> scan.Scan(R, S) {
+        scan.Source.One(self).scan("ZSCAN", Some(key), pattern, count)
+    }
+    // The version of the protocol that is spoken: 2 or 3.
+    pub protocol := (&self) -> Result(int, errors.Error) {
+        held := self.checkout()?
+        version := held.version
+        self.give(held)
+        Ok(version)
+    }
+    // False once the connection is of no use.
+    pub is_open := (&self) -> bool {
+        self.slot.change((slot) {
+            slot.wire is {
+                Some(wire) => wire.broken is None
+                None => True
+            }
+        })
+    }
+    // Where it goes, and never a password.
+    pub str := (&self) -> str { "a Redis connection to {self.place}" }
+
+    pub(engine) take := (&self) -> Option(wire.Wire(S)) {
+        self.slot.change((slot) { replace(&mut slot.wire, None) })
+    }
+    pub(engine) checkout := (&self) -> Result(wire.Wire(S), errors.Error) {
+        Some(found) := self.take() else => return Err(errors.Busy)
+        out := { found }
+        if out.broken is Some(why) {
+            error := errors.Broken(why)
+            self.give(out)
+            return Err(error)
+        }
+        Ok(out)
+    }
+    pub(engine) give := (&self, wire: wire.Wire(S)) {
+        self.slot.change_with(wire, (slot, back) { slot.wire = Some(back) })
+    }
+}
+
+// An answer as `R`, or why it does not fit.
+pub(engine) read(R) := (got: &value.Value, name: str) -> Result(R, errors.Error) {
+    out: Result(R, str) = decode.decode(got)
+    out.map_err((why) { errors.Reply(why, name) })
+}
+
+pub(engine) new(S: tls.Transport) := (
+    all: &tasks.Tasks
+    wire: wire.Wire(S)
+    place: str
+) -> Connection(S) {
+    Connection(all.shared(Slot(Some(wire))), place)
+}
+
+// A connection over a stream that the program brings, such as one through a tunnel or one in
+// memory.
+pub over(S: tls.Transport) := (
+    all: &tasks.Tasks
+    stream: S
+    to: options.Options = options.Options()
+) -> Result(Connection(S), errors.Error) {
+    mut wire := wire.new(stream, to.limits, to.timeout.copy())
+    wire.greet!(&to).map_err((why) { session.named(why, "HELLO") })?
+    Ok(new(all, wire, "a stream of the program"))
+}

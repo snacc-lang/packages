@@ -13,6 +13,7 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 | [noise](noise) | encrypted connections between programs that know keys and no names |
 | [otp](otp) | the six digits from an authenticator app |
 | [postgres](postgres) | PostgreSQL, with TLS and rows as your types |
+| [redis](redis) | Redis and Valkey: typed commands, pools, pipelines, channels and streams |
 | [ristretto255](ristretto255) | a group to build protocols from |
 | [secp256k1](secp256k1) | ECDSA and Schnorr signatures of Bitcoin |
 | [sqlite](sqlite) | SQLite, through the library your system has |

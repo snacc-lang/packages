@@ -1,0 +1,60 @@
+use must
+use redis
+use std.strings
+
+// Who gets in: passwords, users, TLS and a Unix socket.
+
+said := (client: &redis.Client, to: redis.Options) -> str {
+    client.open(to) is {
+        Ok(db) => db.run(redis.ping()) is { Ok(text) => text, Err(why) => why.str() }
+        Err(why) => why.str()
+    }
+}
+
+pub all := (
+    client: &redis.Client
+    stranger: &redis.Client
+    plain: &redis.Options
+    secure: &redis.Options
+    work: &str
+) -> Result((), redis.Error) {
+    must.that(said(client, plain.copy()) == "PONG")
+    must.that(said(client, secure.copy()) == "PONG")
+    must.that(said(stranger, secure.copy()).starts_with("TLS: "))
+    mut named := secure.copy()
+    named.host = "127.0.0.1"
+    must.that(said(client, named).starts_with("TLS: "))
+    mut bare := plain.copy()
+    bare.password = None
+    must.that(said(client, bare).starts_with("cannot sign in"))
+    mut wrong := plain.copy()
+    wrong.password = Some("hunter2")
+    out := said(client, wrong)
+    must.that(out.starts_with("cannot sign in") and not out.has("hunter2"))
+    mut ann := plain.copy()
+    ann.user = Some("ann")
+    ann.password = Some("battery")
+    ann.name = Some("the-tests")
+    ann.database = 3
+    for protocol in [redis.Protocol.Newest, .Resp2] {
+        ann.protocol = protocol.copy()
+        db := client.open(ann.copy())?
+        info: str = db.run(redis.command(("CLIENT", "INFO")))?
+        must.that(info.has("user=ann") and info.has("name=the-tests") and info.has("db=3"))
+        must.that(db.protocol()? == { ann.protocol is Newest => 3, 2 })
+    }
+    // The port of TLS does not speak without it.
+    mut crossed := secure.copy()
+    crossed.tls = .Off
+    must.that(said(client, crossed) != "PONG")
+    must.that(
+        said(
+            client
+            redis.Options(socket = Some("{work}/socket"), password = plain.password.copy())
+        ) == "PONG"
+    )
+    address := "redis://ann:battery@127.0.0.1:{plain.port}/1"
+    db := client.connect(address)?
+    must.that(db.run(redis.ping())? == "PONG")
+    Ok(())
+}

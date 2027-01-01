@@ -1,0 +1,162 @@
+pub(package, engine)
+
+use engine.errors
+use engine.limits
+use engine.reading
+use engine.session
+use engine.value
+use std.crypto.tls
+use std.io
+
+// One conversation with a server: bytes as they come and go. After anything that leaves the two
+// sides apart, the connection is of no use and says so.
+
+// What one TLS record holds, and what Redis reads at once. Redis 7.0 to 8.4 drops a TLS connection
+// (`bad length`) when commands reach it while it waits to write answers to earlier ones, so over
+// TLS no more than this is under way.
+pub(engine) record := 16_384
+
+pub Wire(S: tls.Transport) := (
+    below: S
+    limits: limits.Limits
+    // How long each wait takes at most.
+    timeout: Option(int)
+    inbox: List(u8) = []
+    at: int = 0
+    // The version of the protocol, 2 until `HELLO` said 3.
+    version: int = 2
+    // The most bytes of commands that go out before their answers are read, where that is bounded.
+    window: Option(int) = None
+    broken: Option(str) = None
+) {
+    // Marks the connection as of no use.
+    pub spoil! := (&mut self, why: &str) {
+        if self.broken is None { self.broken = Some(why.copy()) }
+    }
+    // The server said what it may not, and from here on nothing can be told apart.
+    pub refuse! := (&mut self, why: str) -> errors.Error {
+        self.spoil!(&why)
+        errors.Protocol(why)
+    }
+
+    pub send! := (&mut self, bytes: &List(u8)) -> Result((), errors.Error) {
+        self.broken is Some(why) => Err(errors.Broken(why))
+        self.below.write(bytes) is Err(error) => Err(self.failed!(&error))
+        Ok(())
+    }
+    // Sends commands, which end in `bytes` at `ends`, and reads one answer for each. With a
+    // window, they go in steps of whole commands, each answered before the next is sent.
+    pub trade! := (
+        &mut self
+        bytes: &List(u8)
+        ends: &List(int)
+        names: &List(str)
+        whole: &str
+    ) -> Result(List(value.Value), errors.Error) {
+        mut out: List(value.Value) = []
+        out.reserve!(ends.len())
+        mut sent := 0
+        while out.len() < ends.len() {
+            last := self.step(ends, out.len(), sent)
+            end := ends[last - 1]
+            if sent == 0 and end == bytes.len() {
+                self.send!(bytes).map_err((why) { session.named(why, whole.copy()) })?
+            } else {
+                mut part: List(u8) = []
+                part.extend_slice!(bytes, sent, end)
+                self.send!(&part).map_err((why) { session.named(why, whole.copy()) })?
+            }
+            sent = end
+            for at in out.len()..last {
+                got := self.reply!().map_err((why) { session.named(why, names[at].copy()) })?
+                out.push!(got)
+            }
+        }
+        Ok(out)
+    }
+    // How many commands are sent once the step after command `done` is, which begins at byte
+    // `sent`: as many whole ones as the window takes, and at least one.
+    step := (&self, ends: &List(int), done: int, sent: int) -> int {
+        Some(most) := self.window.copy() else => return ends.len()
+        mut last := done + 1
+        while last < ends.len() and ends[last] - sent <= most { last += 1 }
+        last
+    }
+    // A stream that failed in the middle of something is of no use.
+    failed! := (&mut self, error: &io.Error) -> errors.Error {
+        self.spoil!(&error.str())
+        errors.Io(error.copy())
+    }
+    // How long reads take from now on.
+    pub patience! := (&mut self, read: Option(int)) -> Result((), errors.Error) {
+        set := self.below.set_timeout(read, self.timeout.copy())
+        set is Err(error) => Err(self.failed!(&error))
+        Ok(())
+    }
+    // Whether bytes that were not read are there.
+    pub has_some := (&self) -> bool { self.at < self.inbox.len() }
+
+    // Reads once more from below, behind what is there.
+    pub fill! := (&mut self) -> Result((), errors.Error) {
+        self.broken is Some(why) => return Err(errors.Broken(why))
+        if self.at == self.inbox.len() {
+            // A large answer leaves no large buffer behind.
+            if self.inbox.len() > 1_048_576 { self.inbox = [] }
+            self.inbox.truncate!(0)
+            self.at = 0
+        } else if self.at > 65_536 and self.at * 2 > self.inbox.len() {
+            mut rest: List(u8) = []
+            rest.extend_slice!(&self.inbox, self.at, self.inbox.len())
+            self.inbox = rest
+            self.at = 0
+        }
+        self.below.read(65_536) is {
+            Ok(got) => {
+                if got.len() == 0 {
+                    why := "the server closed the connection"
+                    self.spoil!(&why)
+                    return Err(errors.Broken(why))
+                }
+                self.inbox.extend!(&got)
+            }
+            Err(error) => return Err(self.failed!(&error))
+        }
+        Ok(())
+    }
+    // Until `count` bytes that were not read are there.
+    pub need! := (&mut self, count: int) -> Result((), errors.Error) {
+        while self.inbox.len() - self.at < count { self.fill!()? }
+        Ok(())
+    }
+    // Waits for the first byte of what the server says on its own. False when none came in
+    // time, which leaves the connection as it was.
+    pub waits! := (&mut self, wait: Option(int)) -> Result(bool, errors.Error) {
+        self.has_some() => Ok(True)
+        self.broken is Some(why) => return Err(errors.Broken(why))
+        self.patience!(wait)?
+        got := self.below.read(65_536)
+        got is Err(error) and error.kind == io.TimedOut => {
+            self.patience!(self.timeout.copy())?
+            Ok(False)
+        }
+        got is Err(error) => Err(self.failed!(&error))
+        Ok(bytes) := got else => panic("what is not an error is bytes")
+        if bytes.len() == 0 {
+            why := "the server closed the connection"
+            self.spoil!(&why)
+            return Err(errors.Broken(why))
+        }
+        self.inbox = bytes
+        self.at = 0
+        self.patience!(self.timeout.copy())?
+        Ok(True)
+    }
+}
+
+pub(engine) new(S: tls.Transport) := (
+    below: S
+    limits: limits.Limits
+    timeout: Option(int)
+) -> Wire(S) {
+    Wire(below, limits, timeout)
+}

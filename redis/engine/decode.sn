@@ -1,0 +1,289 @@
+pub(package, engine)
+
+use engine.encode
+use engine.entry
+use engine.value
+use std.date
+use std.encoding.json
+use std.encoding.record
+use std.maps
+use std.strings
+
+// An answer as a type of the program. What does not fit is said by its kind, never by what is in
+// it.
+
+wanted := (what: &str, found: &value.Value) -> str {
+    "expected {what}, found {found.kind()}"
+}
+
+// The members of anything that holds values one behind the other.
+items := (from: &value.Value) -> Option(List(value.Value)) {
+    from is {
+        Array(all) => Some(all.copy())
+        Set(all) => Some(all.copy())
+        _ => None
+    }
+}
+// Pairs: a map, a list of lists of two, or, as RESP2 has it, names and values in turns.
+pairs := (from: &value.Value) -> Option(List((value.Value, value.Value))) {
+    from is Map(all) => Some(all.copy())
+    all := items(from)?
+    mut out: List((value.Value, value.Value)) = []
+    if all.len() > 0 and all[0] is Array(_) {
+        for one in &all {
+            one is {
+                Array(two) => {
+                    if two.len() != 2 { return None }
+                    out.push!((two[0].copy(), two[1].copy()))
+                }
+                _ => return None
+            }
+        }
+    } else {
+        if all.len() % 2 != 0 { return None }
+        for i in 0..all.len() / 2 { out.push!((all[2 * i].copy(), all[2 * i + 1].copy())) }
+    }
+    Some(out)
+}
+
+pub decode(T) := (from: &value.Value) -> Result(T, str) {
+    T is value.Value => Ok(from.copy())
+    T is () => Ok(())
+    if T is Option(Option(_)) { @panic("`Option(Option(T))` has one nothing for two cases") }
+    if T is Option(I) {
+        if from is Null { return Ok(None) }
+        return Ok(Some(decode(from)?))
+    }
+    if T is bool {
+        from is {
+            Bool(b) => return Ok(b)
+            Int(n) => {
+                if n == 0 or n == 1 { return Ok(n == 1) }
+            }
+            // `SET` with a condition says `OK`, or nothing when the condition did not hold.
+            Null => return Ok(False)
+            Text(text) => {
+                if text == "OK" or text == "1" { return Ok(True) }
+                if text == "0" { return Ok(False) }
+            }
+            _ => ()
+        }
+        return Err(wanted("a boolean", from))
+    }
+    if T is Integer {
+        from is {
+            Int(n) => return T.from(n).ok_or("a number that `{T.name}` does not hold")
+            Text(text) => return whole(text)
+            Big(text) => return whole(text)
+            _ => return Err(wanted("an integer", from))
+        }
+    }
+    if T is Float {
+        from is {
+            Double(x) => return Ok(T(x))
+            Int(n) => return Ok(T(f64(n)))
+            Text(text) => return value.double(&text)
+                .map((x) { T(x) })
+                .ok_or("expected a number, found a string that is none")
+            _ => return Err(wanted("a number", from))
+        }
+    }
+    if T is str {
+        from is {
+            Text(text) => return Ok(text)
+            Int(n) => return Ok(n.str())
+            Double(x) => return Ok(x.str())
+            Big(text) => return Ok(text)
+            _ => return Err(wanted("a string", from))
+        }
+    }
+    if T is List(u8) {
+        from is {
+            Text(text) => return Ok(text.bytes())
+            _ => return Err(wanted("a string", from))
+        }
+    }
+    if T is date.Date {
+        text: str = decode(from)?
+        return date.parse(&text).map_err((_) { "expected a date of RFC 3339" })
+    }
+    if T is encode.Json(I) {
+        text: str = decode(from)?
+        got: Result(I, json.Error) = json.parse(&text)
+        // The text of the error would quote the value.
+        return got.map((value) { encode.Json(value) }).map_err(
+            (why) { "JSON that does not fit the type, at line {why.line}, column {why.column}" }
+        )
+    }
+    if @(T.attr() is Some(record.Text(_))) {
+        text: str = decode(from)?
+        mark: Option(record.Text) = @T.attr()
+        what := mark.map((it) { it.what.copy() }).or(T.name)
+        // Why would quote the value, so it says only what was wanted.
+        return record.parse(&text).map_err((_) { "expected {what}, found a string that is none" })
+    }
+    T is entry.Entry(F) => entry.read(from)
+    if T is List((K, V)) {
+        Some(all) := pairs(from) else => return Err(wanted("pairs", from))
+        mut out: List((K, V)) = []
+        for one in &all {
+            (key, held) := one
+            out.push!((decode(key)?, decode(held)?))
+        }
+        return Ok(out)
+    }
+    if T is List(I) {
+        Some(all) := items(from) else => return Err(wanted("a list", from))
+        mut out: List(I) = []
+        for one in &all { out.push!(decode(one)?) }
+        return Ok(out)
+    }
+    if T is maps.Map(str, V) {
+        out: maps.Map(str, V) = table(from)?
+        return Ok(out)
+    }
+    if T is maps.Map(int, V) {
+        out: maps.Map(int, V) = table(from)?
+        return Ok(out)
+    }
+    if T is maps.Set(str) {
+        out: maps.Set(str) = members(from)?
+        return Ok(out)
+    }
+    if T is maps.Set(int) {
+        out: maps.Set(int) = members(from)?
+        return Ok(out)
+    }
+    if @(T.variants.len() != 1) { @panic("an answer cannot be read as {T.name}") }
+    record_of(from)
+}
+table(K: Eq, V) := (from: &value.Value) -> Result(maps.Map(K, V), str) {
+    Some(all) := pairs(from) else => return Err(wanted("a map", from))
+    mut out: maps.Map(K, V) = maps.Map.new()
+    for pair in &all {
+        (key, held) := pair
+        name: K = decode(key)?
+        one: V = decode(held)?
+        out.set!(&name, one)
+    }
+    Ok(out)
+}
+members(I: Eq) := (from: &value.Value) -> Result(maps.Set(I), str) {
+    Some(all) := items(from) else => return Err(wanted("a set", from))
+    mut out: maps.Set(I) = maps.Set.new()
+    for member in &all {
+        one: I = decode(member)?
+        _ = out.push!(&one)
+    }
+    Ok(out)
+}
+whole(T: Integer) := (text: &str) -> Result(T, str) {
+    Some(n) := int.parse(text) else => {
+        // Beyond `int`, which only `u64` holds.
+        if T is u64 and u64.parse(text) is Some(big) { return Ok(big) }
+        return Err("expected an integer, found a string that is none")
+    }
+    T.from(n).ok_or("a number that `{T.name}` does not hold")
+}
+// A tuple by the places of a list, or a record by the names of a map.
+record_of(T) := (from: &value.Value) -> Result(T, str) {
+    for v in @T.variants {
+        if @v.sealed { @panic("{T.name} has private fields") }
+        mut by_name := False
+        for f in @v.fields { if @(f.name != "") { by_name = True } }
+        mut all: List(value.Value) = []
+        mut named: List((str, value.Value)) = []
+        if by_name {
+            Some(found) := pairs(from) else => return Err(wanted("a map", from))
+            for pair in &found {
+                (key, held) := pair
+                named.push!((decode(key)?, held.copy()))
+            }
+        } else {
+            Some(found) := items(from) else => return Err(wanted("a list", from))
+            if found.len() != @v.fields.len() {
+                return Err("expected a list of {@v.fields.len()}, found {found.len()}")
+            }
+            all = found
+        }
+        mut at := 0
+        mut taken := 0
+        out := v.new(for f in @v.fields {
+            @(f.name == "") => {
+                at += 1
+                decode(&all[at - 1])?
+            }
+            key := @record.name(f.attr(), f.name)
+            find(&named, &key) is {
+                Some(place) => {
+                    taken += 1
+                    (_, held) := &named[place]
+                    decode(held).map_err((why) { "field `{key}`: {why}" })?
+                }
+                None => record.default(f.default()) is {
+                    Some(other) => other
+                    None => absent().ok_or("no member for the field `{key}` of {T.name}")?
+                }
+            }
+        })
+        if by_name and taken != named.len() and not @(T.attr() is Some(record.Ignored)) {
+            return Err(
+                "a member that no field of {T.name} takes: add one, or mark the type `@redis.Unknown.Ignored`"
+            )
+        }
+        return Ok(out)
+    }
+    panic("a type has a variant")
+}
+find := (all: &List((str, value.Value)), key: &str) -> Option(int) {
+    for i in 0..all.len() {
+        (name, _) := &all[i]
+        if name == key { return Some(i) }
+    }
+    None
+}
+// What a field gets that has no member: `None` for an `Option`, and nothing for the others.
+absent(F) := () -> Option(F) {
+    F is Option(I) => Some(None)
+    None
+}
+
+read(T) := (from: value.Value) -> T {
+    got: Result(T, str) = decode(&from)
+    got.expect("it fits")
+}
+Person := (name: str, age: int, nick: Option(str), tries: int = 3)
+
+test "answers as types" {
+    ann: value.Value = .Map([(.Text("name"), .Text("ann")), (.Text("age"), .Text("41"))])
+    read(ann.copy()) == Person("ann", 41, None, 3)
+    // RESP2 sends a hash as names and values in turns.
+    flat: value.Value = .Array([.Text("age"), .Int(41), .Text("name"), .Text("ann")])
+    read(flat) == Person("ann", 41, None, 3)
+    read(.Text("12")) == u8(12) and read(.Text("18446744073709551615")) == u64.max()
+    read(.Text("OK")) and not read(.Null)
+    nothing: Option(int) = read(.Null)
+    nothing == None and read(.Text("inf")) == 1.0 / 0.0
+    read(.Array([.Text("a"), .Double(1.5), .Text("b"), .Int(2)])) == [("a", 1.5), ("b", 2.0)]
+    read(.Array([.Array([.Text("a"), .Double(1.5)])])) == [("a", 1.5)]
+    read(.Array([.Int(1), .Text("two")])) == (1, "two")
+    read(.Set([.Text("a")])) == maps.Set.from(&["a"])
+}
+test "what does not fit is said without what it is" {
+    why_int(.Text("hunter2")) == "expected an integer, found a string that is none"
+    why_int(.Array([.Text("hunter2")])) == "expected an integer, found a list of 1"
+    why_person(
+        .Map([(.Text("hunter2"), .Text("x")), (.Text("name"), .Text("a")), (.Text("age"), .Int(1))])
+    ).has(
+        "a member that no field of Person takes"
+    )
+    not why_person(.Map([(.Text("age"), .Text("hunter2"))])).has("hunter2")
+}
+why_int := (from: value.Value) -> str {
+    got: Result(int, str) = decode(&from)
+    got is { Ok(_) => "taken", Err(said) => said }
+}
+why_person := (from: value.Value) -> str {
+    got: Result(Person, str) = decode(&from)
+    got is { Ok(_) => "taken", Err(said) => said }
+}
