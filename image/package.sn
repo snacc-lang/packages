@@ -70,7 +70,7 @@ Animation(P: pixels.Pixel) {
         mut stills: List(gif.Still) = []
         step := 10 * time.millisecond
         for frame in &self.frames {
-            stills.push!(gif.Still(sheet.of(&frame.picture), (frame.delay + step / 2) / step))
+            stills.push(gif.Still(sheet.of(&frame.picture), (frame.delay + step / 2) / step))
         }
         gif.write(&stills, self.loops.copy(), &comments)
     }
@@ -99,7 +99,7 @@ pub parse(P: pixels.Pixel) := (src: &List(u8), limits: problem.Limits = problem.
             read := gif.read(src, &limits, True)?
             gif.Read(stills, ..) := read
             mut all := stills
-            Ok(all.swap_remove!(0).sheet.picture())
+            Ok(all.swap_remove(0).sheet.picture())
         }
         Qoi => qoi.read(src, &limits)
         Bmp => Ok(bmp.read(src, &limits)?.picture())
@@ -117,7 +117,7 @@ pub parse_frames(P: pixels.Pixel) := (
         mut frames: List(Frame(P)) = []
         for still in &read.stills {
             delay := still.delay * 10 * time.millisecond
-            frames.push!(Frame(still.sheet.picture(), delay))
+            frames.push(Frame(still.sheet.picture(), delay))
         }
         return Ok(Animation(frames, read.loops.copy()))
     }

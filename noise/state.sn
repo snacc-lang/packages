@@ -59,11 +59,11 @@ pub(session, handshake) Keyed := (cipher: Cipher, with: Aead, key: keys.Key(32),
         mut out: List(u8) = [0, 0, 0, 0]
         for i in 0..8 {
             by := { self.cipher == ChaCha20 => i, 7 - i }
-            out.push!(u8.truncate(bits.shr(number, 8 * by)))
+            out.push(u8.truncate(bits.shr(number, 8 * by)))
         }
         out
     }
-    pub(session, handshake) seal! := (
+    pub(session, handshake) seal := (
         &mut self
         message: &List(u8)
         associated: &List(u8)
@@ -72,7 +72,7 @@ pub(session, handshake) Keyed := (cipher: Cipher, with: Aead, key: keys.Key(32),
         self.count += 1
         out
     }
-    pub(session, handshake) open! := (
+    pub(session, handshake) open := (
         &mut self
         sealed: &List(u8)
         associated: &List(u8)
@@ -82,7 +82,7 @@ pub(session, handshake) Keyed := (cipher: Cipher, with: Aead, key: keys.Key(32),
         Ok(out)
     }
     // 11.3: what the largest number makes of 32 zeros.
-    pub(session, handshake) rekey! := (&mut self) {
+    pub(session, handshake) rekey := (&mut self) {
         all := Secret.from(self.with.seal(&self.nonce(-1), &List.repeat(0, 32), &[]))
         next := Keyed.new(self.cipher.copy(), part(all.reveal(), 0))
         count := self.count
@@ -101,30 +101,30 @@ pub(handshake) State := (
     pub(handshake) new := (cipher: Cipher, name: &str) -> State {
         mut hash := name.bytes()
         if hash.len() > 32 { hash = sha2.sha256(&hash).bytes() }
-        while hash.len() < 32 { hash.push!(0) }
+        while hash.len() < 32 { hash.push(0) }
         State(cipher, keys.Key.from(&hash).expect("32 bytes"), hash, None)
     }
-    pub(handshake) mix! := (&mut self, bytes: &List(u8)) {
+    pub(handshake) mix := (&mut self, bytes: &List(u8)) {
         mut sum := sha2.Sha256.new()
-        sum.push!(&self.hash)
-        sum.push!(bytes)
+        sum.push(&self.hash)
+        sum.push(bytes)
         self.hash = sum.finish().bytes()
     }
     // A key that both had before, 9.2.
-    pub(handshake) share! := (&mut self, key: &keys.Key(32)) {
+    pub(handshake) share := (&mut self, key: &keys.Key(32)) {
         all: keys.Key(96) = hkdf.of(sha2.Sha256.new, key.reveal(), self.chain.reveal(), &[])
         self.chain = part(all.reveal(), 0)
-        self.mix!(part(all.reveal(), 32).reveal())
+        self.mix(part(all.reveal(), 32).reveal())
         self.keyed = Some(Keyed.new(self.cipher.copy(), part(all.reveal(), 64)))
     }
-    pub(handshake) agree! := (&mut self, secret: &keys.Key(32)) {
+    pub(handshake) agree := (&mut self, secret: &keys.Key(32)) {
         both: keys.Key(64) = hkdf.of(sha2.Sha256.new, secret.reveal(), self.chain.reveal(), &[])
         (chain, key) := halves(&both)
         self.chain = chain
         self.keyed = Some(Keyed.new(self.cipher.copy(), key))
     }
     // Wipes the keys. The hash stays: it is no secret.
-    pub(handshake) forget! := (&mut self) {
+    pub(handshake) forget := (&mut self) {
         self.chain = keys.Key.from(&List.repeat(0, 32)).expect("32 bytes")
         self.keyed = None
     }
@@ -134,20 +134,20 @@ pub(handshake) State := (
         (first, second) := halves(&both)
         (Keyed.new(self.cipher.copy(), first), Keyed.new(self.cipher.copy(), second))
     }
-    pub(handshake) seal! := (&mut self, message: &List(u8)) -> List(u8) {
+    pub(handshake) seal := (&mut self, message: &List(u8)) -> List(u8) {
         out := &mut self.keyed is {
-            Some(it) => it.seal!(message, &self.hash)
+            Some(it) => it.seal(message, &self.hash)
             None => message.copy()
         }
-        self.mix!(&out)
+        self.mix(&out)
         out
     }
-    pub(handshake) open! := (&mut self, sealed: &List(u8)) -> Result(List(u8), Error) {
+    pub(handshake) open := (&mut self, sealed: &List(u8)) -> Result(List(u8), Error) {
         out := &mut self.keyed is {
-            Some(it) => it.open!(sealed, &self.hash)?
+            Some(it) => it.open(sealed, &self.hash)?
             None => sealed.copy()
         }
-        self.mix!(sealed)
+        self.mix(sealed)
         Ok(out)
     }
 }

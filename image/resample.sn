@@ -124,7 +124,7 @@ Loader(P: Pixel) {
         Loader(from, decoder, colors, layout.alpha, words, columns)
     }
     // Row `y` of the picture as lane `lane`.
-    load! := (&mut self, y: int, lane: int) {
+    load := (&mut self, y: int, lane: int) {
         width := self.from.width
         plain := self.words.len() > 0
         if plain { sheet.words(&self.from.pixels, y * width, width, &mut self.words) }
@@ -163,14 +163,14 @@ pub resampled(P: Pixel) := (
     parts := numbers.clamp(cores, 1, height)
     parts == 1 => Picture(width, height, part(from, &decoder, across, vertical, curve, 0, height))
     mut ranges: List((int, int)) = []
-    for i in 0..parts { ranges.push!((i * height / parts, (i + 1) * height / parts)) }
+    for i in 0..parts { ranges.push((i * height / parts, (i + 1) * height / parts)) }
     made := parallel.map(&ranges, (range) {
         (first, end) := range
         part(from, &decoder, across, vertical, curve, first, end)
     })
     mut out: List(P) = []
-    out.reserve!(width * height)
-    for one in &made { out.extend!(one) }
+    out.reserve(width * height)
+    for one in &made { out.extend(one) }
     Picture(width, height, out)
 }
 
@@ -203,14 +203,14 @@ part(P: Pixel) := (
     mut shown: List(u16) = List.repeat(0, stride)
     mut scratch := light.Scratch.new(stride)
     mut out: List(P) = []
-    out.reserve!(width * (end - first))
+    out.reserve(width * (end - first))
     mut loaded := vertical.first[first] / rows * rows
     for y in first..end {
         begin := vertical.start[y]
         count := vertical.start[y + 1] - begin
         while loaded < vertical.first[y] + count {
             for lane in 0..numbers.min(rows, from.height - loaded) {
-                loader.load!(loaded + lane, lane)
+                loader.load(loaded + lane, lane)
             }
             for c in 0..channels {
                 along(&loader.columns[c], across, &mut columns)
@@ -219,7 +219,7 @@ part(P: Pixel) := (
             loaded += rows
         }
         mut starts: List(int) = []
-        for i in 0..count { starts.push!(((vertical.first[y] + i) % kept) * stride) }
+        for i in 0..count { starts.push(((vertical.first[y] + i) % kept) * stride) }
         for c in 0..channels {
             down(&ring[c], &starts, &vertical.all, begin, width, &mut sums[c])
         }
@@ -231,11 +231,11 @@ part(P: Pixel) := (
         }
         for c in 0..loader.colors {
             by := { loader.alpha => &sums[channels - 1], &alphas }
-            scratch.samples!(&sums[c], by, width, curve, &mut line[c])
+            scratch.samples(&sums[c], by, width, curve, &mut line[c])
         }
         last := loader.colors - 1
         for x in 0..width {
-            out.push!(P.of(Rgba(line[0][x], line[last / 2][x], line[last][x], shown[x])))
+            out.push(P.of(Rgba(line[0][x], line[last / 2][x], line[last][x], shown[x])))
         }
     }
     out

@@ -88,12 +88,12 @@ pub(engine) Row := (id: int, name: str, seen: List(Option(int)), owed: big.Decim
 
 test "cut anywhere, it is an error and no more" {
     mut all := bytes_of(&greeting)
-    all.extend!(&bytes_of(&prepared_answer))
-    all.extend!(&bytes_of(&run_answer))
+    all.extend(&bytes_of(&prepared_answer))
+    all.extend(&bytes_of(&run_answer))
     for end in 0..all.len() {
         mut server := wired(&all.slice(0, end), 4096)
-        if server.begin_session!(&login()) is Ok(_) {
-            rows: Result(List(Row), errors.Error) = server.all!(&sql, &7)
+        if server.begin_session(&login()) is Ok(_) {
+            rows: Result(List(Row), errors.Error) = server.all(&sql, &7)
             rows is Err(_)
         }
     }
@@ -104,14 +104,14 @@ message := (tag: u8, body: &str) -> List(u8) {
     content := hex.parse(body).expect("hex")
     size := content.len() + 4
     mut out := [tag, 0, 0, u8(size / 256), u8(size % 256)]
-    out.extend!(&content)
+    out.extend(&content)
     out
 }
 said := (messages: List(List(u8)), login: &startup.Login) -> str {
     mut all: List(u8) = []
-    for one in &messages { all.extend!(one) }
+    for one in &messages { all.extend(one) }
     mut server := wired(&all, 4096)
-    server.begin_session!(login) is { Ok(_) => "in", Err(why) => why.str() }
+    server.begin_session(login) is { Ok(_) => "in", Err(why) => why.str() }
 }
 test "what a server may not say at the start" {
     ok := () -> List(u8) { message('R', "00000000") }
@@ -145,10 +145,10 @@ test "what a server may not say at the start" {
 test "what a server may not answer to a statement" {
     answered := (parts: List(List(u8))) -> str {
         mut all: List(u8) = []
-        for one in &parts { all.extend!(one) }
+        for one in &parts { all.extend(one) }
         mut server := wired(&all, 4096)
         server.status = 'I'
-        rows: Result(List(int), errors.Error) = server.all!("q", &())
+        rows: Result(List(int), errors.Error) = server.all("q", &())
         rows is { Ok(_) => "rows", Err(why) => why.str() }
     }
     parsed := () -> List(u8) { message('1', "") }
@@ -163,7 +163,7 @@ test "what a server may not answer to a statement" {
     head := () -> List(List(u8)) { [parsed(), takes_none(), described(), ready(), bound()] }
     then := (more: List(List(u8))) -> str {
         mut all := head()
-        all.extend!(&more)
+        all.extend(&more)
         answered(all)
     }
     then([message('D', "00010000000400000005"), done(), ready()]) == "rows"
@@ -180,17 +180,17 @@ test "what a server may not answer to a statement" {
     answered([message('Z', "49"), message('Z', "49")]).has("")
     // Ready, when nobody asked.
     mut idle := wired(&message('Z', "49"), 4096)
-    idle.next!() is Err(_) and idle.broken is Some(_)
+    idle.next() is Err(_) and idle.broken is Some(_)
 }
 test "notifications are kept, and not without end" {
     mut all: List(u8) = []
-    for _ in 0..5 { all.extend!(&message('A', "000000016300 7800".replace(" ", ""))) }
+    for _ in 0..5 { all.extend(&message('A', "000000016300 7800".replace(" ", ""))) }
     mut server := wired(&all, 4096)
-    server.next!() is Err(_)
+    server.next() is Err(_)
     server.lost == 2 and server.notes.len() == 3
-    server.notified_within!(None) is Err(Missed(2))
+    server.notified_within(None) is Err(Missed(2))
     for _ in 0..3 {
-        server.notified_within!(None) is Ok(Some(one)) and one.channel == "c" and one.payload == "x"
+        server.notified_within(None) is Ok(Some(one)) and one.channel == "c" and one.payload == "x"
     }
 }
 
@@ -198,34 +198,34 @@ test "notifications are kept, and not without end" {
 built := (tags: &str, chosen: &List((u8, List(u8)))) -> List(u8) {
     mut out: List(u8) = []
     for (pick, body) in chosen {
-        out.push!(tags[int(pick) % tags.len()])
+        out.push(tags[int(pick) % tags.len()])
         size := body.len() % 60_000 + 4
-        out.extend!(&[0, 0, u8(size / 256), u8(size % 256)])
-        out.extend!(&body.slice(0, size - 4))
+        out.extend(&[0, 0, u8(size / 256), u8(size % 256)])
+        out.extend(&body.slice(0, size - 4))
     }
     out
 }
 // Every way through a session. That it comes back is all that is asked.
 fed := (bytes: &List(u8)) -> bool {
     mut first := wired(bytes, 4096)
-    _ = first.begin_session!(&signing_in())
+    _ = first.begin_session(&signing_in())
     mut rows := wired(bytes, 4096)
-    got: Result(List(value.Value), errors.Error) = rows.all!("q", &())
+    got: Result(List(value.Value), errors.Error) = rows.all("q", &())
     _ = got
     mut typed := wired(bytes, 4096)
-    records: Result(List((List(Option(str)), big.Decimal)), errors.Error) = typed.all!("q", &1)
+    records: Result(List((List(Option(str)), big.Decimal)), errors.Error) = typed.all("q", &1)
     _ = records
     mut changed := wired(bytes, 4096)
-    _ = changed.exec!("q", &("a", 2, True))
+    _ = changed.exec("q", &("a", 2, True))
     mut script := wired(bytes, 4096)
-    _ = script.simple!(&"q")
+    _ = script.simple(&"q")
     mut out := wired(bytes, 4096)
     sink := testing.output(most = 100)
-    _ = out.copy_out!("q", &sink)
+    _ = out.copy_out("q", &sink)
     mut into := wired(bytes, 4096)
-    _ = into.copy_in!("q", &testing.input("1"))
+    _ = into.copy_in("q", &testing.input("1"))
     mut notes := wired(bytes, 4096)
-    for _ in 0..10 { _ = notes.notified_within!(None) }
+    for _ in 0..10 { _ = notes.notified_within(None) }
     True
 }
 test "any messages" {
@@ -239,31 +239,31 @@ test "any rows" {
         (it: &(u32, List(u8), bool)) {
             (oid, body, many) := it
             mut all: List(u8) = []
-            all.extend!(&message('1', ""))
-            all.extend!(&message('t', "0000"))
+            all.extend(&message('1', ""))
+            all.extend(&message('t', "0000"))
             // One column, of a type out of those that are read by their bytes.
             oids := [
                 16, 17, 20, 21, 23, 25, 700, 701, 1082, 1184, 1700, 2950, 3802, 1007, 1009, 3807
             ]
             mut column: List(u8) = [0, 1, 97, 0, 0, 0, 0, 0, 0, 0]
             kind := oids[int(oid) % oids.len()]
-            column.extend!(&[0, 0, u8(kind / 256), u8(kind % 256), 0, 0, 0, 0, 0, 0, 0, 0])
-            all.extend!(&built("T", &[(0, column)]))
-            all.extend!(&message('Z', "49"))
-            all.extend!(&message('2', ""))
+            column.extend(&[0, 0, u8(kind / 256), u8(kind % 256), 0, 0, 0, 0, 0, 0, 0, 0])
+            all.extend(&built("T", &[(0, column)]))
+            all.extend(&message('Z', "49"))
+            all.extend(&message('2', ""))
             mut row: List(u8) = [0, 1]
             size := body.len() % 1_000
-            row.extend!(&[0, 0, u8(size / 256), u8(size % 256)])
-            row.extend!(&body.slice(0, size))
-            all.extend!(&built("D", &[(0, row)]))
-            all.extend!(&message('C', "00"))
-            all.extend!(&message('Z', "49"))
+            row.extend(&[0, 0, u8(size / 256), u8(size % 256)])
+            row.extend(&body.slice(0, size))
+            all.extend(&built("D", &[(0, row)]))
+            all.extend(&message('C', "00"))
+            all.extend(&message('Z', "49"))
             mut server := wired(&all, 4096)
             if many {
-                got: Result(List(List(Option(int))), errors.Error) = server.all!("q", &())
+                got: Result(List(List(Option(int))), errors.Error) = server.all("q", &())
                 _ = got
             } else {
-                got: Result(List(value.Value), errors.Error) = server.all!("q", &())
+                got: Result(List(value.Value), errors.Error) = server.all("q", &())
                 _ = got
             }
             True

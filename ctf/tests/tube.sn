@@ -15,37 +15,37 @@ test "until a mark, and nothing is lost" {
     (here, there) := testing.pipe()
     mut one := ctf.over(here, short)
     say(&there, "name: age: ")?
-    one.until!(": ")? == "name"
+    one.until(": ")? == "name"
     one.held() == "age: "
-    one.until!("> ") == Err(ctf.Error.TimedOut(ctf.Wanted.Mark("> "), time.microsecond, "age: "))
-    one.until!(": ")? == "age"
+    one.until("> ") == Err(ctf.Error.TimedOut(ctf.Wanted.Mark("> "), time.microsecond, "age: "))
+    one.until(": ")? == "age"
     // A mark in two pieces.
     say(&there, "a=")?
-    one.until!("==") is Err(_)
+    one.until("==") is Err(_)
     say(&there, "=b")?
-    one.until!("==")? == "a" and one.read!()? == "b"
-    one.read!() == Err(ctf.Error.TimedOut(.Anything, time.microsecond, ""))
+    one.until("==")? == "a" and one.read()? == "b"
+    one.read() == Err(ctf.Error.TimedOut(.Anything, time.microsecond, ""))
 }
 test "lines" {
     (here, there) := testing.pipe()
     mut one := ctf.over(here, short)
     say(&there, "one\r\n\ntwo")?
-    one.line!()? == "one" and one.line!()? == ""
-    one.line!() is Err(why) and why.str() == "waited 1000 ns for \"\\n\", and this came: \"two\""
+    one.line()? == "one" and one.line()? == ""
+    one.line() is Err(why) and why.str() == "waited 1000 ns for \"\\n\", and this came: \"two\""
     there.shutdown()?
-    one.line!() is Err(why) and why.str() == "it ended before \"\\n\", and this came: \"two\""
-    one.rest!()? == "two" and one.rest!()? == ""
+    one.line() is Err(why) and why.str() == "it ended before \"\\n\", and this came: \"two\""
+    one.rest()? == "two" and one.rest()? == ""
     one.options.newline = ";"
-    one.send_line!("x")?
+    one.send_line("x")?
     there.read(9)? == "x;".bytes()
 }
 test "so many bytes" {
     (here, there) := testing.pipe()
     mut one := ctf.over(here, short)
     say(&there, "abcdef")?
-    one.exact!(4)? == "abcd" and one.exact!(0)? == ""
-    one.exact!(3) == Err(ctf.Error.TimedOut(.Bytes(3), time.microsecond, "ef"))
-    one.drain!(time.microsecond)? == "ef" and one.drain!(time.microsecond)? == ""
+    one.exact(4)? == "abcd" and one.exact(0)? == ""
+    one.exact(3) == Err(ctf.Error.TimedOut(.Bytes(3), time.microsecond, "ef"))
+    one.drain(time.microsecond)? == "ef" and one.drain(time.microsecond)? == ""
 }
 number := regex.new("is (?<sign>-)?(?<digits>\\d+)\\.")
 test "a pattern, however the bytes come" {
@@ -56,38 +56,38 @@ test "a pattern, however the bytes come" {
         mut found: List(ctf.Found) = []
         for piece in &src.bytes().chunks(size) {
             there.write(piece)?
-            if one.find!(&number) is Ok(it) { found.push!(it) }
+            if one.find(&number) is Ok(it) { found.push(it) }
         }
-        if one.find!(&number) is Ok(it) { found.push!(it) }
+        if one.find(&number) is Ok(it) { found.push(it) }
         found.map((it) { it.before }) == ["the key ", " and "]
         found[0].named("digits") == Some("42") and found[0].get(0) == Some("is 42.")
         found[0].named("sign") == None and found[0].get(9) == None and found[0].named("x") == None
         found[1].get(2) == Some("7")
-        one.find!(&number) is Err(_)
+        one.find(&number) is Err(_)
     }
     // The shortest start of what came in which it is found.
     (here, there) := testing.pipe()
     mut one := ctf.over(here, short)
     say(&there, "1234")?
-    one.find!(&regex.new("\\d+"))?.get(0) == Some("1") and one.held() == "234"
+    one.find(&regex.new("\\d+"))?.get(0) == Some("1") and one.held() == "234"
 }
 test "a prompt and its answer" {
     (here, there) := testing.pipe()
     mut one := ctf.over(here, short)
     say(&there, "hi\n> ")?
-    one.send_line!("go", after = "> ")?
+    one.send_line("go", after = "> ")?
     there.read(9)? == "go\n".bytes()
-    one.send!([u8(1), u8(2)], after = "> ") is Err(_)
+    one.send([u8(1), u8(2)], after = "> ") is Err(_)
     there.set_timeout(Some(1), None)?
     there.read(9) is Err(_)
-    one.send!(u32(1))?
+    one.send(u32(1))?
     there.read(9)? == [1, 0, 0, 0]
     name := "  a name "
-    one.send!(name.trim())?
+    one.send(name.trim())?
     there.read(9)? == "a name".bytes()
-    one.finish!()?
+    one.finish()?
     there.read(9)? == []
-    one.status!() is Err(_)
+    one.status() is Err(_)
 }
 test "more than anybody wants" {
     (here, there) := testing.pipe()
@@ -95,15 +95,15 @@ test "more than anybody wants" {
     options.most = 4
     mut one := ctf.over(here, options)
     say(&there, "abcdef")?
-    one.until!("x") == Err(ctf.Error.TooMuch(.Mark("x"), 6, "abcdef"))
-    one.until!("c")? == "ab"
+    one.until("x") == Err(ctf.Error.TooMuch(.Mark("x"), 6, "abcdef"))
+    one.until("c")? == "ab"
 }
 test "much in small pieces" {
     (here, there) := testing.pipe(most = 1024 * 1024)
     mut one := ctf.over(here, short)
     there.write(&"line\n".repeat(50_000).bytes())?
     mut count := 0
-    while one.line!() is Ok(line) { if line == "line" { count += 1 } }
+    while one.line() is Ok(line) { if line == "line" { count += 1 } }
     count == 50_000
 }
 test "over to who sits at the terminal" {
@@ -114,10 +114,10 @@ test "over to who sits at the terminal" {
         say(&there, "$ out")?
         there.shutdown()?
         mut one := ctf.over(here, short)
-        one.until!(" ")? == "$"
-        one.interactive!(&testing.input("id\n"), &output, &run.tasks)? == ()
+        one.until(" ")? == "$"
+        one.interactive(&testing.input("id\n"), &output, &run.tasks)? == ()
         output.str() == "out"
         there.read(9)?.len() <= 3
-        one.rest!()? == ""
+        one.rest()? == ""
     }
 }

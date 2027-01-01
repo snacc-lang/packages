@@ -33,7 +33,7 @@ pub Features := (
                 }
                 "AUTH" => {
                     for j in 1..words.len() {
-                        if not out.auth.has(&words[j]) { out.auth.push!(words[j].copy()) }
+                        if not out.auth.has(&words[j]) { out.auth.push(words[j].copy()) }
                     }
                 }
                 _ => { }

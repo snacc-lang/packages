@@ -27,11 +27,11 @@ pub Gauge := (
         tail := { self.label == "" => 0, wide(&self.label) + 1 }
         room := numbers.max(area.width - tail, 0)
         done := layout.bar(self.part, self.whole, room, ascii = frame.ascii)
-        used := frame.write!(area.x, area.y, &done, self.style, room)
+        used := frame.write(area.x, area.y, &done, self.style, room)
         left := { frame.ascii => "-", "─" }.repeat(room - used)
-        _ = frame.write!(area.x + used, area.y, &left, self.rest)
+        _ = frame.write(area.x + used, area.y, &left, self.rest)
         if tail > 0 {
-            _ = frame.write!(area.x + room + 1, area.y, &self.label, most = area.width - room - 1)
+            _ = frame.write(area.x + room + 1, area.y, &self.label, most = area.width - room - 1)
         }
     }
 }

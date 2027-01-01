@@ -80,7 +80,7 @@ pub read := (src: &source.Source) -> Result(Layout, source.Error) {
     programs := src.count(src.place(32, 28), src.step(), header)?
     mut segments: List(Segment) = []
     for at in &src.table(programs, small(56, 44)?, small(54, 42)?, "the table of segments")? {
-        segments.push!(segment(src, at)?)
+        segments.push(segment(src, at)?)
     }
     Ok(Layout(Cpu.from(machine), moves, entry, segments, sections(src)?))
 }
@@ -114,7 +114,7 @@ sections := (src: &source.Source) -> Result(List(Section), source.Error) {
     for at in &places {
         flags := src.count(at + 8, src.step(), what)?
         name := texts + src.count(at, 4, what)?
-        out.push!(Section(
+        out.push(Section(
             src.text(name, "the name of a section")?
             src.wide_word(at + src.place(16, 12), what)?
             src.count(at + src.place(24, 16), src.step(), what)?

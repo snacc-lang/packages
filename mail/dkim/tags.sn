@@ -14,7 +14,7 @@ pub Tags := (all: List((str, str))) {
             (name, value) := part.cut("=")?
             plain := name.trim().copy()
             for (other, _) in &out { if other == plain { return None } }
-            out.push!((plain, value.trim().copy()))
+            out.push((plain, value.trim().copy()))
             if out.len() > 50 { return None }
         }
         Some(Tags(out))

@@ -60,8 +60,8 @@ windows := [
 ]
 by_table := (bytes: &List(u8), code: (u8) -> int) -> (str, bool) {
     mut out: List(u8) = []
-    out.reserve!(bytes.len())
-    for c in bytes { if c < 0x80 { out.push!(c) } else { _ = out.push_rune!(code(c)) } }
+    out.reserve(bytes.len())
+    for c in bytes { if c < 0x80 { out.push(c) } else { _ = out.push_rune(code(c)) } }
     (str.from(&out), False)
 }
 // What stands for what is broken: U+FFFD.
@@ -71,7 +71,7 @@ pub mended := (text: str) -> (str, bool) {
     text.is_utf8() => (text, False)
     mut out: List(u8) = []
     for one in text.chars() {
-        if one.len() == 1 and one[0] >= 0x80 { out.push_str!(broken) } else { out.push_str!(one) }
+        if one.len() == 1 and one[0] >= 0x80 { out.push_str(broken) } else { out.push_str(one) }
     }
     (str.from(&out), True)
 }

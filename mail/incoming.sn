@@ -36,7 +36,7 @@ pub Incoming := (
     // Every part that is a file, or a message of its own, but no picture of a page.
     pub files := (&self) -> List(&Part) {
         mut out: List(&Part) = []
-        for one in self.part.leaves() { if one.is_file() { out.push!(one) } }
+        for one in self.part.leaves() { if one.is_file() { out.push(one) } }
         out
     }
     // The part with this `Content-ID`, for a `cid:` of the page.
@@ -115,11 +115,11 @@ pub Part := (
     pub leaves := (&self) -> List(&Part) {
         mut out: List(&Part) = []
         mut left := [self]
-        while left.pop!() is Some(one) {
+        while left.pop() is Some(one) {
             if one.content is Parts(all) {
-                for i in (0..all.len()).rev() { left.push!(&all[i]) }
+                for i in (0..all.len()).rev() { left.push(&all[i]) }
             } else {
-                out.push!(one)
+                out.push(one)
             }
         }
         out

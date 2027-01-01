@@ -41,7 +41,7 @@ File := (@json.Key("testGroups") groups: List(Group)) {
         for group in &self.groups {
             these := keys(group)
             for one in &group.tests {
-                if held(&these, &one.jws) != (one.result == "valid") { out.push!(one.id) }
+                if held(&these, &one.jws) != (one.result == "valid") { out.push(one.id) }
             }
         }
         out

@@ -56,7 +56,7 @@ Element {
         mut out: List(&Element) = []
         for node in &self.nodes {
             node is {
-                Element(child) and child.name.matches(local, ns) => out.push!(&child)
+                Element(child) and child.name.matches(local, ns) => out.push(&child)
                 _ => ()
             }
         }
@@ -67,7 +67,7 @@ Element {
         mut out: List(&Element) = []
         for node in &self.nodes {
             node is {
-                Element(child) => out.push!(&child)
+                Element(child) => out.push(&child)
                 _ => ()
             }
         }
@@ -83,14 +83,14 @@ Element {
         for node in &self.nodes {
             node is {
                 Element(child) => child.gather(out)
-                Text(text) => out.push_str!(&text)
+                Text(text) => out.push_str(&text)
                 _ => ()
             }
         }
     }
 
     // Gives an attribute this value, whether it was there or not.
-    pub set! := (&mut self, local: &str, value: &str, ns: str = "", prefix: str = "") {
+    pub set := (&mut self, local: &str, value: &str, ns: str = "", prefix: str = "") {
         for one in &mut self.attributes {
             if one.name.matches(local, ns) {
                 one.value = value.copy()
@@ -98,10 +98,10 @@ Element {
             }
         }
         called := name.Name(local.copy(), ns.copy(), prefix.copy())
-        self.attributes.push!(name.Attribute(called, value.copy()))
+        self.attributes.push(name.Attribute(called, value.copy()))
     }
     // Puts an element at the end.
-    pub push! := (&mut self, child: Element) { self.nodes.push!(Node.Element(child)) }
+    pub push := (&mut self, child: Element) { self.nodes.push(Node.Element(child)) }
     // Puts text at the end.
-    pub push_text! := (&mut self, text: &str) { self.nodes.push!(Node.Text(text.copy())) }
+    pub push_text := (&mut self, text: &str) { self.nodes.push(Node.Text(text.copy())) }
 }

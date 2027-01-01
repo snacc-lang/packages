@@ -8,39 +8,39 @@ pub Cursor := (src: &List(u8), at: int, kind: Kind) {
     }
     pub broken := (&self, what: str) -> Error { self.fail(Broken(what)) }
     // Goes on by so many bytes, and gives where they began.
-    pub take! := (&mut self, count: int, what: str) -> Result(int, Error) {
+    pub take := (&mut self, count: int, what: str) -> Result(int, Error) {
         count < 0 or count > self.left() => Err(self.fail(.Truncated(what)))
         start := self.at
         self.at += count
         Ok(start)
     }
-    pub byte! := (&mut self, what: str) -> Result(int, Error) {
-        at := self.take!(1, what)?
+    pub byte := (&mut self, what: str) -> Result(int, Error) {
+        at := self.take(1, what)?
         Ok(int(self.src[at]))
     }
-    pub be16! := (&mut self, what: str) -> Result(int, Error) {
-        at := self.take!(2, what)?
+    pub be16 := (&mut self, what: str) -> Result(int, Error) {
+        at := self.take(2, what)?
         Ok(int(self.src[at]) * 256 + int(self.src[at + 1]))
     }
-    pub be32! := (&mut self, what: str) -> Result(int, Error) {
-        high := self.be16!(what)?
-        low := self.be16!(what)?
+    pub be32 := (&mut self, what: str) -> Result(int, Error) {
+        high := self.be16(what)?
+        low := self.be16(what)?
         Ok(high * 65_536 + low)
     }
-    pub le16! := (&mut self, what: str) -> Result(int, Error) {
-        at := self.take!(2, what)?
+    pub le16 := (&mut self, what: str) -> Result(int, Error) {
+        at := self.take(2, what)?
         Ok(int(self.src[at]) + int(self.src[at + 1]) * 256)
     }
-    pub le32! := (&mut self, what: str) -> Result(int, Error) {
-        low := self.le16!(what)?
-        high := self.le16!(what)?
+    pub le32 := (&mut self, what: str) -> Result(int, Error) {
+        low := self.le16(what)?
+        high := self.le16(what)?
         Ok(high * 65_536 + low)
     }
 }
 
 pub be16 := (out: &mut List(u8), n: int) {
-    out.push!(u8.truncate(n / 256))
-    out.push!(u8.truncate(n))
+    out.push(u8.truncate(n / 256))
+    out.push(u8.truncate(n))
 }
 
 pub be32 := (out: &mut List(u8), n: int) {
@@ -49,8 +49,8 @@ pub be32 := (out: &mut List(u8), n: int) {
 }
 
 pub le16 := (out: &mut List(u8), n: int) {
-    out.push!(u8.truncate(n))
-    out.push!(u8.truncate(n / 256))
+    out.push(u8.truncate(n))
+    out.push(u8.truncate(n / 256))
 }
 
 pub le32 := (out: &mut List(u8), n: int) {

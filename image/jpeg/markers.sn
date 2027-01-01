@@ -22,13 +22,13 @@ pub File := (
 
 steps := (from: &mut cursor.Cursor, end: int, tables: &mut frame.Tables) -> Result((), Error) {
     while from.at < end {
-        head := from.byte!("`DQT`")?
+        head := from.byte("`DQT`")?
         wide := head / 16
         id := head % 16
         if wide > 1 or id > 3 { return Err(from.broken("a quantization table of no kind")) }
         mut table: List(i32) = List.repeat(i32(0), 64)
         for i in 0..64 {
-            value := { wide == 1 => from.be16!("`DQT`")?, from.byte!("`DQT`")? }
+            value := { wide == 1 => from.be16("`DQT`")?, from.byte("`DQT`")? }
             if value == 0 { return Err(from.broken("a quantization step of 0")) }
             table[int(format.zigzag[i])] = i32(value)
         }
@@ -39,14 +39,14 @@ steps := (from: &mut cursor.Cursor, end: int, tables: &mut frame.Tables) -> Resu
 
 codes := (from: &mut cursor.Cursor, end: int, tables: &mut frame.Tables) -> Result((), Error) {
     while from.at < end {
-        head := from.byte!("`DHT`")?
+        head := from.byte("`DHT`")?
         class := head / 16
         id := head % 16
         if class > 1 or id > 3 { return Err(from.broken("a Huffman table of no kind")) }
-        counts := from.take!(16, "`DHT`")?
+        counts := from.take(16, "`DHT`")?
         mut total := 0
         for i in 0..16 { total += int(from.src[counts + i]) }
-        symbols := from.take!(total, "`DHT`")?
+        symbols := from.take(total, "`DHT`")?
         lengths := format.Lengths(
             from.src.slice(counts, counts + 16)
             from.src.slice(symbols, symbols + total)
@@ -64,20 +64,20 @@ header := (
     progressive: bool
     limits: &Limits
 ) -> Result(frame.Frame, Error) {
-    precision := from.byte!("the frame header")?
+    precision := from.byte("the frame header")?
     precision != 8 => Err(from.fail(Unsupported("a JPEG of {precision} bits per sample")))
-    height := from.be16!("the frame header")?
-    width := from.be16!("the frame header")?
-    count := from.byte!("the frame header")?
+    height := from.be16("the frame header")?
+    width := from.be16("the frame header")?
+    count := from.byte("the frame header")?
     count != 1 and count != 3 =>
         Err(from.fail(Unsupported("a JPEG of {count} components, such as CMYK,")))
     // Coefficients, planes and the picture take at most this much for each pixel.
     limits.room(width, height, count * 4).map_err((why) { from.fail(why) })?
     mut out := frame.Frame(width, height, progressive, [], 1, 1, 0, 0)
     for _ in 0..count {
-        id := from.byte!("the frame header")?
-        sampling := from.byte!("the frame header")?
-        table := from.byte!("the frame header")?
+        id := from.byte("the frame header")?
+        sampling := from.byte("the frame header")?
+        table := from.byte("the frame header")?
         h := sampling / 16
         v := sampling % 16
         if h < 1 or h > 4 or v < 1 or v > 4 or table > 3 {
@@ -86,7 +86,7 @@ header := (
         for other in &out.parts {
             if other.id == id { return Err(from.broken("two components with the number {id}")) }
         }
-        out.parts.push!(
+        out.parts.push(
             frame.Component(id, h, v, table, 0, 0, 0, 0, 0, 0, [], [], [], False, 0)
         )
         out.h = numbers.max(out.h, h)
@@ -127,13 +127,13 @@ begin := (
     of: &mut frame.Frame
     tables: &frame.Tables
 ) -> Result(frame.Scan, Error) {
-    count := from.byte!("the scan header")?
+    count := from.byte("the scan header")?
     count < 1 or count > of.parts.len() => Err(from.broken("a scan of {count} components"))
     mut out := frame.Scan([], 0, 63, 0, 0)
     mut units := 0
     for _ in 0..count {
-        id := from.byte!("the scan header")?
-        table := from.byte!("the scan header")?
+        id := from.byte("the scan header")?
+        table := from.byte("the scan header")?
         mut found := -1
         for i in 0..of.parts.len() {
             if of.parts[i].id == id { found = i }
@@ -144,12 +144,12 @@ begin := (
         }
         if table / 16 > 3 or table % 16 > 3 { return Err(from.broken("a table above 3")) }
         units += of.parts[found].h * of.parts[found].v
-        out.members.push!(frame.Member(found, table / 16, table % 16))
+        out.members.push(frame.Member(found, table / 16, table % 16))
     }
     count > 1 and units > 10 => Err(from.broken("a unit of {units} blocks"))
-    out.from = from.byte!("the scan header")?
-    out.to = from.byte!("the scan header")?
-    approx := from.byte!("the scan header")?
+    out.from = from.byte("the scan header")?
+    out.to = from.byte("the scan header")?
+    approx := from.byte("the scan header")?
     out.high = approx / 16
     out.low = approx % 16
     if not of.progressive {
@@ -189,10 +189,10 @@ begin := (
 
 // The next marker, behind any number of `FF` that fill.
 marker := (from: &mut cursor.Cursor) -> Result(int, Error) {
-    from.byte!("the file, before its end marker")? != 0xFF =>
+    from.byte("the file, before its end marker")? != 0xFF =>
         Err(from.broken("no marker where one has to be"))
     mut code := 0xFF
-    while code == 0xFF { code = from.byte!("a marker")? }
+    while code == 0xFF { code = from.byte("a marker")? }
     Ok(code)
 }
 
@@ -207,7 +207,7 @@ starts := (from: &List(u8), at: int, end: int, with: &str) -> bool {
 // With `headers`, reading stops at the first scan.
 pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Error) {
     mut from := cursor.Cursor(src, 0, .Jpeg)
-    from.byte!("the start")? != 0xFF or from.byte!("the start")? != 0xD8 =>
+    from.byte("the start")? != 0xFF or from.byte("the start")? != 0xD8 =>
         Err(from.broken("no JPEG begins like this"))
     mut tables := frame.Tables(.repeat(None), .repeat(None), .repeat(None), 0)
     mut found: Option(frame.Frame) = None
@@ -222,9 +222,9 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
         if code == 0x01 or (code >= 0xD0 and code <= 0xD8) or code == 0 {
             return Err(from.broken("a marker that cannot be here"))
         }
-        length := from.be16!("the length of a segment")?
+        length := from.be16("the length of a segment")?
         if length < 2 { return Err(from.broken("a segment of {length} bytes")) }
-        start := from.take!(length - 2, "a segment")?
+        start := from.take(length - 2, "a segment")?
         end := start + length - 2
         mut part := cursor.Cursor(src, start, .Jpeg)
         if code == 0xDB {
@@ -237,7 +237,7 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
         } else if (code >= 0xC3 and code <= 0xCF) or code == 0xDC or code == 0xDE {
             return Err(from.fail(Unsupported("an arithmetic, lossless or hierarchical JPEG")))
         } else if code == 0xDD {
-            tables.interval = part.be16!("`DRI`")?
+            tables.interval = part.be16("`DRI`")?
         } else if code == 0xDA {
             scans += 1
             if scans > limits.scans {
@@ -263,7 +263,7 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
         } else if code == 0xEE and starts(src, start, end, "Adobe") and end - start >= 12 {
             adobe = Some(int(src[start + 11]))
         } else if code == 0xFE {
-            meta.text.push!(Text("Comment", str.from(&src.slice(start, end))))
+            meta.text.push(Text("Comment", str.from(&src.slice(start, end))))
         }
         if part.at > end { return Err(from.broken("a segment that is longer than it says")) }
     }

@@ -1,7 +1,7 @@
-%TAG !prefix! tag:example.com,2011:
---- !prefix!A
+%TAG !prefix tag:example.com,2011:
+--- !prefixA
 a: b
---- !prefix!B
+--- !prefixB
 c: d
---- !prefix!C
+--- !prefixC
 e: f

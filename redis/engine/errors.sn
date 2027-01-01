@@ -24,7 +24,7 @@ pub Error :=
         // A wait took longer than the timeout. The connection is gone, since the answer may
         // still come, and nobody knows whether the command ran.
         Timeout(command: str) |
-        // A watched key changed before `commit!`, and nothing of the transaction ran.
+        // A watched key changed before `commit`, and nothing of the transaction ran.
         Conflict |
         // No connection of the pool came back in time.
         Exhausted |

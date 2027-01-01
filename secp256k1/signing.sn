@@ -12,7 +12,7 @@ use std.secret.Secret
 
 keyed := (with: &Secret(List(u8)), parts: List(&List(u8))) -> Secret(List(u8)) {
     mut sum := hmac.Hasher.new(sha2.Sha256.new, with.reveal())
-    for part in &parts { sum.push!(part) }
+    for part in &parts { sum.push(part) }
     Secret.from(sum.finish().bytes())
 }
 // A hash is what is signed: SHA-256 of the message, or one that the caller made.
@@ -33,7 +33,7 @@ pub sign := (
     mut secret := order.entered(&own.number)
     mut draws := Draws.new(&own.content, &modulus.falling(&order.left(&digest), key.size), drawn)
     while {
-        Some(once) := key.Private.from(draws.next!().reveal()) else => continue
+        Some(once) := key.Private.from(draws.next().reveal()) else => continue
         (x, _) := key.multiple(&once.number)
         first := order.entered(&modulus.rising(&x.bytes()))
         mut sum := order.sum(&digest, &order.product(&first, &secret))
@@ -60,7 +60,7 @@ Draws := (key: Secret(List(u8)), last: Secret(List(u8))) {
         }
         out
     }
-    next! := (&mut self) -> Secret(List(u8)) {
+    next := (&mut self) -> Secret(List(u8)) {
         self.last = keyed(&self.key, [self.last.reveal()])
         out := Secret.from(self.last.reveal().copy())
         // For the one after this, should it be too large.

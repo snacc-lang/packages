@@ -21,18 +21,18 @@ pub read := (bytes: &List(u8)) -> Result(big.Decimal, str) {
     sign != 0 and sign != negative => Err("it is NaN or infinite, which a number here is not")
     bytes.len() != 8 + 2 * count or scale > most_scale => Err("its lengths do not add up")
     mut text: List(u8) = []
-    if sign == negative { text.push!('-') }
-    text.push!('0')
+    if sign == negative { text.push('-') }
+    text.push('0')
     for place in 0..weight + 1 { push(&mut text, digit(bytes, count, place)?) }
     if scale > 0 {
-        text.push!('.')
+        text.push('.')
         start := text.len()
         mut place := weight + 1
         while text.len() - start < scale {
             push(&mut text, digit(bytes, count, place)?)
             place += 1
         }
-        text.truncate!(start + scale)
+        text.truncate(start + scale)
     }
     big.Decimal.parse(&str.from(&text)).ok_or("its digits are no number")
 }
@@ -45,7 +45,7 @@ digit := (bytes: &List(u8), count: int, place: int) -> Result(int, str) {
     Ok(out)
 }
 push := (text: &mut List(u8), digit: int) {
-    for unit in [1000, 100, 10, 1] { text.push!(u8('0' + (digit / unit) % 10)) }
+    for unit in [1000, 100, 10, 1] { text.push(u8('0' + (digit / unit) % 10)) }
 }
 
 // `NaN` and the infinities, which `Decimal` does not have.
@@ -69,13 +69,13 @@ pub write := (value: &big.Decimal, out: &mut List(u8)) -> Result((), str) {
     mut at := point % 4 - 4
     if point % 4 == 0 { at = 0 }
     while at < point {
-        digits.push!(group(&text, at, point, point))
+        digits.push(group(&text, at, point, point))
         at += 4
     }
     mut weight := digits.len() - 1
     at = point + 1
     while at < text.len() {
-        digits.push!(group(&text, at, text.len(), text.len()))
+        digits.push(group(&text, at, text.len(), text.len()))
         at += 4
     }
     mut first := 0

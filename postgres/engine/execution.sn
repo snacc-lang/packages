@@ -17,109 +17,109 @@ pub Step := Row(wire.Frame) | Done(int)
 wire.Wire(S: tls.Transport) {
     // Prepares and runs. A statement that the server forgot, or whose result changed its type, is
     // prepared once more, which is safe since it did not run.
-    pub(engine) start!(P) := (
+    pub(engine) start(P) := (
         &mut self
         sql: &str
         values: &P
     ) -> Result(statements.Prepared, errors.Error) {
         mut again := self.status == 'I'
         while {
-            prepared := self.prepare!(sql)?
+            prepared := self.prepare(sql)?
             bound := arguments.bind(values, &prepared.params).map_err((why) {
                 errors.Parameter(why, sql.copy())
             })?
-            self.run_one!(&prepared.name, &prepared.columns, &bound)
-            self.sync!()
-            self.flush!()?
-            error := self.bound!(sql) is { Ok(_) => return Ok(prepared), Err(error) => error }
+            self.run_one(&prepared.name, &prepared.columns, &bound)
+            self.sync()
+            self.flush()?
+            error := self.bound(sql) is { Ok(_) => return Ok(prepared), Err(error) => error }
             if not is_stale(&error) { return Err(error) }
-            _ = self.cache.remove!(sql)
-            self.closing.push!(prepared.name.copy())
+            _ = self.cache.remove(sql)
+            self.closing.push(prepared.name.copy())
             if not again { return Err(error) }
             again = False
         }
     }
     // Reads until the values are taken.
-    pub(engine) bound! := (&mut self, sql: &str) -> Result((), errors.Error) {
+    pub(engine) bound := (&mut self, sql: &str) -> Result((), errors.Error) {
         while {
-            frame := self.next!()?
+            frame := self.next()?
             if frame.tag == '2' { return Ok(()) }
             // What was queued before: a statement that is closed, or parsed again.
             if frame.tag == '1' or frame.tag == '3' { continue }
-            if frame.tag != 'E' { return Err(self.unexpected!(frame.tag)) }
-            error := self.failed!(&frame, sql)
-            _ = self.ready!(sql)
+            if frame.tag != 'E' { return Err(self.unexpected(frame.tag)) }
+            error := self.failed(&frame, sql)
+            _ = self.ready(sql)
             return Err(error)
         }
     }
     // The next row of the statement that runs. `end` also reads that the server is ready, which is
     // where an error of the commit comes; a pipeline goes on instead.
-    pub(engine) step_row! := (&mut self, sql: &str, end: bool) -> Result(Step, errors.Error) {
-        frame := self.next!()?
+    pub(engine) step_row := (&mut self, sql: &str, end: bool) -> Result(Step, errors.Error) {
+        frame := self.next()?
         frame.tag == 'D' => Ok(Step.Row(frame))
         if frame.tag == 'C' {
             mut all := self.body(&frame)
-            tag := all.text!()?
-            if end { self.ready!(sql)? }
+            tag := all.text()?
+            if end { self.ready(sql)? }
             return Ok(Step.Done(touched(&tag)))
         }
         if frame.tag == 'I' {
-            if end { self.ready!(sql)? }
+            if end { self.ready(sql)? }
             return Ok(Step.Done(0))
         }
         if frame.tag == 'E' {
-            error := self.failed!(&frame, sql)
-            if end { _ = self.ready!(sql) }
+            error := self.failed(&frame, sql)
+            if end { _ = self.ready(sql) }
             return Err(error)
         }
         if frame.tag == 'G' {
-            self.fail_copy!("this statement was not run as a copy")?
-            _ = self.ready!(sql)
+            self.fail_copy("this statement was not run as a copy")?
+            _ = self.ready(sql)
             return Err(errors.Parameter("a `copy from stdin` is run with `copy_in`", sql.copy()))
         }
         if frame.tag == 'H' {
-            _ = self.ready!(sql)
+            _ = self.ready(sql)
             return Err(errors.Parameter("a `copy to stdout` is run with `copy_out`", sql.copy()))
         }
-        Err(self.unexpected!(frame.tag))
+        Err(self.unexpected(frame.tag))
     }
     // Where the values of a `DataRow` are.
-    pub(engine) cells! := (
+    pub(engine) cells := (
         &mut self
         frame: &wire.Frame
         count: int
         cells: &mut row.Cells
     ) -> Result((), errors.Error) {
-        cells.truncate!(0)
+        cells.truncate(0)
         mut all := self.body(frame)
-        found := all.uint16!()?
-        found != count => Err(self.refuse!("a row of {found} values for {count} columns"))
-        all.values!(count, cells)
+        found := all.uint16()?
+        found != count => Err(self.refuse("a row of {found} values for {count} columns"))
+        all.values(count, cells)
     }
-    pub(engine) fail_copy! := (&mut self, why: str) -> Result((), errors.Error) {
-        self.out.begin!('f')
-        self.out.text!(&why)
-        self.out.end!()
+    pub(engine) fail_copy := (&mut self, why: str) -> Result((), errors.Error) {
+        self.out.begin('f')
+        self.out.text(&why)
+        self.out.end()
         // The `Sync` that was sent before is ignored while a copy runs.
-        self.out.empty!('S')
-        self.flush!()
+        self.out.empty('S')
+        self.flush()
     }
 
     // Runs a statement that gives no rows and says how many it changed.
-    pub(engine) exec!(P) := (&mut self, sql: &str, values: &P) -> Result(int, errors.Error) {
-        prepared := self.prepare!(sql)?
+    pub(engine) exec(P) := (&mut self, sql: &str, values: &P) -> Result(int, errors.Error) {
+        prepared := self.prepare(sql)?
         prepared.gives => Err(errors.Column(
             "the statement gives rows: ask for them with `all`, `get` or `rows`"
             sql.copy()
         ))
-        _ = self.start!(sql, values)?
-        self.step_row!(sql, True)? is {
+        _ = self.start(sql, values)?
+        self.step_row(sql, True)? is {
             Done(count) => Ok(count)
-            Row(frame) => Err(self.unexpected!(frame.tag))
+            Row(frame) => Err(self.unexpected(frame.tag))
         }
     }
     // All rows of a statement whose values are sent and taken.
-    pub(engine) collect!(R) := (
+    pub(engine) collect(R) := (
         &mut self
         sql: &str
         prepared: &statements.Prepared
@@ -132,7 +132,7 @@ wire.Wire(S: tls.Transport) {
         mut cells: row.Cells = []
         mut size := 0
         while {
-            self.step_row!(sql, end)? is {
+            self.step_row(sql, end)? is {
                 Done(_) => return Ok(out)
                 Row(frame) => {
                     size += frame.to - frame.from
@@ -140,21 +140,21 @@ wire.Wire(S: tls.Transport) {
                         "the rows are over {self.limits.result} bytes: read them with `rows`"
                         sql.copy()
                     ))
-                    self.cells!(&frame, prepared.columns.len(), &mut cells)?
+                    self.cells(&frame, prepared.columns.len(), &mut cells)?
                     one: R = plan.read(&self.inbox, &cells, &prepared.columns).map_err((why) {
                         errors.Column(why, sql.copy())
                     })?
-                    out.push!(one)
+                    out.push(one)
                 }
             }
         }
     }
-    pub(engine) all!(R, P) := (
+    pub(engine) all(R, P) := (
         &mut self
         sql: &str
         values: &P
     ) -> Result(List(R), errors.Error) {
-        prepared := self.prepare!(sql)?
+        prepared := self.prepare(sql)?
         // Before anything runs: a statement that gives no rows may change something.
         not prepared.gives => Err(errors.Column(
             "the statement gives no rows: run it with `exec`"
@@ -162,8 +162,8 @@ wire.Wire(S: tls.Transport) {
         ))
         check: Result(row.Plan(R), str) = row.plan(&prepared.columns)
         _ = check.map_err((why) { errors.Column(why, sql.copy()) })?
-        running := self.start!(sql, values)?
-        self.collect!(sql, &running, True)
+        running := self.start(sql, values)?
+        self.collect(sql, &running, True)
     }
 }
 

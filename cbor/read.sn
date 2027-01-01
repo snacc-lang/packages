@@ -24,7 +24,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         self.fault(at, problem.Expected(what, found.name()))
     }
     // The next head as it stands.
-    pub head! := (&mut self) -> Result(Head, problem.Fault) {
+    pub head := (&mut self) -> Result(Head, problem.Fault) {
         from := self.at
         wire.head(self.src, &mut self.at) is {
             Ok(head) => {
@@ -47,10 +47,10 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         }
     }
     // The next head behind all tags, which say nothing about the type.
-    pub next! := (&mut self) -> Result(Head, problem.Fault) {
+    pub next := (&mut self) -> Result(Head, problem.Fault) {
         mut tags := 0
         while {
-            head := self.head!()?
+            head := self.head()?
             if not (head is Label(_)) { return Ok(head) }
             tags += 1
             if tags > self.left {
@@ -59,7 +59,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         }
     }
     // Whether the text at `at` is `name`, without a copy of it where it has its short form.
-    pub same! := (&mut self, at: int, name: &str) -> bool {
+    pub same := (&mut self, at: int, name: &str) -> bool {
         Some(first) := self.src.get(at) else => return False
         size := wire.short(first)
         if size >= 0 {
@@ -69,12 +69,12 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         }
         back := self.at
         self.at = at
-        out := self.next!() is Ok(Chars(text)) and text == name
+        out := self.next() is Ok(Chars(text)) and text == name
         self.at = back
         out
     }
     // Goes behind a text of the short form, if one is here.
-    pub past! := (&mut self) -> bool {
+    pub past := (&mut self) -> bool {
         Some(first) := self.src.get(self.at) else => return False
         size := wire.short(first)
         size < 0 or self.at + 1 + size > self.src.len() => False
@@ -82,13 +82,13 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         True
     }
     // Goes a level down.
-    pub open! := (&mut self) -> Result((), problem.Fault) {
+    pub open := (&mut self) -> Result((), problem.Fault) {
         self.left <= 0 => Err(self.fault(self.at, problem.TooDeep(self.depth)))
         self.left -= 1
         Ok(())
     }
     // Whether another item follows, of the `count` that are left. At the end it goes a level up.
-    pub more! := (&mut self, count: &mut int) -> bool {
+    pub more := (&mut self, count: &mut int) -> bool {
         if count < 0 {
             if self.src.get(self.at) != Some(0xFF) { return True }
             self.at += 1
@@ -102,26 +102,26 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         True
     }
     // Goes behind the next item, whatever it holds.
-    pub skip! := (&mut self) -> Result((), problem.Fault) {
+    pub skip := (&mut self) -> Result((), problem.Fault) {
         from := self.at
-        head := self.next!()?
+        head := self.next()?
         head is {
-            Items(n) => self.pass!(n, 1)
-            Entries(n) => self.pass!(n, 2)
+            Items(n) => self.pass(n, 1)
+            Entries(n) => self.pass(n, 2)
             End => Err(self.expected(from, "an item", &head))
             _ => Ok(())
         }
     }
-    pass! := (&mut self, count: int, each: int) -> Result((), problem.Fault) {
-        self.open!()?
+    pass := (&mut self, count: int, each: int) -> Result((), problem.Fault) {
+        self.open()?
         mut left := count
-        while self.more!(&mut left) { for _ in 0..each { self.skip!()? } }
+        while self.more(&mut left) { for _ in 0..each { self.skip()? } }
         Ok(())
     }
-    read!(T) := (&mut self) -> Result(T, problem.Fault) {
-        T is Value => self.item!()
+    read(T) := (&mut self) -> Result(T, problem.Fault) {
+        T is Value => self.item()
         if T is &I { @panic("a borrow cannot be read") }
-        T is Rc(I) => Ok(Rc(self.read!()?))
+        T is Rc(I) => Ok(Rc(self.read()?))
         if T is Option(Option(_)) { @panic(nulls) }
         if T is Option(I) {
             // `undefined` is nothing too.
@@ -130,16 +130,16 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
                 self.at += 1
                 return Ok(None)
             }
-            return Ok(Some(self.read!()?))
+            return Ok(Some(self.read()?))
         }
         start := self.at
         if T is bool {
-            head := self.next!()?
+            head := self.next()?
             if head is Flag(b) { return Ok(b) }
             return Err(self.expected(start, "true or false", &head))
         }
         if T is Integer {
-            head := self.next!()?
+            head := self.next()?
             if head is Signed(n) {
                 if T.from(n) is Some(out) { return Ok(out) }
                 return Err(self.fault(start, problem.OutOfRange(n.str(), T.name)))
@@ -154,7 +154,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
             return Err(self.expected(start, "an integer", &head))
         }
         if T is Float {
-            head := self.next!()?
+            head := self.next()?
             if head is Double(x) { return Ok(T(x)) }
             if head is Single(x) { return Ok(T(x)) }
             if head is Unsigned(n) { return Ok(T(f64(n))) }
@@ -163,50 +163,50 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
             return Err(self.expected(start, "a number", &head))
         }
         if T is str {
-            head := self.next!()?
+            head := self.next()?
             if not (head is Chars(_)) { return Err(self.expected(start, "a text", &head)) }
             Chars(text) := head else => panic("a text")
             return Ok(text)
         }
         if T is List(u8) {
-            head := self.next!()?
+            head := self.next()?
             if not (head is Octets(_)) { return Err(self.expected(start, "bytes", &head)) }
             Octets(bytes) := head else => panic("bytes")
             return Ok(bytes)
         }
         if T is date.Date {
-            text: str = self.read!()?
+            text: str = self.read()?
             Ok(found) := date.parse(&text) else => return Err(
                 self.fault(start, problem.Expected("a date of RFC 3339", "`{text}`"))
             )
             return Ok(found)
         }
         if @(T.attr() is Some(record.Text(_))) {
-            text: str = self.read!()?
+            text: str = self.read()?
             Ok(found) := record.parse(&text) else =>
                 return Err(self.fault(start, record.unread(@T.attr(), &text)))
             return Ok(found)
         }
         if T is List(I) {
-            head := self.next!()?
+            head := self.next()?
             Items(count) := head else => return Err(self.expected(start, "a list", &head))
-            self.open!()?
+            self.open()?
             mut left := count
             mut out: List(I) = []
-            while self.more!(&mut left) {
-                self.read!() is {
-                    Ok(one) => out.push!(one)
+            while self.more(&mut left) {
+                self.read() is {
+                    Ok(one) => out.push(one)
                     Err(fault) => return Err(fault.in_item(out.len()))
                 }
             }
             return Ok(out)
         }
         if T is maps.Map(str, V) {
-            out: maps.Map(str, V) = self.entries!()?
+            out: maps.Map(str, V) = self.entries()?
             return Ok(out)
         }
         if T is maps.Map(int, V) {
-            out: maps.Map(int, V) = self.entries!()?
+            out: maps.Map(int, V) = self.entries()?
             return Ok(out)
         }
         if @(T.variants.len() == 0) { @panic("{T.name} has no form in CBOR") }
@@ -216,14 +216,14 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         // Of a map whose length is open, the break is still to come.
         mut open := False
         if several {
-            head := self.next!()?
+            head := self.next()?
             if head is Chars(text) {
                 tag = text
             } else if head is Entries(n) and (n == 1 or n == -1) {
                 open = n == -1
-                self.open!()?
+                self.open()?
                 at := self.at
-                key := self.next!()?
+                key := self.next()?
                 Chars(text) := key else => return Err(self.expected(at, "a name", &key))
                 tag = text
                 inside = True
@@ -240,10 +240,10 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
                 return Err(self.fault(start, problem.Expected(what, "the other")))
             }
             if bare and not several {
-                head := self.next!()?
+                head := self.next()?
                 if not (head is Nil | Undefined) { return Err(self.expected(start, "null", &head)) }
             }
-            got: Result(T, problem.Fault) = self.payload!(@v.name)
+            got: Result(T, problem.Fault) = self.payload(@v.name)
             got is Err(fault) and several => return Err(fault.in_field(&written))
             out := got?
             if open {
@@ -258,28 +258,28 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         tags: &record.Tags(T) = &@record.Tags.new()
         Err(self.fault(start, problem.Unknown(tag, tag.nearest(&tags.names))))
     }
-    entries!(K: Eq, V) := (
+    entries(K: Eq, V) := (
         &mut self
     ) -> Result(maps.Map(K, V), problem.Fault) {
         start := self.at
-        head := self.next!()?
+        head := self.next()?
         Entries(count) := head else => return Err(self.expected(start, "a map", &head))
-        self.open!()?
+        self.open()?
         mut left := count
         mut out: maps.Map(K, V) = maps.Map.new()
-        while self.more!(&mut left) {
+        while self.more(&mut left) {
             at := self.at
-            key: K = self.read!()?
+            key: K = self.read()?
             if out.has(&key) { return Err(self.fault(at, problem.Duplicate("{key}"))) }
-            self.read!() is {
-                Ok(one) => { out.set!(&key, one) }
+            self.read() is {
+                Ok(one) => { out.set(&key, one) }
                 Err(fault) => return Err(fault.in_item(out.len()))
             }
         }
         Ok(out)
     }
     // The fields of the variant of this name.
-    payload!(T) := (&mut self, tag: str) -> Result(T, problem.Fault) {
+    payload(T) := (&mut self, tag: str) -> Result(T, problem.Fault) {
         for v in @T.variants {
             if @v.name != tag { continue }
             shape: &record.Shape(T) = &@record.Shape.of(v.name)
@@ -288,59 +288,59 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
             start := self.at
             mut left := 0
             if form.named {
-                head := self.next!()?
+                head := self.next()?
                 Entries(count) := head else => return Err(self.expected(start, "a map", &head))
-                self.open!()?
+                self.open()?
                 left = count
             } else if not form.alone and not bare {
-                head := self.next!()?
+                head := self.next()?
                 Items(count) := head else => return Err(self.expected(start, "a list", &head))
-                self.open!()?
+                self.open()?
                 left = count
             }
             mut members := members.Members(left, form.named, [], [], -1)
             mut number := 0
             value := v.new(for f in @v.fields {
                 @(f.name == "") => {
-                    if not form.alone and not self.more!(&mut members.left) {
+                    if not form.alone and not self.more(&mut members.left) {
                         return Err(self.fault(start, problem.Expected("more items", number.str())))
                     }
                     number += 1
-                    got := self.read!()
+                    got := self.read()
                     got is Err(fault) and not form.alone => return Err(fault.in_item(number - 1))
                     got?
                 }
                 key := @record.name(f.attr(), f.name)
-                members.find!(self, key)? => {
-                    self.member!(&mut members, key)?
+                members.find(self, key)? => {
+                    self.member(&mut members, key)?
                 }
                 record.default(f.default()) is {
                     Some(other) => other
-                    None => return Err(members.lacks!(self, key, start, &shape.names, form.skips))
+                    None => return Err(members.lacks(self, key, start, &shape.names, form.skips))
                 }
             })
             if form.named {
-                members.finish!(self, form.skips)?
-            } else if not form.alone and not bare and self.more!(&mut members.left) {
+                members.finish(self, form.skips)?
+            } else if not form.alone and not bare and self.more(&mut members.left) {
                 return Err(self.fault(start, problem.Expected("{number} items", "more")))
             }
             return Ok(value)
         }
         panic("a tag names one of the variants")
     }
-    member!(T) := (
+    member(T) := (
         &mut self
         members: &mut members.Members
         name: &str
     ) -> Result(T, problem.Fault) {
-        got: Result(T, problem.Fault) = self.read!()
+        got: Result(T, problem.Fault) = self.read()
         got is Err(fault) => Err(fault.in_field(name))
-        members.behind!(self)
+        members.behind(self)
         got
     }
-    item! := (&mut self) -> Result(Value, problem.Fault) {
+    item := (&mut self) -> Result(Value, problem.Fault) {
         start := self.at
-        head := self.head!()?
+        head := self.head()?
         head is {
             Nil => Ok(Null)
             Undefined => Ok(Value.Undefined)
@@ -355,37 +355,37 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
             Octets(bytes) => Ok(Bytes(bytes.copy()))
             End => Err(self.expected(start, "an item", &head))
             Label(tag) => {
-                self.open!()?
-                inner := self.item!()?
+                self.open()?
+                inner := self.item()?
                 self.left += 1
                 Ok(Tagged(tag, Rc(inner)))
             }
             Items(count) => {
-                self.open!()?
+                self.open()?
                 mut left := count
                 mut out: List(Value) = []
-                while self.more!(&mut left) {
-                    self.item!() is {
-                        Ok(one) => out.push!(one)
+                while self.more(&mut left) {
+                    self.item() is {
+                        Ok(one) => out.push(one)
                         Err(fault) => return Err(fault.in_item(out.len()))
                     }
                 }
                 Ok(Array(out))
             }
             Entries(count) => {
-                self.open!()?
+                self.open()?
                 mut left := count
                 mut out: List((Value, Value)) = []
                 mut texts: maps.Set(str) = maps.Set.new()
                 mut others: maps.Set(str) = maps.Set.new()
-                while self.more!(&mut left) {
+                while self.more(&mut left) {
                     at := self.at
-                    key := self.item!()?
+                    key := self.item()?
                     // Two are the same when they are written the same, whatever they are. Most are
                     // text, which needs no writing.
                     twice := {
-                        key is Text(text) => not texts.push!(text.copy())
-                        not others.push!(write.name(&key))
+                        key is Text(text) => not texts.push(text.copy())
+                        not others.push(write.name(&key))
                     }
                     if twice {
                         what := key is {
@@ -394,8 +394,8 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
                         }
                         return Err(self.fault(at, problem.Duplicate(what)))
                     }
-                    self.item!() is {
-                        Ok(one) => out.push!((key, one))
+                    self.item() is {
+                        Ok(one) => out.push((key, one))
                         Err(fault) => return Err(fault.in_item(out.len()))
                     }
                 }
@@ -409,7 +409,7 @@ nulls := "Option(Option(T)) has one null for two cases"
 // How many bytes the first item takes, or None when `src` ends inside of it.
 pub extent := (src: &List(u8), depth: int) -> Result(Option(int), problem.BinaryError) {
     mut from: Reader = Reader(src, 0, depth, depth)
-    from.skip!() is {
+    from.skip() is {
         Ok(_) => Ok(Some(from.at))
         Err(fault) => {
             from.short => Ok(None)
@@ -423,7 +423,7 @@ pub all(T) := (
     depth: int
 ) -> Result(T, problem.BinaryError) {
     mut from: Reader = Reader(src, 0, depth, depth)
-    got: Result(T, problem.Fault) = from.read!()
+    got: Result(T, problem.Fault) = from.read()
     wrong := got is {
         Ok(_) => {
             from.at < src.len() => Some(from.fault(from.at, problem.Expected("the end", "more")))

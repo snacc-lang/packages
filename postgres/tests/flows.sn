@@ -57,7 +57,7 @@ streaming := (db: &postgres.Connection) -> Result((), postgres.Error) {
     }
     {
         mut rows: postgres.Rows(int) = db.rows("select n from generate_series(1, 100000) n")?
-        must.that(rows.next!() is Some(Ok(1)))
+        must.that(rows.next() is Some(Ok(1)))
     }
     must.that(db.one("select 2")? == 2)
     {
@@ -73,7 +73,7 @@ streaming := (db: &postgres.Connection) -> Result((), postgres.Error) {
         // What fails behind the row that was read is not lost.
         _ = db.notices()?
         mut rows: postgres.Rows(int) = db.rows("select 1 / (n - 3) from generate_series(1, 5) n")?
-        _ = rows.next!()
+        _ = rows.next()
     }
     must.that(db.notices()? is lost and lost.len() == 1 and lost[0].code == "22012")
     must.that(db.run("copy (select 1) to stdout") is Err(Parameter(_, _)))
@@ -109,10 +109,10 @@ transactions := (db: &postgres.Connection) -> Result((), postgres.Error) {
         {
             mut inner := db.begin()?
             _ = add(db, 3)?
-            inner.commit!()?
+            inner.commit()?
         }
-        tx.commit!()?
-        must.that(tx.commit!() is Err(_))
+        tx.commit()?
+        must.that(tx.commit() is Err(_))
     }
     must.that(count(db)? == 2)
     {
@@ -120,7 +120,7 @@ transactions := (db: &postgres.Connection) -> Result((), postgres.Error) {
         mut tx := db.begin()?
         _ = add(db, 4)?
         must.that(db.exec("select_nothing") is Err(_))
-        must.that(tx.commit!() is Err(why) and why.str().has("rolled back"))
+        must.that(tx.commit() is Err(why) and why.str().has("rolled back"))
     }
     must.that(count(db)? == 2)
     {
@@ -129,17 +129,17 @@ transactions := (db: &postgres.Connection) -> Result((), postgres.Error) {
         {
             mut inner := db.begin()?
             must.that(db.exec("select_nothing") is Err(_))
-            must.that(inner.commit!() is Err(_))
+            must.that(inner.commit() is Err(_))
         }
         _ = add(db, 5)?
-        tx.commit!()?
+        tx.commit()?
     }
     must.that(count(db)? == 3)
     {
         // What is checked at the end fails there.
         mut tx := db.begin()?
         _ = add(db, 5)?
-        must.that(tx.commit!() is Err(why) and why.code() == "23505")
+        must.that(tx.commit() is Err(why) and why.code() == "23505")
     }
     must.that(add(db, 5) is Err(why) and why.code() == "23505")
     {
@@ -162,47 +162,47 @@ transactions := (db: &postgres.Connection) -> Result((), postgres.Error) {
 pipelines := (db: &postgres.Connection) -> Result((), postgres.Error) {
     db.run("create temp table line(id int primary key, what text)")?
     mut pipe := db.pipeline()
-    pipe.add!("insert into line values ($1, $2)", &(1, "a"))?
-    pipe.add!("select count(*) from line")?
-    pipe.add!("insert into line values ($1, $2)", &(2, "b"))?
-    pipe.add!("select what from line order by id")?
+    pipe.add("insert into line values ($1, $2)", &(1, "a"))?
+    pipe.add("select count(*) from line")?
+    pipe.add("insert into line values ($1, $2)", &(2, "b"))?
+    pipe.add("select what from line order by id")?
     {
-        mut results := pipe.send!()?
-        must.that(results.exec!()? == 1)
-        counted: int = results.one!()?
+        mut results := pipe.send()?
+        must.that(results.exec()? == 1)
+        counted: int = results.one()?
         must.that(counted == 1)
-        must.that(results.exec!()? == 1)
-        all: List(str) = results.all!()?
+        must.that(results.exec()? == 1)
+        all: List(str) = results.all()?
         must.that(all == ["a", "b"])
-        must.that(results.exec!() is Err(_))
+        must.that(results.exec() is Err(_))
     }
     // One fails, and none happens.
-    for i in [3, 1, 4] { pipe.add!("insert into line values ($1, 'c')", &i)? }
-    must.that(pipe.run!() is Err(why) and why.code() == "23505")
+    for i in [3, 1, 4] { pipe.add("insert into line values ($1, 'c')", &i)? }
+    must.that(pipe.run() is Err(why) and why.code() == "23505")
     must.that(db.one("select count(*) from line")? == 2)
     // Far more than the buffers of both sides hold, in both directions.
     long := "x".repeat(1000)
     for i in 10..5010 {
-        pipe.add!("insert into line values ($1, $2) returning what", &(i, long.copy()))?
+        pipe.add("insert into line values ($1, $2) returning what", &(i, long.copy()))?
     }
     {
-        mut results := pipe.send!()?
-        for _ in 10..5010 { back: str = results.one!()?, must.that(back.len() == 1000) }
+        mut results := pipe.send()?
+        for _ in 10..5010 { back: str = results.one()?, must.that(back.len() == 1000) }
     }
     large := "y".repeat(5_000_000)
-    for i in 0..4 { pipe.add!("insert into line values ($1, $2)", &(6000 + i, large.copy()))? }
-    must.that(pipe.run!()? == [1, 1, 1, 1])
+    for i in 0..4 { pipe.add("insert into line values ($1, $2)", &(6000 + i, large.copy()))? }
+    must.that(pipe.run()? == [1, 1, 1, 1])
     // Dropped without being read: all of it still happens.
-    for i in 0..3000 { pipe.add!("insert into line values ($1, '')", &(7000 + i))? }
+    for i in 0..3000 { pipe.add("insert into line values ($1, '')", &(7000 + i))? }
     {
-        _unread := pipe.send!()?
+        _unread := pipe.send()?
     }
     must.that(db.one("select count(*) from line where id >= 7000")? == 3000)
     // More statements than are kept prepared.
-    for i in 0..600 { pipe.add!("select {i} + $1", &1)? }
+    for i in 0..600 { pipe.add("select {i} + $1", &1)? }
     {
-        mut results := pipe.send!()?
-        for i in 0..600 { got: int = results.one!()?, must.that(got == i + 1) }
+        mut results := pipe.send()?
+        for i in 0..600 { got: int = results.one()?, must.that(got == i + 1) }
     }
     must.that(db.one("select 1")? == 1)
     Ok(())
@@ -212,8 +212,8 @@ copies := (db: &postgres.Connection) -> Result((), postgres.Error) {
     mut text := ""
     mut lines: List(u8) = []
     for i in 0..100_000 {
-        lines.push_int!(i)
-        lines.push_str!(&"\tname\n")
+        lines.push_int(i)
+        lines.push_str(&"\tname\n")
     }
     text = str.from(&lines)
     from := testing.input(text.copy(), chunk = 7_001)

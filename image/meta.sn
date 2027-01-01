@@ -24,12 +24,12 @@ orientation := (exif: &List(u8)) -> Option(int) {
     not little and not big => None
     mut from := cursor.Cursor(exif, 2, .Jpeg)
     two := (at: &mut cursor.Cursor) -> Option(int) {
-        little => at.le16!("Exif").ok()
-        at.be16!("Exif").ok()
+        little => at.le16("Exif").ok()
+        at.be16("Exif").ok()
     }
     four := (at: &mut cursor.Cursor) -> Option(int) {
-        little => at.le32!("Exif").ok()
-        at.be32!("Exif").ok()
+        little => at.le32("Exif").ok()
+        at.be32("Exif").ok()
     }
     two(&mut from)? != 42 => None
     from.at = four(&mut from)?

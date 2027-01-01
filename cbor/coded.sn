@@ -42,7 +42,7 @@ bare := (text: &str, slashes: bool) -> Option(str) {
         } else if c == '/' and slashes {
             at = text.find("/", at + 1)? + 1
         } else {
-            if not c.is_space() { out.push!(c) }
+            if not c.is_space() { out.push(c) }
             at += 1
         }
     }

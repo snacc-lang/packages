@@ -63,7 +63,7 @@ pub Frame := (
     // Control characters come as U+FFFD, and those that only steer how a text is laid out, such as
     // the ones that turn its direction, are left out. So a file name cannot command the terminal or
     // disguise itself.
-    pub write! := (
+    pub write := (
         &mut self
         x: int
         y: int
@@ -81,14 +81,14 @@ pub Frame := (
             // Printable bytes of ASCII, each its own cell.
             byte := text[from]
             if at >= 0 and is_plain(text, from) {
-                self.open!(row + at)
+                self.open(row + at)
                 while at < end and from < text.len() and is_plain(text, from) {
                     self.glyphs[row + at] = u32(text[from])
                     self.looks[row + at] = look
                     at += 1
                     from += 1
                 }
-                self.close!(y, at)
+                self.close(y, at)
                 continue
             }
             (to, wide, loose) := glyph(text, from)
@@ -101,46 +101,46 @@ pub Frame := (
                 glyph := {
                     control => u32(0xFFFD)
                     // A mark with nothing in front of it stands on a blank.
-                    loose => self.kept!(y, "\x20{text.view(start, cut(text, start, to))}")
+                    loose => self.kept(y, "\x20{text.view(start, cut(text, start, to))}")
                     text.char(start).or("").len() == to - start => u32(code)
-                    self.kept!(y, text.slice(start, cut(text, start, to)))
+                    self.kept(y, text.slice(start, cut(text, start, to)))
                 }
-                self.put!(y, at, wide, glyph, look)
+                self.put(y, at, wide, glyph, look)
             } else {
                 for i in numbers.max(at, 0)..numbers.min(at + wide, end) {
-                    self.put!(y, i, 1, u32(' '), look)
+                    self.put(y, i, 1, u32(' '), look)
                 }
             }
             at += wide
         }
         numbers.max(numbers.min(at, end) - x, 0)
     }
-    kept! := (&mut self, y: int, text: str) -> u32 {
+    kept := (&mut self, y: int, text: str) -> u32 {
         self.mixed[y] = True
-        self.odd.push!(text)
+        self.odd.push(text)
         u32(long + self.odd.len() - 1)
     }
     // One glyph of so many cells.
-    put! := (&mut self, y: int, x: int, cells: int, glyph: u32, look: u64) {
+    put := (&mut self, y: int, x: int, cells: int, glyph: u32, look: u64) {
         at := y * self.width + x
-        self.open!(at)
+        self.open(at)
         self.glyphs[at] = glyph
         self.looks[at] = look
         for i in 1..cells {
             self.glyphs[at + i] = 0
             self.looks[at + i] = look
         }
-        self.close!(y, x + cells)
+        self.close(y, x + cells)
     }
     // Before a cell is written: blanks what is left of a wide character that it cuts in two.
-    open! := (&mut self, at: int) {
+    open := (&mut self, at: int) {
         if self.glyphs[at] != 0 { return }
         mut head := at
         while head % self.width != 0 and self.glyphs[head] == 0 { head -= 1 }
         for i in head..at { self.glyphs[i] = u32(' ') }
     }
     // After cells up to `x` were written: blanks the rest of a wide character.
-    close! := (&mut self, y: int, x: int) {
+    close := (&mut self, y: int, x: int) {
         mut at := x
         while at < self.width and self.glyphs[y * self.width + at] == 0 {
             self.glyphs[y * self.width + at] = u32(' ')
@@ -148,14 +148,14 @@ pub Frame := (
         }
     }
     // Fills an area with one character of one cell.
-    pub fill! := (&mut self, area: &Rect, style: Style = Style(), sign: str = " ") {
+    pub fill := (&mut self, area: &Rect, style: Style = Style(), sign: str = " ") {
         inside := area.within(&self.area())
         for y in inside.y..inside.bottom() {
-            for x in inside.x..inside.right() { _ = self.write!(x, y, &sign, style, 1) }
+            for x in inside.x..inside.right() { _ = self.write(x, y, &sign, style, 1) }
         }
     }
     // Lays a style over what is there, as for the row that is selected.
-    pub paint! := (&mut self, area: &Rect, over: &Style) {
+    pub paint := (&mut self, area: &Rect, over: &Style) {
         inside := area.within(&self.area())
         top := over.packed()
         for y in inside.y..inside.bottom() {
@@ -171,7 +171,7 @@ pub Frame := (
         for y in 0..self.height {
             mut line: List(u8) = []
             for x in 0..self.width { self.spell(&mut line, y * self.width + x) }
-            out.push!(str.from(&line).trim_end())
+            out.push(str.from(&line).trim_end())
         }
         out.join("\n")
     }
@@ -180,11 +180,11 @@ pub Frame := (
         glyph := int(self.glyphs[at])
         if glyph == 0 { return }
         if glyph < 128 {
-            out.push!(u8(glyph))
+            out.push(u8(glyph))
         } else if glyph < long {
-            _ = out.push_rune!(glyph)
+            _ = out.push_rune(glyph)
         } else {
-            out.push_str!(&self.odd[glyph - long])
+            out.push_str(&self.odd[glyph - long])
         }
     }
     // Whether a row looks the same in both, which have the same size.
@@ -251,7 +251,7 @@ is_format := (code: int) -> bool {
     code < 0x600 or (code > 0x8E2 and code != 0x110BD and code != 0x110CD) => False
     unicode.category(code) == .Cf
 }
-// Where what stands in one cell ends, how many cells `write!` takes for it, and whether it is a
+// Where what stands in one cell ends, how many cells `write` takes for it, and whether it is a
 // mark with nothing in front of it, which takes one. What else has no cell is not seen.
 glyph := (text: &str, at: int) -> (end: int, cells: int, loose: bool) {
     (end, cells) := layout.cluster(text, at)
@@ -261,7 +261,7 @@ glyph := (text: &str, at: int) -> (end: int, cells: int, loose: bool) {
     loose := unicode.category(code) is Mn | Me | Lo
     (end, { loose => 1, 0 }, loose)
 }
-// How many cells `write!` takes for a text that has room. It is `layout.width`, but that a mark
+// How many cells `write` takes for a text that has room. It is `layout.width`, but that a mark
 // with nothing in front of it takes one.
 pub width := (text: &str) -> int {
     mut sum := 0
@@ -290,31 +290,31 @@ cut := (text: &str, from: int, to: int) -> int {
 
 test "text stands in cells, and is cut at the edge" {
     mut one := Frame.new(6, 2)
-    one.write!(0, 0, "ab語cd") == 6
-    one.write!(3, 1, "x語語") == 3
+    one.write(0, 0, "ab語cd") == 6
+    one.write(3, 1, "x語語") == 3
     one.str() == "ab語cd\n   x語"
     // Half of a wide character is none.
-    one.write!(3, 0, "!") == 1
+    one.write(3, 0, "!") == 1
     one.str() == "ab !cd\n   x語"
-    one.write!(0, 0, "語語語", most = 3) == 3
-    one.write!(-1, 1, "語b") == 3
+    one.write(0, 0, "語語語", most = 3) == 3
+    one.write(-1, 1, "語b") == 3
     one.str() == "語 !cd\n b x語"
 }
 test "no text reaches the terminal as a command" {
     mut one := Frame.new(8, 1)
-    _ = one.write!(0, 0, "a\x1B]0;\x07\tb")
+    _ = one.write(0, 0, "a\x1B]0;\x07\tb")
     one.str() == "a\xEF\xBF\xBD]0;\xEF\xBF\xBD b"
-    one.write!(0, 0, "a\xE2\x80\xAEb\x1B[2J") == 6
+    one.write(0, 0, "a\xE2\x80\xAEb\x1B[2J") == 6
 }
 test "what is drawn as one stands in one cell" {
     mut one := Frame.new(12, 1)
     // A woman, a joiner and a microscope, a flag, a shade of skin and a Thai vowel.
-    one.write!(0, 0, "👩\xE2\x80\x8D🔬🇨🇭👍🏽\xE0\xB8\x81\xE0\xB8\xB1e\xCC\x81") == 8
+    one.write(0, 0, "👩\xE2\x80\x8D🔬🇨🇭👍🏽\xE0\xB8\x81\xE0\xB8\xB1e\xCC\x81") == 8
     one.str() == "👩\xE2\x80\x8D🔬🇨🇭👍🏽\xE0\xB8\x81\xE0\xB8\xB1e\xCC\x81"
     one.cell(0, 0).marks == "\xE2\x80\x8D🔬" and one.cell(1, 0).rune == 0
     // A mark alone stands on a blank.
     mut two := Frame.new(3, 1)
-    two.write!(0, 0, "\xCC\x81a") == 2
+    two.write(0, 0, "\xCC\x81a") == 2
     two.cell(0, 0) == Cell(' ', "\xCC\x81")
 }
 test "what is not seen takes no cell, and nothing stands far outside" {
@@ -328,18 +328,18 @@ test "what is not seen takes no cell, and nothing stands far outside" {
         "\x9B2\xCC"
     ] {
         mut one := Frame.new(9, 1)
-        one.write!(0, 0, text) == width(text)
+        one.write(0, 0, text) == width(text)
         one.str().len() <= 9
     }
     mut one := Frame.new(4, 2)
     for far in [int.min(), -int.max(), int.max()] {
-        one.write!(far, 0, "語a\xCC\x81", most = far) == 0
+        one.write(far, 0, "語a\xCC\x81", most = far) == 0
     }
-    one.fill!(&Rect(1, 1, int.max(), int.max()), sign = "x")
+    one.fill(&Rect(1, 1, int.max(), int.max()), sign = "x")
     one.str() == "\n xxx"
 }
 test "a cell holds no more than one can see" {
     mut one := Frame.new(4, 1)
-    one.write!(0, 0, &"e{"\xCC\x81".repeat(100_000)}x") == 2
+    one.write(0, 0, &"e{"\xCC\x81".repeat(100_000)}x") == 2
     one.str().len() < 2 * longest
 }

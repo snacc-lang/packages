@@ -16,7 +16,7 @@ pub read := (src: &str) -> Option(List(Option(str))) {
             at += 1
             while at < end and src[at] != '"' {
                 if src[at] == '\\' { at += 1 }
-                if at < end { item.push!(src[at]) }
+                if at < end { item.push(src[at]) }
                 at += 1
             }
             if at >= end { return None }
@@ -25,13 +25,13 @@ pub read := (src: &str) -> Option(List(Option(str))) {
             while at < end and src[at] != ',' {
                 // An array within an array.
                 if src[at] == '{' or src[at] == '}' or src[at] == '"' { return None }
-                item.push!(src[at])
+                item.push(src[at])
                 at += 1
             }
             if item.len() == 0 { return None }
         }
         text := str.from(&item)
-        out.push!({ not quoted and text == "NULL" => None, Some(text) })
+        out.push({ not quoted and text == "NULL" => None, Some(text) })
         at == end => break
         if src[at] != ',' { return None }
         at += 1
@@ -41,17 +41,17 @@ pub read := (src: &str) -> Option(List(Option(str))) {
 }
 // One item as it stands in such a text.
 pub push := (out: &mut List(u8), item: &Option(str)) {
-    if out.len() > 1 { out.push!(',') }
+    if out.len() > 1 { out.push(',') }
     item is {
         Some(text) => {
-            out.push!('"')
+            out.push('"')
             for i in 0..text.len() {
-                if text[i] == '"' or text[i] == '\\' { out.push!('\\') }
-                out.push!(text[i])
+                if text[i] == '"' or text[i] == '\\' { out.push('\\') }
+                out.push(text[i])
             }
-            out.push!('"')
+            out.push('"')
         }
-        None => out.push_str!(&"NULL")
+        None => out.push_str(&"NULL")
     }
 }
 
@@ -61,7 +61,7 @@ test "arrays as text" {
         == Some([Some("a"), None, Some("NULL"), Some("b,\"c\\")])
     mut out: List(u8) = "\{".bytes()
     for item in &[Some("a \"b\""), None, Some("")] { push(&mut out, item) }
-    out.push!('}')
+    out.push('}')
     read(&str.from(&out)) == Some([Some("a \"b\""), None, Some("")])
     for bad in ["", "\{", "a", "\{a,\}", "\{\{1\}\}", "\{\"a\}", "\{,\}", "\{a\"\}"] {
         read(&bad) == None

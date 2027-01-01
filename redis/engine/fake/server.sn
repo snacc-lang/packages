@@ -80,8 +80,8 @@ pub Stream := (
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
         self.state.value().change_with((self.at, bytes.copy()), (state, came) {
             (at, more) := came
-            state.peers[at].heard.extend!(&more)
-            while request(&mut state.peers[at].heard) is Some(words) { state.run!(at, words) }
+            state.peers[at].heard.extend(&more)
+            while request(&mut state.peers[at].heard) is Some(words) { state.run(at, words) }
         })
         Ok(())
     }
@@ -98,7 +98,7 @@ pub dial := (
     faults: Faults = Faults()
 ) -> Stream {
     at := state.value().change((it) {
-        it.peers.push!(Peer())
+        it.peers.push(Peer())
         it.peers.len() - 1
     })
     Stream(state.copy(), at, faults, all.shared(0))
@@ -112,7 +112,7 @@ request := (bytes: &mut List(u8)) -> Option(List(str)) {
     for _ in 0..count {
         size := header(bytes, &mut at, '$')?
         if at + size + 2 > bytes.len() { return None }
-        words.push!(str.from(&bytes.slice(at, at + size)))
+        words.push(str.from(&bytes.slice(at, at + size)))
         at += size + 2
     }
     bytes = bytes.slice(at, bytes.len())

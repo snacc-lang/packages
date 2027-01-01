@@ -29,7 +29,7 @@ pub secure := tube.secure
 pub over := tube.over
 pub Log := log.Log
 pub Form := log.Form
-// How `relay!` ends.
+// How `relay` ends.
 pub Relayed := handed.Relayed
 // What went wrong, and what was waited for.
 pub Error := errors.Error

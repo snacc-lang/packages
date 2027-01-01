@@ -57,13 +57,13 @@ piped := (pool: &redis.Pool, who: int, i: int) -> Result((), redis.Error) {
     lease := pool.lease()?
     mut pipe := lease.db().pipeline()
     mut places: List(redis.Place(str)) = []
-    for j in 0..20 { places.push!(pipe.add!(redis.command(("ECHO", "{who}.{i}.{j}")))) }
-    answers := pipe.send!()?
+    for j in 0..20 { places.push(pipe.add(redis.command(("ECHO", "{who}.{i}.{j}")))) }
+    answers := pipe.send()?
     for j in 0..20 { must.that(answers.get(&places[j])? == "{who}.{i}.{j}") }
     mut tx := lease.db().begin(watch = &["chaos:{who}"])?
-    one := tx.add!(redis.command(("ECHO", "{who}:{i}")))
+    one := tx.add(redis.command(("ECHO", "{who}:{i}")))
     two: redis.Place(str) = one
-    must.that(tx.commit!()?.get(&two)? == "{who}:{i}")
+    must.that(tx.commit()?.get(&two)? == "{who}:{i}")
     Ok(())
 }
 
@@ -76,7 +76,7 @@ storm := (
     pool := client.pool(to, most = 8, fresh = 0)
     mut all := Tally()
     mut who: List(int) = []
-    for i in 0..12 { who.push!(i) }
+    for i in 0..12 { who.push(i) }
     for done in sys.tasks.over(&who, 12, (i) { work(&pool, i, rounds) }) {
         result: Result(Tally, redis.Error) = done
         one := result?

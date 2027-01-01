@@ -12,18 +12,18 @@ size := 32
 // The bytes of a public key. None for another algorithm or curve.
 pub public := (bytes: &List(u8)) -> Option(List(u8)) {
     mut all := der.Reader.from(bytes)
-    mut info := all.next!(der.sequence)?
+    mut info := all.next(der.sequence)?
     not named(&mut info) => None
-    key := info.bits!()?.rest()
+    key := info.bits()?.rest()
     info.is_done() and all.is_done() => Some(key)
     None
 }
 // Whether what comes next is the name of this curve.
 named := (info: &mut der.Reader) -> bool {
-    mut kind := info.next!(der.sequence) is { Some(it) => it, None => return False }
-    kind.next!(der.identifier) is Some(it)
+    mut kind := info.next(der.sequence) is { Some(it) => it, None => return False }
+    kind.next(der.identifier) is Some(it)
         and it.rest() == elliptic
-        and kind.next!(der.identifier) is Some(own)
+        and kind.next(der.identifier) is Some(own)
         and own.rest() == curve
         and kind.is_done()
 }
@@ -34,20 +34,20 @@ pub private := (bytes: &List(u8)) -> Option((Secret(List(u8)), List(List(u8)))) 
     is_alone := opened is None
     (content, outside) := opened.or((der.Reader.from(bytes), None))
     mut all := content
-    mut key := all.next!(der.sequence)?
-    key.natural!()? != [1] => None
-    number := key.next!(der.octets)?
-    said := key.maybe!(0xA0)
+    mut key := all.next(der.sequence)?
+    key.natural()? != [1] => None
+    number := key.next(der.octets)?
+    said := key.maybe(0xA0)
     said is None and is_alone => None
     if said is Some(it) {
         mut one := it
-        if one.next!(der.identifier)?.rest() != curve or not one.is_done() { return None }
+        if one.next(der.identifier)?.rest() != curve or not one.is_done() { return None }
     }
     mut public: List(List(u8)) = []
-    if outside is Some(it) { public.push!(it.copy()) }
-    if key.maybe!(0xA1) is Some(it) {
+    if outside is Some(it) { public.push(it.copy()) }
+    if key.maybe(0xA1) is Some(it) {
         mut one := it
-        public.push!(one.bits!()?.rest())
+        public.push(one.bits()?.rest())
         if not one.is_done() { return None }
     }
     all.is_done() and key.is_done() => Some((filled(&Secret.from(number.rest()))?, public))
@@ -56,14 +56,14 @@ pub private := (bytes: &List(u8)) -> Option((Secret(List(u8)), List(List(u8)))) 
 // The content of PKCS #8, and the public key that may stand next to it, RFC 5958.
 outer := (bytes: &List(u8)) -> Option((der.Reader, Option(List(u8)))) {
     mut all := der.Reader.from(bytes)
-    mut info := all.next!(der.sequence)?
-    version := info.natural!()?
+    mut info := all.next(der.sequence)?
+    version := info.natural()?
     version != [0] and version != [1] => None
     not named(&mut info) => None
-    key := info.next!(der.octets)?
+    key := info.next(der.octets)?
     // Attributes say nothing here.
-    _ = info.maybe!(0xA0)
-    public := info.maybe!(0x81) is {
+    _ = info.maybe(0xA0)
+    public := info.maybe(0x81) is {
         Some(it) => {
             both := it.rest()
             if both.len() == 0 or both[0] != 0 { return None }
@@ -82,8 +82,8 @@ filled := (number: &Secret(List(u8))) -> Option(Secret(List(u8))) {
     count := given.len()
     for i in 0..count - size { if given[i] != 0 { return None } }
     mut out: List(u8) = []
-    out.reserve!(size)
-    for _ in 0..size - count { out.push!(0) }
-    out.extend_slice!(given, numbers.max(count - size, 0), count)
+    out.reserve(size)
+    for _ in 0..size - count { out.push(0) }
+    out.extend_slice(given, numbers.max(count - size, 0), count)
     Some(Secret.from(out))
 }

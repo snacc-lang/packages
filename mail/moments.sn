@@ -29,9 +29,9 @@ pub parse := (raw: &str) -> Option(zones.Time) {
     mut parts: List(str) = []
     for one in scan.pieces(raw) {
         one.token is {
-            Atom(text) => parts.push!(text)
+            Atom(text) => parts.push(text)
             // As in `12 : 30`, and in `Fri , 1 Jan`.
-            Sign(c) and c == ':' => parts.push!(":")
+            Sign(c) and c == ':' => parts.push(":")
             _ => { }
         }
     }

@@ -53,7 +53,7 @@ main := (sys: System) -> Result {
         out(&letter(to, subject, text)?)
     }
 
-    say("plain", server.send!(&short(&wish.to, "plain", "one\n.\n..two\nFrom me\n\n")?))
+    say("plain", server.send(&short(&wish.to, "plain", "one\n.\n..two\nFrom me\n\n")?))
     mut full := letter(
         &wish.to
         "Grüße aus Zürich 🎄 und 日本, lang genug für eine zweite Zeile"
@@ -62,11 +62,11 @@ main := (sys: System) -> Result {
     full.html = Some("<p>Grüße <img src=\"cid:x@y\"></p>")
     full.pictures = [mail.Picture("x@y", [1, 2, 3], mail.Kind.parse("image/png")?)]
     full.files = [mail.File("Übersicht.pdf", [0, 13, 10, 46, 255])]
-    say("full", server.send!(&out(&full)?))
-    say("large", server.send!(&short(&wish.to, "large", ".{"x".repeat(70)}\n".repeat(70_000))?))
+    say("full", server.send(&out(&full)?))
+    say("large", server.send(&short(&wish.to, "large", ".{"x".repeat(70)}\n".repeat(70_000))?))
     say(
         "wide"
-        server.send!(
+        server.send(
             &mail.Outgoing.from(
                 Some(mail.Address.parse("ann@a.test")?)
                 mail.Address.parse_all(&wish.to)?
@@ -77,12 +77,12 @@ main := (sys: System) -> Result {
     if can.utf8 {
         mut script := letter(&wish.to, "script", "x")?
         script.from = mail.Address.parse("zoë@a.test")?
-        say("script", server.send!(&out(&script)?))
+        say("script", server.send(&out(&script)?))
     }
     if wish.nobody is Some(nobody) {
         both := "{wish.to}, {nobody}"
-        say("nobody, all", server.send!(&short(&both, "nobody all", "x")?))
-        some := server.send!(&short(&both, "nobody some", "x")?, partial = True)
+        say("nobody, all", server.send(&short(&both, "nobody all", "x")?))
+        some := server.send(&short(&both, "nobody some", "x")?, partial = True)
         if some is Ok(got) {
             sys.stdout.print("refused: {got.refused.map((one) { one.str() }).join("; ")}")
         }
@@ -94,12 +94,12 @@ main := (sys: System) -> Result {
             key := mail.SigningKey.parse(&str.from(&sys.fs.read(wish.key[i].copy())?))?
             signed = mail.Signer.new("a.test", "k{i}", key)?.sign(&signed, sys.clock.now())?
         }
-        say("signed", server.send!(&signed))
+        say("signed", server.send(&signed))
     }
     begin := sys.clock.steady()
-    for i in 0..200 { _ = server.send!(&short(&wish.to, "many {i}", "x")?)? }
+    for i in 0..200 { _ = server.send(&short(&wish.to, "many {i}", "x")?)? }
     sys.stdout.print("200 in {time.brief(sys.clock.steady() - begin)}")
-    server.check!()?
+    server.check()?
     server.close()?
     Ok(())
 }

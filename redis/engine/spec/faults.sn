@@ -18,12 +18,12 @@ session := (world: &setup.World, faults: server.Faults) -> Result(str, errors.Er
     db := world.connect(faults = faults)?
     db.run(strings.set("key", "value"))?
     mut pipe := db.pipeline()
-    place := pipe.add!(strings.incr("n"))
-    _ = pipe.send!()?.get(&place)?
+    place := pipe.add(strings.incr("n"))
+    _ = pipe.send()?.get(&place)?
     mut tx := db.begin(watch = &["key"])?
-    got: Option(str) = tx.run!(strings.get("key"))?
-    _ = tx.add!(keys.ping())
-    _ = tx.commit!()?
+    got: Option(str) = tx.run(strings.get("key"))?
+    _ = tx.add(keys.ping())
+    _ = tx.commit()?
     Ok(got.or(""))
 }
 
@@ -80,13 +80,13 @@ Bytes := (from: testing.Input) {
 answers := (bytes: &List(u8), chunk: int) -> bool {
     limits := options.Options().limits
     mut out := wire.new(Bytes(testing.input(str.from(bytes), chunk = chunk)), limits, None)
-    while out.reply!() is Ok(_) { }
+    while out.reply() is Ok(_) { }
     out.broken is Some(_)
 }
 answer := (text: &str) -> Result(value.Value, errors.Error) {
     limits := options.Options().limits
     mut out := wire.new(Bytes(testing.input(text.copy())), limits, None)
-    out.reply!()
+    out.reply()
 }
 
 test "every kind of answer" {
@@ -138,11 +138,11 @@ test "any bytes" {
             mut all: List(u8) = []
             for part in parts {
                 (tag, number, body) := part
-                all.push!(tags[int(tag) % tags.len()])
-                for b in number.str().bytes() { all.push!(b) }
-                all.push!('\r')
-                all.push!('\n')
-                all.extend!(&body)
+                all.push(tags[int(tag) % tags.len()])
+                for b in number.str().bytes() { all.push(b) }
+                all.push('\r')
+                all.push('\n')
+                all.extend(&body)
             }
             answers(&all, 4096)
         }

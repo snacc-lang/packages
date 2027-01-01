@@ -22,7 +22,7 @@ shown := (sign: str, bytes: &List(u8), form: &Form) -> str {
             mut from := 0
             while from < src.len() {
                 end := src.find("\n", from) is { Some(at) => at + 1, None => src.len() }
-                out.push!("{sign} {text.quoted(src.view(from, end))}")
+                out.push("{sign} {text.quoted(src.view(from, end))}")
                 from = end
             }
             out.join("\n")

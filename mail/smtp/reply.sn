@@ -46,7 +46,7 @@ pub joined := (code: int, all: &List(str)) -> Reply {
             }
             text.trim().copy()
         })
-        lines.push!(rest)
+        lines.push(rest)
     }
     Reply(code, status, lines)
 }
@@ -58,7 +58,7 @@ marked := (code: int, text: &str) -> Option((Status, int)) {
     mut numbers: List(int) = []
     for one in &parts {
         if one.len() == 0 or one.len() > 3 { return None }
-        numbers.push!(int.parse(one)?)
+        numbers.push(int.parse(one)?)
     }
     numbers[0] != code / 100 or numbers[1] < 0 or numbers[2] < 0 => None
     Some((Status(numbers[0], numbers[1], numbers[2]), end))

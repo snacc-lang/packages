@@ -10,11 +10,11 @@ pub list := (src: &str, depth: int) -> Result(str, fault.Fault) {
     tree := stream.read(src, depth)?
     mut out := ["+STR"]
     for document in &tree.documents {
-        out.push!({ document.opened => "+DOC ---", "+DOC" })
+        out.push({ document.opened => "+DOC ---", "+DOC" })
         node(&tree, document.root, &mut out)
-        out.push!({ document.closed => "-DOC ...", "-DOC" })
+        out.push({ document.closed => "-DOC ...", "-DOC" })
     }
-    out.push!("-STR")
+    out.push("-STR")
     Ok("{out.join("\n")}\n")
 }
 node := (tree: &nodes.Tree, at: int, out: &mut List(str)) {
@@ -39,18 +39,18 @@ node := (tree: &nodes.Tree, at: int, out: &mut List(str)) {
                 .replace("\t", "\\t")
                 .replace("\n", "\\n")
                 .replace("\r", "\\r")
-            out.push!("=VAL{props} {mark}{said}")
+            out.push("=VAL{props} {mark}{said}")
         }
         Sequence(items, flow) => {
-            out.push!("+SEQ{ { flow => " []", "" } }{props}")
+            out.push("+SEQ{ { flow => " []", "" } }{props}")
             for item in items { node(tree, item, out) }
-            out.push!("-SEQ")
+            out.push("-SEQ")
         }
         Mapping(items, flow) => {
-            out.push!("+MAP{ { flow => " \{\}", "" } }{props}")
+            out.push("+MAP{ { flow => " \{\}", "" } }{props}")
             for item in items { node(tree, item, out) }
-            out.push!("-MAP")
+            out.push("-MAP")
         }
-        Alias(name, _) => out.push!("=ALI *{name}")
+        Alias(name, _) => out.push("=ALI *{name}")
     }
 }

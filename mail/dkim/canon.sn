@@ -21,21 +21,21 @@ pub Form := Simple | Relaxed {
                 mut end := next
                 if end > from and src[end - 1] == '\n' { end -= 1 }
                 if end > from and end < next and src[end - 1] == '\r' { end -= 1 }
-                out.push_slice!(src, from, end)
-                if end < next { out.push_str!("\r\n") }
+                out.push_slice(src, from, end)
+                if end < next { out.push_str("\r\n") }
                 from = next
             }
             return
         }
-        out.push_str!(src.slice(at.from, at.end).lower())
-        out.push!(':')
+        out.push_str(src.slice(at.from, at.end).lower())
+        out.push(':')
         pressed(src, at.value, at.to, out)
-        out.push_str!("\r\n")
+        out.push_str("\r\n")
     }
     // Everything from `from` on.
     pub body := (&self, src: &str, from: int) -> List(u8) {
         mut out: List(u8) = []
-        out.reserve!(src.len() - from + 2)
+        out.reserve(src.len() - from + 2)
         mut at := from
         // Behind the last line that is not empty.
         mut solid := 0
@@ -46,16 +46,16 @@ pub Form := Simple | Relaxed {
             if end > at and src[end - 1] == '\r' { end -= 1 }
             before := out.len()
             self is {
-                Simple => out.push_slice!(src, at, end)
+                Simple => out.push_slice(src, at, end)
                 Relaxed => lines(src, at, end, &mut out)
             }
             filled := out.len() > before
-            out.push_str!("\r\n")
+            out.push_str("\r\n")
             if filled { solid = out.len() }
             at = next
         }
-        out.truncate!(solid)
-        if solid == 0 and self is Simple { out.push_str!("\r\n") }
+        out.truncate(solid)
+        if solid == 0 and self is Simple { out.push_str("\r\n") }
         out
     }
 }
@@ -67,9 +67,9 @@ lines := (src: &str, from: int, to: int, out: &mut List(u8)) {
         if is_blank(src[i]) {
             blank = True
         } else {
-            if blank { out.push!(' ') }
+            if blank { out.push(' ') }
             blank = False
-            out.push!(src[i])
+            out.push(src[i])
         }
     }
 }
@@ -82,9 +82,9 @@ pub pressed := (src: &str, from: int, to: int, out: &mut List(u8)) {
         if c.is_space() {
             blank = True
         } else {
-            if blank and out.len() > start { out.push!(' ') }
+            if blank and out.len() > start { out.push(' ') }
             blank = False
-            out.push!(c)
+            out.push(c)
         }
     }
 }
@@ -95,11 +95,11 @@ pub chosen := (src: &str, form: &Form, all: &List(headers.Span), names: &List(st
     mut left: maps.Map(str, List(int)) = maps.Map.new()
     for i in 0..all.len() {
         name := src.slice(all[i].from, all[i].end).lower()
-        left.entry_with!(&name, () -> List(int) { [] }).push!(i)
+        left.entry_with(&name, () -> List(int) { [] }).push(i)
     }
     mut out: List(u8) = []
     for name in names {
-        if left.change!(&name.lower(), (at) { at.pop!() }) is Some(Some(at)) {
+        if left.change(&name.lower(), (at) { at.pop() }) is Some(Some(at)) {
             form.header(src, &all[at], &mut out)
         }
     }

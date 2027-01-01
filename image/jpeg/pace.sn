@@ -12,7 +12,7 @@ pub Pace := (data: huffman.Bits, interval: int, left: int, restarts: int) {
     }
     pub fault := (&self, what: str) -> Fault { Fault(self.data.at, what) }
     // Goes on to the next unit, and says whether a restart is in front of it.
-    pub unit! := (&mut self) -> Result(bool, Fault) {
+    pub unit := (&mut self) -> Result(bool, Fault) {
         self.data.overrun() => Err(self.fault("the data of a scan ends too early"))
         self.interval == 0 => Ok(False)
         if self.left > 0 {
@@ -20,19 +20,19 @@ pub Pace := (data: huffman.Bits, interval: int, left: int, restarts: int) {
             return Ok(False)
         }
         broken := self.fault("a restart marker is missing or out of turn")
-        Some(next) := self.data.rest!() else => return Err(broken)
+        Some(next) := self.data.rest() else => return Err(broken)
         src := self.data.src
         marker: u8 = u8.truncate(0xD0 + self.restarts % 8)
         next + 2 > src.len() or src[next] != 0xFF or src[next + 1] != marker => Err(broken)
-        self.data.restart!(next + 2)
+        self.data.restart(next + 2)
         self.restarts += 1
         self.left = self.interval - 1
         Ok(True)
     }
     // Where the file goes on behind the last unit.
-    pub finish! := (&mut self) -> Result(int, Fault) {
+    pub finish := (&mut self) -> Result(int, Fault) {
         self.data.overrun() => Err(self.fault("the data of a scan ends too early"))
-        Some(end) := self.data.rest!() else =>
+        Some(end) := self.data.rest() else =>
             return Err(self.fault("bytes left over behind a scan"))
         Ok(end)
     }

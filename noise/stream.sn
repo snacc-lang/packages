@@ -13,7 +13,7 @@ pub send := (to: &io.Writer, message: &List(u8)) -> Result((), io.Error) {
     size := message.len()
     if size > most { panic("a message of Noise has at most {most} bytes, not {size}") }
     mut out: List(u8) = [u8.truncate(bits.shr(size, 8)), u8.truncate(size)]
-    out.extend!(message)
+    out.extend(message)
     to.write(&out)
 }
 // The next message that `send` wrote. None when the stream ends between two, and an error when it
@@ -35,7 +35,7 @@ exactly := (from: &io.Reader, count: int) -> Result(List(u8), io.Error) {
     while out.len() < count {
         piece := from.read(count - out.len())?
         if piece.len() == 0 { break }
-        out.extend!(&piece)
+        out.extend(&piece)
     }
     Ok(out)
 }

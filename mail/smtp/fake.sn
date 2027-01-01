@@ -68,7 +68,7 @@ pub Server := (
 )
 // A line of the client, or the end of the conversation.
 Peer(S: tls.Transport) := (below: wire.Link(S), inbox: List(u8) = [], heard: List(str) = []) {
-    next! := (&mut self) -> Option(str) {
+    next := (&mut self) -> Option(str) {
         while {
             if str.from(&self.inbox).cut("\r\n") is Some((line, rest)) {
                 out := line.copy()
@@ -77,7 +77,7 @@ Peer(S: tls.Transport) := (below: wire.Link(S), inbox: List(u8) = [], heard: Lis
             }
             Ok(got) := self.below.read(4096) else => return None
             if got.len() == 0 { return None }
-            self.inbox.extend!(&got)
+            self.inbox.extend(&got)
         }
     }
     say := (&self, text: &str) -> bool { self.below.write(&"{text}\r\n".bytes()) is Ok(_) }
@@ -103,18 +103,18 @@ Server {
         mut line := "(connect)"
         while {
             lock := { peer.below is Secure(_) => self.lock.copy(), "" }
-            peer.heard.push!("{lock}{line}")
+            peer.heard.push("{lock}{line}")
             word := line.cut(" ") is { Some((word, _)) => word.copy(), None => line.copy() }
             mut answer := {
                 in_text and line != "." => None
                 line == "(connect)" => Some("220 mail.test")
                 word == "EHLO" => {
                     mut all := ["mail.test"]
-                    all.extend!(&self.can)
-                    if self.tls is Starttls and lock == "" { all.push!("STARTTLS") }
+                    all.extend(&self.can)
+                    if self.tls is Starttls and lock == "" { all.push("STARTTLS") }
                     mut lines: List(str) = []
                     for i in 0..all.len() {
-                        lines.push!("250{ i + 1 == all.len() => " ", "-" }{all[i]}")
+                        lines.push("250{ i + 1 == all.len() => " ", "-" }{all[i]}")
                     }
                     Some(lines.join("\r\n"))
                 }
@@ -129,7 +129,7 @@ Server {
                 line == start or (start != "" and line.starts_with(start))
             })
             if known is Some(at) and answer is Some(_) {
-                (_, text) := says.remove!(at)
+                (_, text) := says.remove(at)
                 if text == "" { break }
                 answer = { text == "..." => None, Some(text) }
             }
@@ -152,7 +152,7 @@ Server {
                 peer = Peer(wire.Link.Secure(safe), [], heard)
             }
             _ = clock.sleep(self.rest)
-            Some(next) := peer.next!() else => break
+            Some(next) := peer.next() else => break
             line = next
         }
         Peer(_, _, heard) := peer
@@ -197,7 +197,7 @@ Server {
                             &testing.entropy(2)
                             &world.clock
                         )
-                        heard.change_with(lines, (all, new) { all.extend!(&new) })
+                        heard.change_with(lines, (all, new) { all.extend(&new) })
                         None
                     }
                 }

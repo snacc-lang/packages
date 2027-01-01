@@ -63,13 +63,13 @@ pub Options := (
                 if pair == "" { continue }
                 Some((name, value)) := pair.cut("=") else =>
                     return Err(errors.Config("`{pair}` in the address has no value"))
-                out.take!(&plain(&name)?, plain(&value)?)?
+                out.take(&plain(&name)?, plain(&value)?)?
             }
         }
         out.user == "" => Err(errors.Config("the address names no user"))
         Ok(out)
     }
-    take! := (&mut self, name: &str, value: str) -> Result((), errors.Error) {
+    take := (&mut self, name: &str, value: str) -> Result((), errors.Error) {
         name is {
             "user" => self.user = value
             "password" => self.password = Some(value)

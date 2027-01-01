@@ -58,12 +58,12 @@ packed := (values: &List(u8), width: int, height: int, depth: int) -> List(u8) {
         for x in 0..width {
             byte = byte * bits.shl(1, depth) + int(values[y * width + x])
             if x % (8 / depth) == 8 / depth - 1 {
-                out.push!(u8.truncate(byte))
+                out.push(u8.truncate(byte))
                 byte = 0
             }
         }
         rest := width % (8 / depth)
-        if rest != 0 { out.push!(u8.truncate(bits.shl(byte, 8 - rest * depth))) }
+        if rest != 0 { out.push(u8.truncate(bits.shl(byte, 8 - rest * depth))) }
     }
     out
 }
@@ -88,7 +88,7 @@ stored := (from: &Sheet, form: &format.Form) -> Result(Stored, Error) {
             a := narrow(p.a, 8)?
             id := ((r * 256 + g) * 256 + b) * 256 + a
             seen.find(&id) is {
-                Some(index) => out.data.push!(u8.truncate(index))
+                Some(index) => out.data.push(u8.truncate(index))
                 None => {
                     index := seen.len()
                     if index >= bits.shl(1, depth) {
@@ -96,12 +96,12 @@ stored := (from: &Sheet, form: &format.Form) -> Result(Stored, Error) {
                             "more than {index} colors do not fit a palette of {depth} bits: quantize the picture first"
                         ))
                     }
-                    seen.set!(id, index)
-                    out.data.push!(u8.truncate(index))
-                    out.palette.push!(u8.truncate(r))
-                    out.palette.push!(u8.truncate(g))
-                    out.palette.push!(u8.truncate(b))
-                    alphas.push!(u8.truncate(a))
+                    seen.set(id, index)
+                    out.data.push(u8.truncate(index))
+                    out.palette.push(u8.truncate(r))
+                    out.palette.push(u8.truncate(g))
+                    out.palette.push(u8.truncate(b))
+                    alphas.push(u8.truncate(a))
                 }
             }
         }
@@ -115,8 +115,8 @@ stored := (from: &Sheet, form: &format.Form) -> Result(Stored, Error) {
     see := color is GrayAlpha or color is Rgba
     put := (to: &mut List(u8), value: int) -> Result((), Error) {
         sample := narrow(value, depth)?
-        if depth == 16 { to.push!(u8.truncate(sample / 256)) }
-        to.push!(u8.truncate(sample))
+        if depth == 16 { to.push(u8.truncate(sample / 256)) }
+        to.push(u8.truncate(sample))
         Ok(())
     }
     for at in 0..count {
@@ -140,8 +140,8 @@ stored := (from: &Sheet, form: &format.Form) -> Result(Stored, Error) {
 chunk := (out: &mut List(u8), name: str, data: &List(u8)) {
     cursor.be32(out, data.len())
     start := out.len()
-    out.push_str!(&name)
-    out.extend!(data)
+    out.push_str(&name)
+    out.extend(data)
     cursor.be32(out, int(crc32.of(out, from = start)))
 }
 
@@ -152,11 +152,11 @@ latin := (text: &str) -> Option(List(u8)) {
     while i < text.len() {
         byte := text[i]
         if byte < 128 {
-            out.push!(byte)
+            out.push(byte)
             i += 1
         } else {
             byte < 194 or byte > 195 or i + 1 >= text.len() => return None
-            out.push!((byte - 192) * 64 + text[i + 1] % 64)
+            out.push((byte - 192) * 64 + text[i + 1] % 64)
             i += 2
         }
     }
@@ -177,23 +177,23 @@ describe := (out: &mut List(u8), meta: &Meta, tries: int) -> Result((), Error) {
             return Err(unfit("the key `{text.key}` is not 1 to 79 characters of Latin-1"))
         }
         mut data := key
-        data.push!(0)
+        data.push(0)
         latin(&text.value) is {
             Some(value) => {
                 // Packing pays for itself only for longer text.
                 if value.len() < 512 {
-                    data.extend!(&value)
+                    data.extend(&value)
                     chunk(out, "tEXt", &data)
                 } else {
-                    data.push!(0)
-                    data.extend!(&compress.pack(&value, .Zlib, tries = tries))
+                    data.push(0)
+                    data.extend(&compress.pack(&value, .Zlib, tries = tries))
                     chunk(out, "zTXt", &data)
                 }
             }
             None => {
                 // Not packed, no language and no translated key word.
-                for _ in 0..4 { data.push!(0) }
-                data.push_str!(&text.value)
+                for _ in 0..4 { data.push(0) }
+                data.push_str(&text.value)
                 chunk(out, "iTXt", &data)
             }
         }
@@ -224,12 +224,12 @@ pub write := (from: &Sheet, options: &format.Options) -> Result(List(u8), Error)
         if width == 0 or height == 0 { continue }
         mut part: List(u8) = []
         if options.interlaced {
-            part.reserve!(width * height * pixel)
+            part.reserve(width * height * pixel)
             for y in 0..height {
                 line := (pass.y + y * pass.down) * from.width
                 for x in 0..width {
                     at := (line + pass.x + x * pass.right) * pixel
-                    part.extend_slice!(data, at, at + pixel)
+                    part.extend_slice(data, at, at + pixel)
                 }
             }
         }
@@ -242,12 +242,12 @@ pub write := (from: &Sheet, options: &format.Options) -> Result(List(u8), Error)
         }
     }
     mut out: List(u8) = []
-    out.extend!(&format.signature)
+    out.extend(&format.signature)
     mut head: List(u8) = []
     cursor.be32(&mut head, from.width)
     cursor.be32(&mut head, from.height)
-    head.extend!(&[u8.truncate(depth), u8.truncate(color.code()), 0, 0])
-    head.push!({ options.interlaced => 1, 0 })
+    head.extend(&[u8.truncate(depth), u8.truncate(color.code()), 0, 0])
+    head.push({ options.interlaced => 1, 0 })
     chunk(&mut out, "IHDR", &head)
     describe(&mut out, &options.meta, options.tries)?
     if converted.palette.len() > 0 { chunk(&mut out, "PLTE", &converted.palette) }

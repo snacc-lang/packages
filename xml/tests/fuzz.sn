@@ -28,17 +28,17 @@ built := (pieces: &List(Piece)) -> str {
     for piece in pieces {
         piece is {
             Open(name, value) => {
-                out.push_str!("<{one(&names, name)} {one(&names, value / 32)}=\"")
-                out.push_str!("{one(&values, value % 32)}\">")
+                out.push_str("<{one(&names, name)} {one(&names, value / 32)}=\"")
+                out.push_str("{one(&values, value % 32)}\">")
             }
-            Close(name) => out.push_str!("</{one(&names, name)}>")
-            Empty(name, other) => out.push_str!("<{one(&names, name)} {one(&names, other)}=\"u\"/>")
-            Words(text) => out.push_str!(&text)
-            Section(text) => out.push_str!("<![CDATA[{text}]]>")
-            Comment(text) => out.push_str!("<!--{text}-->")
-            Instruction(text) => out.push_str!("<?t {text}?>")
-            Reference(which) => out.push_str!(&one(&references, which))
-            Raw(text) => out.push_str!(&text)
+            Close(name) => out.push_str("</{one(&names, name)}>")
+            Empty(name, other) => out.push_str("<{one(&names, name)} {one(&names, other)}=\"u\"/>")
+            Words(text) => out.push_str(&text)
+            Section(text) => out.push_str("<![CDATA[{text}]]>")
+            Comment(text) => out.push_str("<!--{text}-->")
+            Instruction(text) => out.push_str("<?t {text}?>")
+            Reference(which) => out.push_str(&one(&references, which))
+            Raw(text) => out.push_str(&text)
         }
     }
     str.from(&out)
@@ -76,10 +76,10 @@ holds := (text: &str) -> bool {
 events(R: io.Reader) := (reader: xml.Reader(R)) -> str {
     mut from := reader
     mut out: List(u8) = []
-    while from.next!() is Some(got) {
+    while from.next() is Some(got) {
         got is {
-            Ok(event) => out.push_str!("{event}\n")
-            Err(error) => out.push_str!("{error.line}:{error.column}: {error.problem}\n")
+            Ok(event) => out.push_str("{event}\n")
+            Err(error) => out.push_str("{error.line}:{error.column}: {error.problem}\n")
         }
     }
     str.from(&out)

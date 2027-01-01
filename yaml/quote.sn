@@ -52,7 +52,7 @@ pub look := (text: &str, flow: bool) -> Seen {
 // else. `flow` is between brackets, and `seen` is what `look` found with the same.
 pub put := (out: &mut List(u8), text: &str, seen: &Seen) {
     if plain(text, seen) {
-        out.push_str!(text)
+        out.push_str(text)
     } else if seen.quotes and not seen.odd and not seen.lines {
         single(out, text)
     } else {
@@ -130,21 +130,21 @@ escaped := (text: &str, at: int) -> Option((int, int)) {
     None
 }
 pub single := (out: &mut List(u8), text: &str) {
-    out.push!('\'')
+    out.push('\'')
     for c in text {
-        if c == '\'' { out.push!('\'') }
+        if c == '\'' { out.push('\'') }
         // A line end would be folded, so a text with one is never written like this.
-        out.push!(c)
+        out.push(c)
     }
-    out.push!('\'')
+    out.push('\'')
 }
 pub double := (out: &mut List(u8), text: &str) {
-    out.push!('"')
+    out.push('"')
     mut at := 0
     while at < text.len() {
         c := text[at]
         if c >= ' ' and c < 0x7F and c != '"' and c != '\\' {
-            out.push!(c)
+            out.push(c)
             at += 1
             continue
         }
@@ -155,35 +155,35 @@ pub double := (out: &mut List(u8), text: &str) {
                     at += size
                 }
                 None => {
-                    out.push!(c)
+                    out.push(c)
                     at += 1
                 }
             }
             continue
         }
-        out.push!('\\')
+        out.push('\\')
         c is {
-            '"' | '\\' => out.push!(c)
-            '\n' => out.push!('n')
-            '\t' => out.push!('t')
-            '\r' => out.push!('r')
-            0 => out.push!('0')
-            27 => out.push!('e')
+            '"' | '\\' => out.push(c)
+            '\n' => out.push('n')
+            '\t' => out.push('t')
+            '\r' => out.push('r')
+            0 => out.push('0')
+            27 => out.push('e')
             _ => {
-                out.push!('x')
-                out.push_str!(hex.print(&[c]))
+                out.push('x')
+                out.push_str(hex.print(&[c]))
             }
         }
         at += 1
     }
-    out.push!('"')
+    out.push('"')
 }
 number := (out: &mut List(u8), code: int) {
     if code < 0x100 {
-        out.push_str!("\\x")
-        out.push_str!(hex.print(&[u8(code)]))
+        out.push_str("\\x")
+        out.push_str(hex.print(&[u8(code)]))
         return
     }
-    out.push_str!("\\u")
-    out.push_str!(hex.print(&[u8(code / 256), u8.truncate(code)]))
+    out.push_str("\\u")
+    out.push_str(hex.print(&[u8(code / 256), u8.truncate(code)]))
 }

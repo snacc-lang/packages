@@ -112,7 +112,7 @@ pub Elf := (
             end := one.offset + one.size
             mut from := one.offset
             while out.len() < most and bytes.find(&self.src.bytes, what, from, end) is Some(at) {
-                out.push!(one.address +% u64(at - one.offset) +% self.base)
+                out.push(one.address +% u64(at - one.offset) +% self.base)
                 from = at + 1
             }
         }
@@ -141,7 +141,7 @@ pub Elf := (
                 if not is_over and text.is_shown(self.src.bytes[at]) { continue }
                 if at > from and at - from >= least {
                     place := one.address +% u64(from - one.offset) +% self.base
-                    out.push!(Text(place, str.from_slice(&self.src.bytes, from, at)))
+                    out.push(Text(place, str.from_slice(&self.src.bytes, from, at)))
                 }
                 from = at + 1
             }
@@ -194,7 +194,7 @@ tags := (src: &source.Source, of: &layout.Layout) -> Result(List((u64, u64)), so
     for at in &src.table(one.offset, one.size / (step * 2), step * 2, what)? {
         pair := (src.wide_word(at, what)?, src.wide_word(at + step, what)?)
         if pair == (0, 0) { break }
-        out.push!(pair)
+        out.push(pair)
     }
     Ok(out)
 }

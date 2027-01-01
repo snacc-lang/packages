@@ -30,7 +30,7 @@ noted := (dir: &fs.Dir, file: str) -> Result(List((str, u64))) {
     mut out: List((str, u64)) = []
     for line in fs.read_str(dir, file)?.lines() {
         Some((place, name)) := line.cut(" ") else => return Err("{file}: {line}")
-        out.push!((name.copy(), ctf.address(place)?))
+        out.push((name.copy(), ctf.address(place)?))
     }
     Ok(out)
 }

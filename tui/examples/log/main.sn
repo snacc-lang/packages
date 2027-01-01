@@ -27,7 +27,7 @@ Log := (
     wrong: Option(str) = None
 ) {
     // Reads the file again when it has another size, and stays at the end where that was seen.
-    load!(D: fs.Reader) := (&mut self, dir: &D, name: &str) {
+    load(D: fs.Reader) := (&mut self, dir: &D, name: &str) {
         follows := self.at.is_end(self.lines.len())
         self.wrong = tail(dir, name, self.size) is {
             Ok(None) => return
@@ -38,35 +38,35 @@ Log := (
             }
             Err(why) => Some("{why}")
         }
-        if follows { self.at.move!(self.lines.len(), self.lines.len()) }
+        if follows { self.at.move(self.lines.len(), self.lines.len()) }
     }
     // Whether the program goes on.
-    update! := (&mut self, event: &tui.Event) -> bool {
+    update := (&mut self, event: &tui.Event) -> bool {
         len := self.lines.len()
         event is {
-            Mouse(pointer) => { _ = self.at.wheel!(pointer, len) }
+            Mouse(pointer) => { _ = self.at.wheel(pointer, len) }
             Typed(press) => {
                 if press == tui.Press(terminal.Char("c"), ctrl = True) { return False }
                 if self.finding {
                     &press.key is {
                         terminal.Enter => {
                             self.finding = False
-                            self.find!(self.at.top, 1)
+                            self.find(self.at.top, 1)
                         }
                         terminal.Escape => {
                             self.finding = False
-                            _ = self.field.take!()
+                            _ = self.field.take()
                         }
-                        _ => { _ = self.field.press!(press) }
+                        _ => { _ = self.field.press(press) }
                     }
                     return True
                 }
-                _ = self.at.press!(press, len)
+                _ = self.at.press(press, len)
                 &press.key is {
                     terminal.Char("q") => return False
                     terminal.Char("/") => self.finding = True
-                    terminal.Char("n") => self.find!(self.found + 1, 1)
-                    terminal.Char("N") => self.find!(self.found - 1, -1)
+                    terminal.Char("n") => self.find(self.found + 1, 1)
+                    terminal.Char("N") => self.find(self.found - 1, -1)
                     _ => ()
                 }
             }
@@ -75,22 +75,22 @@ Log := (
         True
     }
     // Goes to the next line with the word, in one direction.
-    find! := (&mut self, from: int, step: int) {
+    find := (&mut self, from: int, step: int) {
         if self.field.text == "" { return }
         mut i := from
         while i >= 0 and i < self.lines.len() {
             if self.lines[i].has(&self.field.text) {
                 self.found = i
-                self.at.move!(i - self.at.top, self.lines.len())
+                self.at.move(i - self.at.top, self.lines.len())
                 return
             }
             i += step
         }
     }
-    view! := (&mut self, frame: &mut tui.Frame, name: &str) {
+    view := (&mut self, frame: &mut tui.Frame, name: &str) {
         parts := frame.area().rows(&[.Fill(1), .Fixed(1)])
         inside := tui.Block(name.copy()).draw(frame, &parts[0])
-        self.at.reveal!(self.lines.len(), &inside)
+        self.at.reveal(self.lines.len(), &inside)
         for row in 0..inside.height {
             Some(line) := self.lines.get(self.at.top + row) else => break
             tui.spans(frame, &inside, row, &marked(line, &self.field.text))
@@ -112,8 +112,8 @@ Log := (
 marked := (line: &str, word: &str) -> List(tui.Span) {
     mut out: List(tui.Span) = []
     for (i, part) in line.split({ word == "" => "\n", word }).enumerate() {
-        if i > 0 { out.push!(tui.Span(word.copy(), tui.Style(fg = tui.black, bg = tui.yellow))) }
-        out.push!(tui.Span(part.str()))
+        if i > 0 { out.push(tui.Span(word.copy(), tui.Style(fg = tui.black, bg = tui.yellow))) }
+        out.push(tui.Span(part.str()))
     }
     out
 }
@@ -144,14 +144,14 @@ main := (sys: System) -> Result((), io.Error) {
     place := sys.fs.dir(&dir)?
     mut log := Log()
     mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse = True)?
-    _ = screen.every!(500 * time.millisecond)
+    _ = screen.every(500 * time.millisecond)
     while {
-        log.load!(&place, &name)
+        log.load(&place, &name)
         mut frame := screen.frame()
-        log.view!(&mut frame, &name)
-        screen.show!(frame)?
-        Some(event) := screen.next!()? else => continue
-        if not log.update!(&event) { return Ok(()) }
+        log.view(&mut frame, &name)
+        screen.show(frame)?
+        Some(event) := screen.next()? else => continue
+        if not log.update(&event) { return Ok(()) }
     }
 }
 
@@ -161,25 +161,25 @@ test "it follows the end, and finds a word" {
     dir := testing.dir([("a.log", "one\ntwo\nthree\n\x1B[2Jfour\nfive two\n")])
     mut log := Log()
     shows := (it: &mut Log) -> str {
-        it.load!(&dir, "a.log")
+        it.load(&dir, "a.log")
         mut frame := tui.Frame.new(46, 5)
-        it.view!(&mut frame, "a.log")
+        it.view(&mut frame, "a.log")
         frame.str()
     }
     _ = shows(&mut log)
-    log.update!(&typed(terminal.End))
+    log.update(&typed(terminal.End))
     shows(&mut log) == use "screen.txt"
-    log.update!(&typed(terminal.Home))
+    log.update(&typed(terminal.Home))
     for key in [terminal.Char("/"), terminal.Paste("two"), terminal.Enter] {
-        log.update!(&typed(key))
+        log.update(&typed(key))
     }
     log.found == 1 and log.at.top == 1
-    log.update!(&typed(terminal.Char("n")))
+    log.update(&typed(terminal.Char("n")))
     // That one is on the last page, which begins before it.
     log.found == 4 and log.at.top == 3
-    log.update!(&typed(terminal.Char("N")))
+    log.update(&typed(terminal.Char("N")))
     log.found == 1
-    not log.update!(&typed(terminal.Char("q")))
+    not log.update(&typed(terminal.Char("q")))
 }
 test "no window is too small" {
     mut log := Log(["語語語 a long line", "x"], finding = True)
@@ -187,7 +187,7 @@ test "no window is too small" {
     for width in 0..12 {
         for height in 0..6 {
             mut frame := tui.Frame.new(width, height)
-            log.view!(&mut frame, "語.log")
+            log.view(&mut frame, "語.log")
         }
     }
 }

@@ -32,7 +32,7 @@ pub Address := priv (people: str, left: str, right: str) {
             if one.problem is Some(why) { return Err(wrong(text, why)) }
             if one.address is Some(address) {
                 named(&address.people, text)?
-                out.push!(address.copy())
+                out.push(address.copy())
             }
         }
         Ok(out)
@@ -65,19 +65,19 @@ pub Address := priv (people: str, left: str, right: str) {
     pub write := (&self, to: &mut fold.Writer, last: bool) {
         end := { last => "", "," }
         self.people == "" => {
-            to.word!("{self.spec()}{end}")
+            to.word("{self.spec()}{end}")
             return
         }
         if is_phrase(&self.people) and self.people.len() <= 60 {
-            for part in self.people.split(" ") { to.word!(part) }
+            for part in self.people.split(" ") { to.word(part) }
         } else if problem.is_printable(&self.people)
                 and not self.people.has("=?")
                 and self.people.len() <= 60 {
-            to.word!(&quote(&self.people))
+            to.word(&quote(&self.people))
         } else {
-            to.encoded!(&self.people)
+            to.encoded(&self.people)
         }
-        to.word!("<{self.spec()}>{end}")
+        to.word("<{self.spec()}>{end}")
     }
 }
 wrong := (text: &str, why: str) -> problem.InputError {
@@ -109,10 +109,10 @@ is_dotted := (local: &str) -> bool {
 pub quote := (text: &str) -> str {
     mut out: List(u8) = ['"']
     for i in 0..text.len() {
-        if text[i] == '"' or text[i] == '\\' { out.push!('\\') }
-        out.push!(text[i])
+        if text[i] == '"' or text[i] == '\\' { out.push('\\') }
+        out.push(text[i])
     }
-    out.push!('"')
+    out.push('"')
     str.from(&out)
 }
 
@@ -177,7 +177,7 @@ entry := (src: &str, all: &List(scan.Piece), from: int, to: int, out: &mut List(
             for i in first..close { if all[i].is_sign(':') { first = i + 1 } }
         }
         if close == to {
-            out.push!(Found(text, problem = Some("the `<` has no `>`")))
+            out.push(Found(text, problem = Some("the `<` has no `>`")))
             return
         }
     } else {
@@ -185,8 +185,8 @@ entry := (src: &str, all: &List(scan.Piece), from: int, to: int, out: &mut List(
         name = words.read(&comment)
     }
     spec(all, first, close) is {
-        Ok((local, domain)) => out.push!(Found(text, Some(Address(name, local, domain)), odd))
-        Err(why) => out.push!(Found(text, problem = Some(why)))
+        Ok((local, domain)) => out.push(Found(text, Some(Address(name, local, domain)), odd))
+        Err(why) => out.push(Found(text, problem = Some(why)))
     }
 }
 // The name in front of `<`.
@@ -194,11 +194,11 @@ phrase := (src: &str, all: &List(scan.Piece), from: int, to: int) -> str {
     mut out: List(u8) = []
     for i in from..to {
         one := &all[i]
-        if one.spaced and out.len() > 0 { out.push!(' ') }
+        if one.spaced and out.len() > 0 { out.push(' ') }
         one.token is {
-            Quoted(text) => out.push_str!(&text)
+            Quoted(text) => out.push_str(&text)
             Comment(_) => { }
-            _ => out.push_slice!(src, one.from, one.to)
+            _ => out.push_slice(src, one.from, one.to)
         }
     }
     words.read(&str.from(&out))
@@ -241,7 +241,7 @@ joined := (all: &List(scan.Piece), from: int, to: int) -> Result(str, str) {
                 and not text.starts_with(".") {
             return Err("it has a blank in the middle")
         }
-        out.push_str!(&text)
+        out.push_str(&text)
     }
     Ok(str.from(&out))
 }
@@ -290,7 +290,7 @@ pub checked_domain := (domain: &str) -> Result((), str) {
 pub unique := (all: &List(Address), known: &List(Address) = &[]) -> List(Address) {
     mut seen := maps.Set.from(&known.map((one) { one.box() }))
     mut out: List(Address) = []
-    for one in all { if seen.push!(&one.box()) { out.push!(one.copy()) } }
+    for one in all { if seen.push(&one.box()) { out.push(one.copy()) } }
     out
 }
 
@@ -342,7 +342,7 @@ test "a list as it arrives" {
     read := (text: str) -> str {
         mut out: List(str) = []
         for one in found(&text) {
-            out.push!({
+            out.push({
                 one.address is Some(address) => "{address}{ one.problem is Some(_) => "!", "" }"
                 "?{one.text}"
             })
@@ -367,7 +367,7 @@ test "a route takes one look" {
 test "addresses in a header" {
     write := (all: List(Address)) -> str {
         mut to := fold.Writer.new()
-        to.begin!("To")
+        to.begin("To")
         for i in 0..all.len() { all[i].write(&mut to, i + 1 == all.len()) }
         str.from(&to.out)
     }

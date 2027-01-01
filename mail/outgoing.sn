@@ -36,7 +36,7 @@ pub Outgoing := priv (by: Option(address.Address), to: List(address.Address), al
     // Headers in front of those that are there.
     pub(dkim) behind := (&self, head: List(u8)) -> Outgoing {
         mut all := head
-        all.extend!(&self.all)
+        all.extend(&self.all)
         Outgoing(self.by.copy(), self.to.copy(), all)
     }
     // Whether only a server with SMTPUTF8 can have it: an address or a header is not ASCII.

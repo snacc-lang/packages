@@ -16,12 +16,12 @@ main := (sys: System) -> Result((), io.Error) {
         mut frame := screen.frame()
         inside := tui.Block("who are you?").draw(&mut frame, &frame.area().middle(40, 3))
         name.draw(&mut frame, &inside, placeholder = "your name")
-        screen.show!(frame)?
-        Some(event) := screen.next!()? else => continue
+        screen.show(frame)?
+        Some(event) := screen.next()? else => continue
         Typed(press) := event else => continue
         press.key is {
             terminal.Enter | terminal.Escape => return Ok(())
-            _ => { _ = name.press!(&press) }
+            _ => { _ = name.press(&press) }
         }
     }
 }
@@ -37,10 +37,10 @@ Larger programs: [a todo list](examples/todo/main.sn), [a file browser](examples
 |---|---|
 | `tui.open(&input, &output, &env, &clock, mouse = False)` | `Result(Screen, io.Error)`, which takes the whole screen. `io.Unsupported` without a terminal |
 | `frame()` | an empty `Frame` as large as the screen |
-| `show!(frame)` | puts it on the screen |
-| `next!(timeout = None)` | `Result(Option(Event), io.Error)`, `None` after that many nanoseconds |
-| `every!(period)`, `after!(wait)`, `cancel!(id)` | timers, by the number that the first two give |
-| `redraw!()` | writes all of the next frame, after something else wrote to the terminal |
+| `show(frame)` | puts it on the screen |
+| `next(timeout = None)` | `Result(Option(Event), io.Error)`, `None` after that many nanoseconds |
+| `every(period)`, `after(wait)`, `cancel(id)` | timers, by the number that the first two give |
+| `redraw()` | writes all of the next frame, after something else wrote to the terminal |
 
 An `Event` is `Typed(press)`, a key or a paste as `std.terminal` has them, `Mouse(pointer)`, `Resized(width, height)` or `Timer(id)`. `Pointer`, `Button` and `Act` are those of `std.terminal`, and so is what ends the terminal. Ctrl-C is a key, so a program says itself how it ends.
 
@@ -48,14 +48,14 @@ An `Event` is `Typed(press)`, a key or a paste as `std.terminal` has them, `Mous
 
 | | |
 |---|---|
-| `frame.write!(x, y, text, style, most)` | a line from a place on, cut at the edge; gives its cells |
-| `frame.fill!(&area, style, sign)`, `frame.paint!(&area, &style)` | a character everywhere, or a style over what is there |
+| `frame.write(x, y, text, style, most)` | a line from a place on, cut at the edge; gives its cells |
+| `frame.fill(&area, style, sign)`, `frame.paint(&area, &style)` | a character everywhere, or a style over what is there |
 | `frame.cursor` | `Option((x, y))`, where the cursor is shown |
 | `area.rows(&sizes, gap)`, `area.columns(&sizes, gap)` | the parts of a `Rect` |
 | `area.inner(across, down)`, `area.middle(width, height)` | a margin, or the middle |
 | `area.right()`, `area.bottom()` | the first column and row behind it |
 
-For a popup, `fill!` an area from `middle` and draw into that: what is drawn last is on top.
+For a popup, `fill` an area from `middle` and draw into that: what is drawn last is on top.
 
 A size is `Fixed(cells)`, `Percent(of_a_hundred)`, `Fill(weight)` or `Least(cells)`. Cells that are asked for come first, in order. What is left is shared by weight, and a `Least` has a weight of 1.
 
@@ -70,20 +70,20 @@ A `Style` has `fg`, `bg`, `bold`, `dim`, `italic`, `underline` and `reverse`. A 
 | `spans(&mut frame, &area, row, &pieces)` | itself: pieces of several styles in one line |
 | `Menu(items, chosen, empty)` | `draw(&mut frame, &area, &mut selection)` |
 | `Table(columns, rows, chosen, heading, empty)` | the same. A `Column` has `name`, `size`, `side`, `cut` |
-| `Page.new(text, style, wrap)` | `draw!(&mut frame, &area, &mut scroll)`. `push!(line)` adds one, and `line(i)`, `len()`, `row(i)` and `height()` look at them |
-| `Field(text, at)` | `draw(&mut frame, &area, style, placeholder, focused)`, after `press!(&press)` |
-| `Editor.new(text)` | `draw!(&mut frame, &area, style, chosen, focused)`, after `press!(&press)` or `click!(&pointer)` |
+| `Page.new(text, style, wrap)` | `draw(&mut frame, &area, &mut scroll)`. `push(line)` adds one, and `line(i)`, `len()`, `row(i)` and `height()` look at them |
+| `Field(text, at)` | `draw(&mut frame, &area, style, placeholder, focused)`, after `press(&press)` |
+| `Editor.new(text)` | `draw(&mut frame, &area, style, chosen, focused)`, after `press(&press)` or `click(&pointer)` |
 | `Gauge(part, whole, label, style, rest)` | `draw(&mut frame, &area)` |
 | `Keys([(key, what it does)], key, style)` | `draw(&mut frame, &area)`, and leaves out those without room |
 | `scrollbar(&mut frame, &area, top, total, style)` | itself, in the last column |
 
-A `Selection` is the row that is selected and how far a list is scrolled. `press!(&press, len)` moves it by the arrows, and `click!(&pointer, len)` by the mouse, on the rows that were drawn last.
+A `Selection` is the row that is selected and how far a list is scrolled. `press(&press, len)` moves it by the arrows, and `click(&pointer, len)` by the mouse, on the rows that were drawn last.
 
-A `Scroll` is the same without a selected row, for a text: `press!(&press, len)`, and `wheel!(&pointer, len)` for the mouse. Who draws rows of their own, such as the few that are seen of a million, calls `scroll.reveal!(len, &area)` first and then draws from `scroll.top` on. `scroll.is_end(len)` says whether the last row is seen.
+A `Scroll` is the same without a selected row, for a text: `press(&press, len)`, and `wheel(&pointer, len)` for the mouse. Who draws rows of their own, such as the few that are seen of a million, calls `scroll.reveal(len, &area)` first and then draws from `scroll.top` on. `scroll.is_end(len)` says whether the last row is seen.
 
 **Long lists and texts** cost what is seen of them: `menu.draw_some(&mut frame, &area, &mut selection, len, (i) { .. })` asks for the `Span` of each row that is drawn, and the one of a `Table` for its list of them. A `Page` is a text that the program keeps, such as a log, and only a new width goes through all its lines. A `Text` and an `Editor` go through all of theirs for each picture.
 
-An `Editor` has several lines, wrapped, with the keys of a `Field`, and the arrows go by what is seen. With Shift they select, as a drag does. Ctrl-X cuts what is selected, Alt-X copies it and Ctrl-Y puts it in. Ctrl-Z takes the last change back and Alt-Z makes it again, as `undo!()` and `redo!()` do. `text` and `selected()` are what to read. Which of several fields gets the keys is the program's to keep, and `focused` shows it.
+An `Editor` has several lines, wrapped, with the keys of a `Field`, and the arrows go by what is seen. With Shift they select, as a drag does. Ctrl-X cuts what is selected, Alt-X copies it and Ctrl-Y puts it in. Ctrl-Z takes the last change back and Alt-Z makes it again, as `undo()` and `redo()` do. `text` and `selected()` are what to read. Which of several fields gets the keys is the program's to keep, and `focused` shows it.
 
 ## Text
 
@@ -98,7 +98,7 @@ use std.terminal
 use tui
 
 Counter := (count: int = 0) {
-    update! := (&mut self, event: &tui.Event) {
+    update := (&mut self, event: &tui.Event) {
         if event is Typed(press) and press.key == terminal.Up { self.count += 1 }
     }
     view := (&self, frame: &mut tui.Frame) {
@@ -109,7 +109,7 @@ Counter := (count: int = 0) {
 
 test "up counts" {
     mut counter := Counter()
-    counter.update!(&.Typed(tui.Press(terminal.Up)))
+    counter.update(&.Typed(tui.Press(terminal.Up)))
     mut frame := tui.Frame.new(11, 3)
     counter.view(&mut frame)
     frame.str() == "╭ count ──╮\n│       1 │\n╰─────────╯"
@@ -136,20 +136,20 @@ test "tui" {
     frame.cell(2, 0).style.bold
     cyan := tui.Style(fg = tui.named(ansi.Cyan), bg = tui.black)
     tui.Menu([tui.Span("y", cyan)]).draw(&mut frame, &tui.Rect(0, 5, 3, 1), &mut at)
-    at.click!(&tui.Pointer(0, 5, .Click(.Primary)), 1)
-    frame.fill!(&tui.Rect(0, 0, 30, 1), tui.Style(bg = .Rgb(0, 0, 0)), "-")
-    frame.paint!(&frame.area(), &tui.Style(underline = True))
+    at.click(&tui.Pointer(0, 5, .Click(.Primary)), 1)
+    frame.fill(&tui.Rect(0, 0, 30, 1), tui.Style(bg = .Rgb(0, 0, 0)), "-")
+    frame.paint(&frame.area(), &tui.Style(underline = True))
     frame.str().view(0, 5) == "-----"
     mut scroll := tui.Scroll()
     tui.Text("a\nb\nc").scroll(&mut frame, &tui.Rect(0, 0, 9, 2), &mut scroll) == 3
     tui.Keys([("q", "quit")]).draw(&mut frame, &parts[2])
     tui.Menu([]).draw_some(&mut frame, &parts[1], &mut at, 1_000_000, (i) { tui.Span(i.str()) })
     mut page := tui.Page.new("a\nb")
-    page.draw!(&mut frame, &parts[1], &mut scroll)
+    page.draw(&mut frame, &parts[1], &mut scroll)
     mut editor := tui.Editor.new("one\ntwo")
-    _ = editor.press!(&tui.Press(terminal.Char("x")))
-    editor.draw!(&mut frame, &parts[1])
-    editor.undo!() and editor.text == "one\ntwo" and tui.width("語") == 2
+    _ = editor.press(&tui.Press(terminal.Char("x")))
+    editor.draw(&mut frame, &parts[1])
+    editor.undo() and editor.text == "one\ntwo" and tui.width("語") == 2
 }
 ```
 

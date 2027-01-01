@@ -56,9 +56,9 @@ alone(T) := (
     called: name.Name
 ) -> Result((), errors.PrintError) {
     text := scalars.print(of)
-    to.start!(&name.Tag(called), mixed = text != "")?
-    to.text!(&text)?
-    to.end!()
+    to.start(&name.Tag(called), mixed = text != "")?
+    to.text(&text)?
+    to.end()
 }
 compound(T) := (
     of: &T
@@ -71,8 +71,8 @@ compound(T) := (
         if @v.sealed { @panic("{T.name} has private fields") }
         if not v.has(of) { continue }
         if @(v.fields.len() == 0) {
-            to.start!(&name.Tag(called))?
-            return to.end!()
+            to.start(&name.Tag(called))?
+            return to.end()
         }
         if @(v.fields.len() == 1) {
             for f in @v.fields {
@@ -88,11 +88,11 @@ compound(T) := (
                 marked: Option(plan.Ns) = @f.attr()
                 if single(&of.@f) is Some(text) {
                     of_field := name.Name(key, plan.attribute_space(marked))
-                    tag.attributes.push!(name.Attribute(of_field, text))
+                    tag.attributes.push(name.Attribute(of_field, text))
                 }
             }
         }
-        to.start!(&tag, mixed = mixed)?
+        to.start(&tag, mixed = mixed)?
         for f in @v.fields {
             key := @record.name(f.attr(), f.name)
             marked: Option(plan.Ns) = @f.attr()
@@ -104,12 +104,12 @@ compound(T) := (
             }
             if got is Err(wrong) { return Err(under(&key, &wrong)) }
         }
-        return to.end!()
+        return to.end()
     }
     panic("a value is one of its variants")
 }
 content(F) := (of: &F, to: &mut printer.Printer) -> Result((), errors.PrintError) {
-    if single(of) is Some(text) { to.text!(&text)? }
+    if single(of) is Some(text) { to.text(&text)? }
     Ok(())
 }
 single(F) := (of: &F) -> Option(str) {

@@ -62,7 +62,7 @@ main := (sys: System) -> Result {
     }
     client := mail.Client(&sys.net, &sys.random, &sys.clock, roots = Some(&roots))
     mut server := client.open(settings.server.copy())?
-    receipt := server.send!(&it.outgoing(&sys.random, &sys.clock)?)?
+    receipt := server.send(&it.outgoing(&sys.random, &sys.clock)?)?
     sys.stdout.print("sent to {it.to.len()}: {receipt.reply}")
     server.close()?
     Ok(())

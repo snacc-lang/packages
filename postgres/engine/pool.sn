@@ -31,11 +31,11 @@ pub Pool := priv (
             why.kind == io.TimedOut => errors.Exhausted
             errors.Io(why.copy())
         })?
-        while self.idle.change((all) { all.pop!() }) is Some(found) {
+        while self.idle.change((all) { all.pop() }) is Some(found) {
             mut one := { found }
             lain := self.client.clock.steady() - one.since
             // A server that was restarted leaves connections that only a question shows to be dead.
-            if lain > self.fresh and one.wire.ping!() is Err(_) { continue }
+            if lain > self.fresh and one.wire.ping() is Err(_) { continue }
             Idle(wire, key, _) := one
             held := connection.new(self.client, self.to.copy(), key, wire)
             return Ok(Lease(self, permit, held))
@@ -71,19 +71,19 @@ pub Pool := priv (
         Some(found) := held.take() else => return
         mut wire := { found }
         if wire.broken is Some(_) or wire.awaiting > 0 { return }
-        if wire.status != 'I' and wire.simple!(&"rollback") is Err(_) { return }
+        if wire.status != 'I' and wire.simple(&"rollback") is Err(_) { return }
         wire.open = []
-        wire.notes.clear!()
+        wire.notes.clear()
         wire.notices = []
         one := Idle(wire, held.secret(), self.client.clock.steady())
-        self.idle.change_with(one, (all, back) { all.push!(back) })
+        self.idle.change_with(one, (all, back) { all.push(back) })
     }
     // Says goodbye on each connection.
-    pub drop! := (&mut self) {
+    pub drop := (&mut self) {
         for found in self.idle.change((all) { replace(all, []) }) {
             mut one := { found }
-            one.wire.out.empty!('X')
-            _ = one.wire.flush!()
+            one.wire.out.empty('X')
+            _ = one.wire.flush()
         }
     }
 }
@@ -96,7 +96,7 @@ pub Lease := priv (
 ) {
     pub db := (&self) -> &connection.Connection { &self.held }
     // Back to the pool, rolled back if a transaction was left open; one that is of no use goes.
-    pub drop! := (&mut self) { self.pool.take_back(&self.held) }
+    pub drop := (&mut self) { self.pool.take_back(&self.held) }
 }
 
 pub(engine) new := (

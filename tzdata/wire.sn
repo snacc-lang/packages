@@ -11,32 +11,32 @@ pub print := (zone: &moments.Moments) -> List(u8) {
     mut times: List(u8) = []
     mut which: List(u8) = []
     for one in &zone.changes {
-        if not kinds.has(&one.kind) { kinds.push!(one.kind.copy()) }
+        if not kinds.has(&one.kind) { kinds.push(one.kind.copy()) }
         Some(i) := kinds.find((kind) { kind == one.kind }) else => panic("a kind got lost")
         binary.push(&mut times, one.at, binary.Big)
-        which.push!(u8(i))
+        which.push(u8(i))
     }
     mut shown: List(u8) = []
     mut names: List(u8) = []
     for kind in &kinds {
         binary.push(&mut shown, i32(kind.ahead), binary.Big)
-        shown.push!({ kind.is_dst => 1, 0 })
-        shown.push!(u8(names.len()))
-        names.extend!(&kind.name.bytes())
-        names.push!(0)
+        shown.push({ kind.is_dst => 1, 0 })
+        shown.push(u8(names.len()))
+        names.extend(&kind.name.bytes())
+        names.push(0)
     }
     // The first part is for readers of 32 bits, which get one kind and no change.
     mut out := head(0, 1, 1)
-    out.extend!(&List.repeat(u8(0), 7))
-    out.extend!(&head(zone.changes.len(), kinds.len(), names.len()))
-    for part in [times, which, shown, names] { out.extend!(&part) }
-    out.extend!(&"\n{rule(zone)}\n".bytes())
+    out.extend(&List.repeat(u8(0), 7))
+    out.extend(&head(zone.changes.len(), kinds.len(), names.len()))
+    for part in [times, which, shown, names] { out.extend(&part) }
+    out.extend(&"\n{rule(zone)}\n".bytes())
     out
 }
 // Version 3, whose rule can name hours outside of a day.
 head := (changes: int, kinds: int, names: int) -> List(u8) {
     mut out := "TZif3".bytes()
-    out.extend!(&List.repeat(u8(0), 15))
+    out.extend(&List.repeat(u8(0), 15))
     for count in [0, 0, 0, changes, kinds, names] { binary.push(&mut out, u32(count), binary.Big) }
     out
 }

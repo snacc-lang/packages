@@ -13,12 +13,12 @@ test "a pipeline sends all and reads all" {
     world := setup.world()
     db := world.connect()?
     mut pipe := db.pipeline()
-    a := pipe.add!(strings.set("n", 1))
-    b := pipe.add!(strings.incr("n"))
+    a := pipe.add(strings.set("n", 1))
+    b := pipe.add(strings.incr("n"))
     c: call.Command(Option(int)) = strings.get("n")
-    d := pipe.add!(c)
+    d := pipe.add(c)
     pipe.len() == 3
-    answers := pipe.send!()?
+    answers := pipe.send()?
     answers.get(&a)? == ()
     answers.get(&b)? == 2 and answers.get(&d)? == Some(2)
     pipe.len() == 0 and answers.len() == 3
@@ -28,15 +28,15 @@ test "one command of a pipeline that fails" {
     db := world.connect()?
     db.run(strings.set("word", "x"))?
     mut pipe := db.pipeline()
-    wrong := pipe.add!(strings.incr("word"))
-    right := pipe.add!(strings.incr("n"))
-    answers := pipe.send!()?
+    wrong := pipe.add(strings.incr("word"))
+    right := pipe.add(strings.incr("n"))
+    answers := pipe.send()?
     answers.get(&wrong) is Err(why) and why.code() == "ERR"
     answers.get(&right)? == 1
     mut again := db.pipeline()
-    _ = again.add!(strings.incr("n"))
-    _ = again.add!(strings.incr("word"))
-    again.run!() is Err(why) and why is Partial(1, _, _)
+    _ = again.add(strings.incr("n"))
+    _ = again.add(strings.incr("word"))
+    again.run() is Err(why) and why is Partial(1, _, _)
 }
 test "a transaction runs whole, or not at all" {
     world := setup.world()
@@ -46,15 +46,15 @@ test "a transaction runs whole, or not at all" {
     mut tx := db.begin(watch = &["balance"])?
     // Nothing else may use the connection meanwhile.
     db.run(keys.ping()) is Err(Busy)
-    before: Option(int) = tx.run!(strings.get("balance"))?
-    left := tx.add!(strings.incr("balance", by = -10))
-    answers := tx.commit!()?
+    before: Option(int) = tx.run(strings.get("balance"))?
+    left := tx.add(strings.incr("balance", by = -10))
+    answers := tx.commit()?
     before == Some(100) and answers.get(&left)? == 90
     // Somebody else writes in between.
     mut late := db.begin(watch = &["balance"])?
     _ = other.run(strings.incr("balance"))?
-    _ = late.add!(strings.set("balance", 0))
-    late.commit!() is Err(why) and why is Conflict and why.is_busy()
+    _ = late.add(strings.set("balance", 0))
+    late.commit() is Err(why) and why is Conflict and why.is_busy()
     now: Option(int) = db.run(strings.get("balance"))?
     now == Some(91)
 }
@@ -63,18 +63,18 @@ test "a transaction that is dropped or wrong runs nothing" {
     db := world.connect()?
     {
         mut tx := db.begin(watch = &["a"])?
-        _ = tx.add!(strings.set("a", "1"))
+        _ = tx.add(strings.set("a", "1"))
     }
     mut refused := db.begin()?
-    _ = refused.add!(strings.set("a", "1"))
+    _ = refused.add(strings.set("a", "1"))
     nope: call.Command(()) = call.command("NOPE")
-    _ = refused.add!(nope)
-    refused.commit!() is Err(why) and why.code() == "ERR"
+    _ = refused.add(nope)
+    refused.commit() is Err(why) and why.code() == "ERR"
     gone: Option(str) = db.run(strings.get("a"))?
     gone == None
     mut over := db.begin()?
-    over.rollback!()?
-    over.commit!() is Err(Usage(_))
+    over.rollback()?
+    over.commit() is Err(Usage(_))
     db.run(keys.ping())? == "PONG"
 }
 test "a scan comes in pages, and the connection is free between them" {
@@ -88,7 +88,7 @@ test "a scan comes in pages, and the connection is free between them" {
     for key in db.scan(pattern = "user:*", count = 4) {
         name: str = key?
         db.run(keys.exists([name.copy()]))? == 1
-        seen.push!(name)
+        seen.push(name)
     }
     seen.len() == 25
     _ = db.run(hashes.hset_all("h", (x = 1, y = 2)))?
@@ -105,16 +105,16 @@ test "channels" {
     db := world.connect()?
     stream := server.dial(&world.schedule.tasks, &world.state)
     mut sub := pubsub.subscriber_over(stream)?
-    sub.subscribe!(&["news", "more"])?
-    sub.psubscribe!(&["log.*"])?
+    sub.subscribe(&["news", "more"])?
+    sub.psubscribe(&["log.*"])?
     db.run(keys.publish("news", "one"))? == 1
     db.run(keys.publish("log.web", "two"))? == 1
-    sub.next!(wait = Some(time.second))? == Some(pubsub.Message("news", "one"))
-    sub.next!()? == Some(pubsub.Message("log.web", "two", Some("log.*")))
-    sub.next!(wait = Some(time.second))? == None
-    sub.ping!()?
-    sub.next!(wait = Some(time.second))? == None
-    sub.ping!()?
-    sub.unsubscribe!(&["news"])?
+    sub.next(wait = Some(time.second))? == Some(pubsub.Message("news", "one"))
+    sub.next()? == Some(pubsub.Message("log.web", "two", Some("log.*")))
+    sub.next(wait = Some(time.second))? == None
+    sub.ping()?
+    sub.next(wait = Some(time.second))? == None
+    sub.ping()?
+    sub.unsubscribe(&["news"])?
     db.run(keys.publish("news", "three"))? == 0
 }

@@ -63,10 +63,10 @@ inside := (bytes: &List(u8), at: int, tag: u8) -> Option((int, int)) {
 outline := (algorithm: str) -> List(u8) {
     oid := hex.parse(&algorithm).expect("hex")
     mut body: List(u8) = [0x30, 0, 0x30, u8(oid.len() + 2), 0x06, u8(oid.len())]
-    body.extend!(&oid)
-    body.extend!(&[3, 1, 0])
+    body.extend(&oid)
+    body.extend(&[3, 1, 0])
     mut out: List(u8) = [0x30, u8(body.len())]
-    out.extend!(&body)
+    out.extend(&body)
     out
 }
 test "the hash follows the signature" {

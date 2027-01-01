@@ -168,7 +168,7 @@ pub Field := priv (parts: Array(u64, 5)) {
         Field(out)
     }
     // Zeros over the number.
-    pub wipe! := (&mut self) { for i in 0..5 { constant.wipe(&mut self.parts[i]) } }
+    pub wipe := (&mut self) { for i in 0..5 { constant.wipe(&mut self.parts[i]) } }
 }
 @Inline(Always)
 carried := (x: Array(u64, 5)) -> Field {

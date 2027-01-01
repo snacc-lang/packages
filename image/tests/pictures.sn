@@ -20,7 +20,7 @@ small := () -> image.Picture(Shade) {
 
 shades := (pic: &image.Picture(Shade)) -> (int, int, List(u8)) {
     mut out: List(u8) = []
-    for p in &pic.pixels { out.push!(p.v) }
+    for p in &pic.pixels { out.push(p.v) }
     (pic.width, pic.height, out)
 }
 
@@ -54,7 +54,7 @@ test "converting" {
     back == red
     // Every gray stays as it is.
     mut all: List(Shade) = []
-    for i in 0..256 { all.push!(image.Gray(u8(i))) }
+    for i in 0..256 { all.push(image.Gray(u8(i))) }
     ramp := image.Picture(256, 1, all)
     color: image.Picture(image.Rgb(u8)) = ramp.converted()
     again: image.Picture(Shade) = color.converted()
@@ -91,30 +91,30 @@ test "every filter keeps a flat picture" {
 test "drawing" {
     mut base: image.Picture(Dot) = image.Picture.filled(3, 1, image.Rgba(0, 0, 0, 255))
     white: image.Picture(Dot) = image.Picture.filled(2, 1, image.Rgba(255, 255, 255, 255))
-    base.draw!(&white, x = 2)
+    base.draw(&white, x = 2)
     base.pixels[1] == image.Rgba(0, 0, 0, 255)
     base.pixels[2] == image.Rgba(255, 255, 255, 255)
-    base.draw!(&white, x = -1, opacity = 0.5)
+    base.draw(&white, x = -1, opacity = 0.5)
     base.pixels[0] == image.Rgba(188, 188, 188, 255)
     base.pixels[1] == image.Rgba(0, 0, 0, 255)
     // Outside altogether, however far.
-    base.draw!(&white, x = int.max(), y = int.min())
+    base.draw(&white, x = int.max(), y = int.min())
     gray: image.Picture(Dot) = image.Picture.filled(3, 1, image.Rgba(188, 188, 188, 255))
     for (mode, light) in &[(image.Mode.Add, 255), (.Multiply, 138), (.Screen, 225)] {
         mut out := image.Picture(gray.width, 1, gray.pixels.copy())
-        out.draw!(&gray, mode = mode.copy())
+        out.draw(&gray, mode = mode.copy())
         out.pixels[0].r == u8(light)
     }
 }
 
 test "fewer colors" {
     mut all: List(image.Rgb(u8)) = []
-    for i in 0..1000 { all.push!(image.Rgb(u8(i % 250), u8(i / 4), 7)) }
+    for i in 0..1000 { all.push(image.Rgb(u8(i % 250), u8(i / 4), 7)) }
     pic := image.Picture(100, 10, all)
     few := pic.quantized(16)
     mut seen: List(image.Rgb(u8)) = []
     for p in &few.pixels {
-        if not seen.has(p) { seen.push!(p.copy()) }
+        if not seen.has(p) { seen.push(p.copy()) }
     }
     seen.len() == 16
     // With room for all, nothing changes.
@@ -174,7 +174,7 @@ test "nothing is lost without a word" {
     }
     why(image.print(&deep, .Png((form = Some(image.PngForm(.Rgb, 8)))))).has("without rounding")
     mut many: List(image.Rgb(u8)) = []
-    for i in 0..300 { many.push!(image.Rgb(u8(i % 256), u8(i / 256), 0)) }
+    for i in 0..300 { many.push(image.Rgb(u8(i % 256), u8(i / 256), 0)) }
     wide := image.Picture(300, 1, many)
     why(image.print(&wide, .Gif)).has("quantize")
     why(image.print(&wide, .Png((form = Some(image.PngForm(.Indexed, 8)))))).has("quantize")

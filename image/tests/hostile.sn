@@ -24,7 +24,7 @@ read := (src: &List(u8)) -> str {
 
 sample := () -> image.Picture(Dot) {
     mut all: List(Dot) = []
-    for i in 0..19 * 13 { all.push!(image.Rgba(u8((i % 7) * 30), u8(i / 19 * 19), u8(i % 3), 255)) }
+    for i in 0..19 * 13 { all.push(image.Rgba(u8((i % 7) * 30), u8(i / 19 * 19), u8(i % 3), 255)) }
     image.Picture(19, 13, all)
 }
 
@@ -42,7 +42,7 @@ written := () -> List(List(u8)) {
         .Pnm
     ]
     for format in &formats {
-        out.push!(image.print(&pic, format.copy()).expect("a sample"))
+        out.push(image.print(&pic, format.copy()).expect("a sample"))
     }
     out
 }
@@ -78,12 +78,12 @@ test "every byte changed gets an answer" {
 png := (header: &List(u8), data: &List(u8), extra: &List((str, List(u8)))) -> List(u8) {
     mut out: List(u8) = [137, 'P', 'N', 'G', 13, 10, 26, 10]
     chunk := (to: &mut List(u8), name: &str, body: &List(u8)) {
-        for shift in [16_777_216, 65_536, 256, 1] { to.push!(u8.truncate(body.len() / shift)) }
+        for shift in [16_777_216, 65_536, 256, 1] { to.push(u8.truncate(body.len() / shift)) }
         start := to.len()
-        to.push_str!(name)
-        to.extend!(body)
+        to.push_str(name)
+        to.extend(body)
         sum := int(crc32.of(to, from = start))
-        for shift in [16_777_216, 65_536, 256, 1] { to.push!(u8.truncate(sum / shift)) }
+        for shift in [16_777_216, 65_536, 256, 1] { to.push(u8.truncate(sum / shift)) }
     }
     chunk(&mut out, "IHDR", header)
     for (name, body) in extra { chunk(&mut out, name, body) }
@@ -96,9 +96,9 @@ header := (width: u32, height: u32, depth: u8, color: u8, lace: u8) -> List(u8) 
     mut out: List(u8) = []
     for v in [width, height] {
         shifts: List(u32) = [16_777_216, 65_536, 256, 1]
-        for shift in shifts { out.push!(u8.truncate(v / shift)) }
+        for shift in shifts { out.push(u8.truncate(v / shift)) }
     }
-    out.extend!(&[depth, color, 0, 0, lace])
+    out.extend(&[depth, color, 0, 0, lace])
     out
 }
 
@@ -112,8 +112,8 @@ test "sizes that lie and bombs" {
     bomb: List(u8) = List.repeat(0, 10_000_000)
     says(&png(&header(1, 1, 8, 0, 0), &bomb, &[]), "more bytes")
     mut packed: List(u8) = []
-    packed.push_str!("k\x00\x00")
-    packed.extend!(&compress.pack(&bomb, .Zlib))
+    packed.push_str("k\x00\x00")
+    packed.extend(&compress.pack(&bomb, .Zlib))
     says(&png(&header(1, 1, 8, 0, 0), &[0, 0], &[("zTXt", packed)]), "Limits(bytes")
     says(&png(&header(1, 1, 8, 0, 0), &[9, 0], &[]), "unknown filter")
     says(&png(&header(1, 1, 8, 3, 0), &[0, 7], &[("PLTE", [1, 2, 3])]), "not in the palette")
@@ -152,8 +152,8 @@ test "any PNG parts are read without a panic" {
             lace % 2
         )
         mut extra: List((str, List(u8))) = []
-        if palette.len() > 0 { extra.push!(("PLTE", palette.copy())) }
-        if clear.len() > 0 { extra.push!(("tRNS", clear.copy())) }
+        if palette.len() > 0 { extra.push(("PLTE", palette.copy())) }
+        if clear.len() > 0 { extra.push(("tRNS", clear.copy())) }
         _ = read(&png(&head, data, &extra))
         True
     }) == None

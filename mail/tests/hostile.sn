@@ -119,8 +119,8 @@ test "no file name adds a header" {
 }
 test "no value adds a header" {
     mut names := usual.slice(0, 5)
-    names.push!("X-Kind")
-    names.extend!(&usual.slice(5, 8))
+    names.push("X-Kind")
+    names.extend(&usual.slice(5, 8))
     testing.counterexample(
         (text: &str) {
             mut it := plain()
@@ -136,9 +136,9 @@ test "no value adds a header" {
 test "every address that is read can be written" {
     mut cases := evil.copy()
     for text in &evil {
-        cases.push!("{text}@b.org")
-        cases.push!("\"{text}\"@b.org")
-        cases.push!("a@{text}")
+        cases.push("{text}@b.org")
+        cases.push("\"{text}\"@b.org")
+        cases.push("a@{text}")
     }
     testing.counterexample(
         (text: &str) {
@@ -226,23 +226,23 @@ pieces := [
 // Takes out, doubles, and puts in.
 changed := (from: &List(u8), rng: &mut random.Rng) -> List(u8) {
     mut out := from.copy()
-    for _ in 0..rng.range!(1, 8) {
-        at := rng.below!(out.len() + 1)
-        end := { at + 60 > out.len() => out.len(), at + rng.below!(60) }
+    for _ in 0..rng.range(1, 8) {
+        at := rng.below(out.len() + 1)
+        end := { at + 60 > out.len() => out.len(), at + rng.below(60) }
         mut new := out.slice(0, at)
-        rng.below!(4) is {
+        rng.below(4) is {
             0 => { }
             1 => {
-                new.extend!(&out.slice(at, end))
-                new.extend!(&out.slice(at, end))
+                new.extend(&out.slice(at, end))
+                new.extend(&out.slice(at, end))
             }
             2 => {
-                new.extend!(&rng.choose!(&pieces).expect("one").bytes())
-                new.extend!(&out.slice(at, end))
+                new.extend(&rng.choose(&pieces).expect("one").bytes())
+                new.extend(&out.slice(at, end))
             }
-            _ => new.push!(u8(rng.below!(256)))
+            _ => new.push(u8(rng.below(256)))
         }
-        new.extend!(&out.slice(end, out.len()))
+        new.extend(&out.slice(end, out.len()))
         out = new
     }
     out

@@ -42,14 +42,14 @@ pub of := (found: &source.Found) -> Moments {
                 save = rule.save
                 if start is Some(from) and at < from { begun = kind, continue }
                 if start == Some(at) { waits = False }
-                changes.push!(Change(at, kind))
+                changes.push(Change(at, kind))
             }
             if start is Some(from) and waits {
                 if begun.name == "" { begun = named(era, begun.ahead - era.ahead, "") }
-                changes.push!(Change(from, begun))
+                changes.push(Change(from, begun))
             }
         } else if start is Some(from) {
-            changes.push!(Change(from, named(era, save, "")))
+            changes.push(Change(from, named(era, save, "")))
         }
         start = era.end_after(save)
     }
@@ -73,10 +73,10 @@ turns := (rules: &List(eras.Rule), name: &str, last: int) -> List(eras.Rule) {
         for year in rule.from..rule.last.or(last) + 1 {
             mut one := rule.copy()
             one.first = rule.first.in_year(year)
-            out.push!(one)
+            out.push(one)
         }
     }
-    out.sort_by!((a, b) { a.first.read() < b.first.read() })
+    out.sort_by((a, b) { a.first.read() < b.first.read() })
     out
 }
 // From then on only the rules without an end are left.
@@ -114,7 +114,7 @@ merged := (ahead: int, all: List(Change)) -> List(Change) {
         if n > 0 and one.at + now <= out[n - 1].at + before {
             out[n - 1].kind = one.kind
         } else if n == 0 or out[n - 1].kind != one.kind {
-            out.push!(one)
+            out.push(one)
         }
     }
     out

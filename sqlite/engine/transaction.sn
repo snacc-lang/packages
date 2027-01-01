@@ -20,7 +20,7 @@ pub Transaction := priv (
     state: State
 ) {
     // Keeps what was done. In a savepoint the transaction around it still decides.
-    pub commit! := (&mut self) -> Result((), errors.Error) {
+    pub commit := (&mut self) -> Result((), errors.Error) {
         self.state is Over => Err(over())
         if self.state is Open {
             self.db.run("release {self.name}")?
@@ -31,7 +31,7 @@ pub Transaction := priv (
         Ok(())
     }
     // Undoes what was done.
-    pub rollback! := (&mut self) -> Result((), errors.Error) {
+    pub rollback := (&mut self) -> Result((), errors.Error) {
         self.state is Over => Err(over())
         if self.state is Open {
             self.db.run("rollback to {self.name}")?
@@ -43,7 +43,7 @@ pub Transaction := priv (
     }
     // An error here means that SQLite rolled back by itself already, as it does when the disk is
     // full, or that the transaction around this one is over.
-    pub drop! := (&mut self) { if not (self.state is Over) { _ = self.rollback!() } }
+    pub drop := (&mut self) { if not (self.state is Over) { _ = self.rollback() } }
 }
 over := () -> errors.Error { errors.Parameter("this transaction is over already", "") }
 pub(engine) new := (
@@ -79,8 +79,8 @@ test "a transaction ends with its block" {
             _ = add(&db, "d")?
         }
         if count(&db)? != 3 { panic("the savepoint was not undone") }
-        tx.commit!()?
-        if tx.commit!() is Ok(_) { panic("committed twice") }
+        tx.commit()?
+        if tx.commit() is Ok(_) { panic("committed twice") }
     }
     count(&db)? == 3 and db.is_autocommit()
 }
@@ -90,10 +90,10 @@ test "one that is over does not touch a later one" {
     mut outer := db.begin()?
     mut inner := db.begin()?
     _ = add(&db, "e")?
-    outer.rollback!()?
+    outer.rollback()?
     later := db.begin(.Deferred)?
     _ = add(&db, "f")?
-    inner.commit!() is Err(_)
+    inner.commit() is Err(_)
     _ = inner
     _ = outer
     count(&db)? == 3 and not db.is_autocommit()

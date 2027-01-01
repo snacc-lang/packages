@@ -28,13 +28,13 @@ pub Connection(S: tls.Transport = link.Link) := (
     // Runs one command and gives its answer.
     pub run(R) := (&self, command: call.Command(R)) -> Result(R, errors.Error) {
         mut held := self.checkout()?
-        got := held.ask!(&command)
+        got := held.ask(&command)
         self.give(held)
         read(&got?, command.name())
     }
     // Commands that are sent together and answered together.
     pub pipeline := (&self) -> pipeline.Pipeline(S) { pipeline.new(self) }
-    // A transaction. What `watch` names may not change until `commit!`, or nothing runs.
+    // A transaction. What `watch` names may not change until `commit`, or nothing runs.
     pub begin := (
         &self
         watch: &List(str) = &[]
@@ -116,6 +116,6 @@ pub over(S: tls.Transport) := (
     to: options.Options = options.Options()
 ) -> Result(Connection(S), errors.Error) {
     mut wire := wire.new(stream, to.limits, to.timeout.copy())
-    wire.greet!(&to).map_err((why) { session.named(why, "HELLO") })?
+    wire.greet(&to).map_err((why) { session.named(why, "HELLO") })?
     Ok(new(all, wire, "a stream of the program"))
 }

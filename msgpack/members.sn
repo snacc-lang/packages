@@ -14,14 +14,14 @@ pub Members := (
     back: int
 ) {
     // Goes to the value of the member of this name.
-    pub find! := (
+    pub find := (
         &mut self
         from: &mut read.Reader
         name: &str
     ) -> Result(bool, problem.Fault) {
         mut found := -1
         for i in 0..self.passed.len() {
-            if from.same!(self.passed[i].key, name) {
+            if from.same(self.passed[i].key, name) {
                 if found >= 0 or self.passed[i].used {
                     return Err(from.fault(self.passed[i].key, problem.Duplicate(name.copy())))
                 }
@@ -30,44 +30,44 @@ pub Members := (
         }
         if found >= 0 {
             self.passed[found].used = True
-            self.taken.push!(self.passed[found].key.copy())
+            self.taken.push(self.passed[found].key.copy())
             self.back = from.at
             from.at = self.passed[found].value
             return Ok(True)
         }
         while self.open {
-            if not from.more!(&mut self.left) {
+            if not from.more(&mut self.left) {
                 self.open = False
                 break
             }
             at := from.at
-            if from.same!(at, name) {
-                _ = from.past!() or from.head!()? is Chars(_)
-                self.taken.push!(at)
+            if from.same(at, name) {
+                _ = from.past() or from.head()? is Chars(_)
+                self.taken.push(at)
                 return Ok(True)
             }
-            self.pass!(from, at)?
+            self.pass(from, at)?
         }
         Ok(False)
     }
-    // Goes back to behind what was read, after `find!` went to a member that had been passed.
-    pub behind! := (&mut self, from: &mut read.Reader) {
+    // Goes back to behind what was read, after `find` went to a member that had been passed.
+    pub behind := (&mut self, from: &mut read.Reader) {
         if self.back >= 0 { from.at = self.back, self.back = -1 }
     }
-    pass! := (
+    pass := (
         &mut self
         from: &mut read.Reader
         at: int
     ) -> Result((), problem.Fault) {
-        if not from.past!() {
-            head := from.head!()?
+        if not from.past() {
+            head := from.head()?
             if not (head is Chars(_)) { return Err(from.expected(at, "a name", &head)) }
         }
-        self.passed.push!((key = at, value = from.at, used = False))
-        from.skip!()
+        self.passed.push((key = at, value = from.at, used = False))
+        from.skip()
     }
     // A typo beats "missing".
-    pub lacks! := (
+    pub lacks := (
         &mut self
         from: &mut read.Reader
         name: &str
@@ -78,9 +78,9 @@ pub Members := (
         for i in 0..self.passed.len() {
             if self.passed[i].used { continue }
             from.at = self.passed[i].key
-            other := from.head!() is { Ok(Chars(text)) => text, _ => "" }
+            other := from.head() is { Ok(Chars(text)) => text, _ => "" }
             for at in &self.taken {
-                if from.same!(at, &other) {
+                if from.same(at, &other) {
                     return from.fault(self.passed[i].key, problem.Duplicate(other.copy()))
                 }
             }
@@ -94,15 +94,15 @@ pub Members := (
         from.fault(start, problem.Missing(name.copy()))
     }
     // No unknown members, and none twice.
-    pub finish! := (
+    pub finish := (
         &mut self
         from: &mut read.Reader
         skips: bool
     ) -> Result((), problem.Fault) {
         while self.open {
-            if not from.more!(&mut self.left) { break }
+            if not from.more(&mut self.left) { break }
             at := from.at
-            self.pass!(from, at)?
+            self.pass(from, at)?
         }
         self.open = False
         end := from.at
@@ -110,15 +110,15 @@ pub Members := (
             if self.passed[i].used { continue }
             at := self.passed[i].key
             from.at = at
-            head := from.head!()?
+            head := from.head()?
             Chars(name) := head else => return Err(from.expected(at, "a name", &head))
             mut known: List(str) = []
             for place in &self.taken {
-                if from.same!(place, &name) {
+                if from.same(place, &name) {
                     return Err(from.fault(at, problem.Duplicate(name.copy())))
                 }
                 from.at = place
-                if not skips and from.head!() is Ok(Chars(text)) { known.push!(text) }
+                if not skips and from.head() is Ok(Chars(text)) { known.push(text) }
             }
             if not skips {
                 return Err(from.fault(at, problem.Unknown(name.copy(), name.nearest(&known))))

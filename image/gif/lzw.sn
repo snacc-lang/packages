@@ -67,11 +67,11 @@ pub unpack := (src: &List(u8), size: int, count: int) -> Result(List(u8), str) {
 }
 
 Bits := (out: List(u8), held: int, have: int) {
-    put! := (&mut self, code: int, width: int) {
+    put := (&mut self, code: int, width: int) {
         self.held += bits.shl(code, self.have)
         self.have += width
         while self.have >= 8 {
-            self.out.push!(u8.truncate(self.held))
+            self.out.push(u8.truncate(self.held))
             self.held = bits.shr(self.held, 8)
             self.have -= 8
         }
@@ -87,7 +87,7 @@ pub pack := (src: &List(u8), size: int) -> List(u8) {
     mut writer := Bits([], 0, 0)
     mut width := size + 1
     mut next := clear + 2
-    writer.put!(clear, width)
+    writer.put(clear, width)
     if src.len() > 0 {
         mut seen := int(src[0])
         for i in 1..src.len() {
@@ -99,7 +99,7 @@ pub pack := (src: &List(u8), size: int) -> List(u8) {
                 seen = codes[slot]
                 continue
             }
-            writer.put!(seen, width)
+            writer.put(seen, width)
             seen = value
             if next < most {
                 keys[slot] = key
@@ -108,17 +108,17 @@ pub pack := (src: &List(u8), size: int) -> List(u8) {
                 if next == bits.shl(1, width) and width < 12 { width += 1 }
                 next += 1
             } else {
-                writer.put!(clear, width)
+                writer.put(clear, width)
                 for k in 0..room { keys[k] = -1 }
                 width = size + 1
                 next = clear + 2
             }
         }
-        writer.put!(seen, width)
+        writer.put(seen, width)
         // The reader made one more entry for that code.
         if next == bits.shl(1, width) and width < 12 { width += 1 }
     }
-    writer.put!(clear + 1, width)
-    if writer.have > 0 { writer.out.push!(u8.truncate(writer.held)) }
+    writer.put(clear + 1, width)
+    if writer.have > 0 { writer.out.push(u8.truncate(writer.held)) }
     replace(&mut writer.out, [])
 }

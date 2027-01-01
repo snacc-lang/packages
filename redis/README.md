@@ -60,20 +60,20 @@ use redis
 // All sent at once, and each answer has its type.
 both := (db: &redis.Connection) -> Result((int, Option(str)), redis.Error) {
     mut pipe := db.pipeline()
-    visits := pipe.add!(redis.incr("visits"))
+    visits := pipe.add(redis.incr("visits"))
     // `get` does not say what it reads, so its place does.
-    name: redis.Place(Option(str)) = pipe.add!(redis.get("name"))
-    answers := pipe.send!()?
+    name: redis.Place(Option(str)) = pipe.add(redis.get("name"))
+    answers := pipe.send()?
     Ok((answers.get(&visits)?, answers.get(&name)?))
 }
 // `WATCH`, `MULTI` and `EXEC`: nothing runs if a watched key changed, and then it is tried again.
 withdraw := (db: &redis.Connection, amount: int) -> Result(bool, redis.Error) {
     while {
         mut tx := db.begin(watch = &["balance"])?
-        balance: Option(int) = tx.run!(redis.get("balance"))?
+        balance: Option(int) = tx.run(redis.get("balance"))?
         if balance.or(0) < amount { return Ok(False) }
-        _ = tx.add!(redis.incr("balance", by = -amount))
-        tx.commit!() is {
+        _ = tx.add(redis.incr("balance", by = -amount))
+        tx.commit() is {
             Ok(_) => return Ok(True)
             Err(why) => { if not why.is_busy() { return Err(why.copy()) } }
         }
@@ -87,14 +87,14 @@ shared := (client: &redis.Client, to: redis.Options) -> Result(int, redis.Error)
 // Published messages, on a connection of its own.
 listen := (client: &redis.Client, to: redis.Options) -> Result((), redis.Error) {
     mut sub := client.subscriber(to)?
-    sub.subscribe!(&["news"])?
+    sub.subscribe(&["news"])?
     while {
-        sub.next!(wait = Some(30_000_000_000)) is {
+        sub.next(wait = Some(30_000_000_000)) is {
             Ok(Some(message)) => { _ = message.payload }
             // Nothing for a while: is the server still there?
-            Ok(None) => sub.ping!()?
+            Ok(None) => sub.ping()?
             // What was published meanwhile is lost.
-            Err(_) => sub.reconnect!()?
+            Err(_) => sub.reconnect()?
         }
     }
 }
@@ -107,13 +107,13 @@ Streams: `xadd`, `xrange`, `xgroup_create`, `xreadgroup(.., wait = .For(time.sec
 ## Rules
 
 - **Nothing is sent twice.** A command that failed with the connection may or may not have run, and only the program knows whether it may run again.
-- **Nothing reconnects by itself.** A broken connection says so on every call. A pool throws it away and makes a new one. A subscriber has `reconnect!`.
+- **Nothing reconnects by itself.** A broken connection says so on every call. A pool throws it away and makes a new one. A subscriber has `reconnect`.
 - **Every wait has an end,** 30 seconds unless `timeout` says otherwise. A command that waits in the server, such as `blpop`, adds its own wait. For a general command say so: `redis.command(.., wait = .Forever)`.
 - **A timeout ends the connection,** since the answer may still come.
 - **`redis://` is not encrypted,** and sends the password as it is. `rediss://` checks the certificate, and `Options()` has TLS on. There is no mode that encrypts without checking.
 - **Over TLS a long pipeline or transaction goes in steps** of 16 KB of commands, each answered before the next. Redis 7.0 to 8.4 drops a TLS connection (`bad length` in its log) when commands arrive while it waits to write earlier answers. Valkey has this fixed. The price is a round trip a step, so commands larger than 16 KB go one by one. The same bug can close a TLS subscriber that falls far behind, which nothing on this side prevents.
 - **Commands that change what a connection is are refused:** `select` and `auth` (use `Options`), `multi` and `watch` (use `begin`), `subscribe` (use a subscriber), `monitor`, `reset`, `hello`.
-- **A failed command inside a transaction does not undo the others.** The server has no rollback, so `commit!` is `Error.Partial`.
+- **A failed command inside a transaction does not undo the others.** The server has no rollback, so `commit` is `Error.Partial`.
 
 ## Errors
 

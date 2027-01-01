@@ -72,8 +72,8 @@ pub of(R: io.Reader) := (from: &R, limits: Limits) -> Reader(R) {
 // The reader of a text that is there as a whole.
 pub over := (src: &str, limits: Limits) -> Reader(Nothing) {
     mut held := window.Window()
-    held.push!(&src.bytes())
-    held.push!(&[])
+    held.push(&src.bytes())
+    held.push(&[])
     Reader(None, held, limits, entities.Declarations(limits.expand, limits.attributes))
 }
 // What stands behind a text: no stream.
@@ -83,9 +83,9 @@ pub Nothing := (none: ()) {
 
 Reader(R: io.Reader) {
     // The next event, `None` behind the document. After an error there is none.
-    pub next! := (&mut self) -> Option(Result(Event, errors.Error)) {
+    pub next := (&mut self) -> Option(Result(Event, errors.Error)) {
         self.failed => None
-        self.step!() is {
+        self.step() is {
             Ok(Some(event)) => Some(Ok(event))
             Ok(None) => None
             Err(error) => {
@@ -95,11 +95,11 @@ Reader(R: io.Reader) {
         }
     }
     // Reads past the end of the element that was opened last.
-    pub skip! := (&mut self) -> Result((), errors.Error) {
+    pub skip := (&mut self) -> Result((), errors.Error) {
         depth := self.open.len()
         if depth == 0 { panic("no element is open") }
         while self.open.len() >= depth {
-            self.next!() is {
+            self.next() is {
                 Some(Ok(_)) => ()
                 Some(Err(error)) => return Err(error)
                 None => panic("an open element ends or fails")
@@ -108,42 +108,42 @@ Reader(R: io.Reader) {
         Ok(())
     }
     // The element whose `Start` was the last event, with all that is in it.
-    pub element! := (&mut self, tag: name.Tag) -> Result(tree.Element, errors.Error) {
+    pub element := (&mut self, tag: name.Tag) -> Result(tree.Element, errors.Error) {
         depth := self.open.len()
         if depth == 0 or self.open[depth - 1].name != tag.name {
-            panic("`element!` takes the tag that was just read")
+            panic("`element` takes the tag that was just read")
         }
         start := self.window.gone + self.window.at
         mut stack: List(tree.Element) = [tree.Element.from(tag)]
         while {
-            Some(next) := self.next!() else => panic("an open element ends or fails")
+            Some(next) := self.next() else => panic("an open element ends or fails")
             event := next?
             {
                 event
             } is {
-                Start(inner) => stack.push!(tree.Element.from(inner))
+                Start(inner) => stack.push(tree.Element.from(inner))
                 End(_) => {
-                    Some(done) := stack.pop!() else => panic("one element is open")
+                    Some(done) := stack.pop() else => panic("one element is open")
                     if stack.len() == 0 { return Ok(done) }
-                    stack[stack.len() - 1].nodes.push!(tree.Node.Element(done))
+                    stack[stack.len() - 1].nodes.push(tree.Node.Element(done))
                 }
-                Text(text) => stack[stack.len() - 1].nodes.push!(tree.Node.Text(text))
-                Comment(text) => stack[stack.len() - 1].nodes.push!(tree.Node.Comment(text))
+                Text(text) => stack[stack.len() - 1].nodes.push(tree.Node.Text(text))
+                Comment(text) => stack[stack.len() - 1].nodes.push(tree.Node.Comment(text))
                 Instruction(target, data) =>
-                    stack[stack.len() - 1].nodes.push!(tree.Node.Instruction(target, data))
+                    stack[stack.len() - 1].nodes.push(tree.Node.Instruction(target, data))
                 Doctype(_) => panic("a DOCTYPE stands in front of the root")
             }
             if self.from is Some(_)
                     and self.window.gone + self.window.at - start > self.limits.size {
                 self.failed = True
-                return Err(self.fail!(errors.Problem.TooLong(self.limits.size)))
+                return Err(self.fail(errors.Problem.TooLong(self.limits.size)))
             }
         }
     }
 
     // The element whose `Start` was the last event as a record, or as an `Element`.
-    pub read!(T) := (&mut self, tag: name.Tag) -> Result(T, errors.Error) {
-        element := self.element!(tag)?
+    pub read(T) := (&mut self, tag: name.Tag) -> Result(T, errors.Error) {
+        element := self.element(tag)?
         read.value(&element) is {
             Ok(value) => Ok(value)
             Err(fault) => {
@@ -162,56 +162,56 @@ Reader(R: io.Reader) {
     path := (&self) -> str {
         mut out: List(u8) = []
         for one in &self.open {
-            if out.len() > 0 { out.push!('.') }
-            out.push_str!(&one.written)
+            if out.len() > 0 { out.push('.') }
+            out.push_str(&one.written)
         }
         str.from(&out)
     }
-    fail_at! := (&mut self, at: int, problem: errors.Problem) -> errors.Error {
+    fail_at := (&mut self, at: int, problem: errors.Problem) -> errors.Error {
         path := self.path()
-        self.window.error!(at, problem, path)
+        self.window.error(at, problem, path)
     }
-    fail! := (&mut self, problem: errors.Problem) -> errors.Error {
-        self.fail_at!(self.window.at, problem)
+    fail := (&mut self, problem: errors.Problem) -> errors.Error {
+        self.fail_at(self.window.at, problem)
     }
-    broken! := (&mut self, rule: str) -> errors.Error { self.fail!(errors.Problem.Broken(rule)) }
-    placed!(T) := (&mut self, got: Result(T, errors.Bad)) -> Result(T, errors.Error) {
+    broken := (&mut self, rule: str) -> errors.Error { self.fail(errors.Problem.Broken(rule)) }
+    placed(T) := (&mut self, got: Result(T, errors.Bad)) -> Result(T, errors.Error) {
         { got } is {
             Ok(value) => Ok(value)
-            Err(bad) => Err(self.fail_at!(bad.at, bad.problem))
+            Err(bad) => Err(self.fail_at(bad.at, bad.problem))
         }
     }
 
     // Takes more bytes from the stream. False when there are none.
-    more! := (&mut self) -> Result(bool, errors.Error) {
-        self.window.bad is Some(problem) => Err(self.fail_at!(self.window.held.len(), problem))
+    more := (&mut self) -> Result(bool, errors.Error) {
+        self.window.bad is Some(problem) => Err(self.fail_at(self.window.held.len(), problem))
         self.window.ended => Ok(False)
         Some(from) := &self.from else => return Ok(False)
         self.window.held.len() - self.window.at > self.limits.size =>
-            Err(self.fail!(errors.Problem.TooLong(self.limits.size)))
+            Err(self.fail(errors.Problem.TooLong(self.limits.size)))
         from.read(chunk) is {
-            Ok(piece) => self.window.push!(&piece)
-            Err(error) => return Err(self.fail!(errors.Problem.Io(error)))
+            Ok(piece) => self.window.push(&piece)
+            Err(error) => return Err(self.fail(errors.Problem.Io(error)))
         }
         Ok(True)
     }
     // Whether `count` bytes are there from `at` on, once more have been read as needed.
-    have! := (&mut self, count: int) -> Result(bool, errors.Error) {
+    have := (&mut self, count: int) -> Result(bool, errors.Error) {
         while self.window.held.len() - self.window.at < count {
-            if not self.more!()? { return Ok(False) }
+            if not self.more()? { return Ok(False) }
         }
         Ok(True)
     }
     // Whether the bytes at `at` are these.
-    looks! := (&mut self, word: &str) -> Result(bool, errors.Error) {
-        not self.have!(word.len())? => Ok(False)
+    looks := (&mut self, word: &str) -> Result(bool, errors.Error) {
+        not self.have(word.len())? => Ok(False)
         for i in 0..word.len() {
             if self.window.held[self.window.at + i] != word[i] { return Ok(False) }
         }
         Ok(True)
     }
     // Where the piece at `at` ends, or the end of the document.
-    end! := (&mut self, piece: Piece, skip: int) -> Result(int, errors.Error) {
+    end := (&mut self, piece: Piece, skip: int) -> Result(int, errors.Error) {
         mut from := self.window.at + skip
         mut quote: u8 = 0
         while {
@@ -222,7 +222,7 @@ Reader(R: io.Reader) {
             }
             if found is Some(end) {
                 if self.from is Some(_) and end - self.window.at > self.limits.size {
-                    return Err(self.fail!(errors.Problem.TooLong(self.limits.size)))
+                    return Err(self.fail(errors.Problem.TooLong(self.limits.size)))
                 }
                 return Ok(end)
             }
@@ -233,65 +233,65 @@ Reader(R: io.Reader) {
                 Text => from = size
                 Until(stop) => if size - stop.len() + 1 > from { from = size - stop.len() + 1 }
             }
-            if not self.more!()? { return Ok(self.window.held.len()) }
+            if not self.more()? { return Ok(self.window.held.len()) }
         }
     }
 
-    step! := (&mut self) -> Result(Option(Event), errors.Error) {
+    step := (&mut self) -> Result(Option(Event), errors.Error) {
         if self.closing {
             self.closing = False
-            return Ok(Some(Event.End(self.close!())))
+            return Ok(Some(Event.End(self.close())))
         }
         if not self.begun {
             self.begun = True
-            self.opened!()?
+            self.opened()?
         }
         while {
             // A text that is there as a whole stays where it is.
-            if self.from is Some(_) { self.window.compact!() }
-            if not self.have!(1)? {
+            if self.from is Some(_) { self.window.compact() }
+            if not self.have(1)? {
                 if self.open.len() > 0 {
                     name := self.open[self.open.len() - 1].written.copy()
-                    return Err(self.fail!(errors.Problem.Unclosed(name)))
+                    return Err(self.fail(errors.Problem.Unclosed(name)))
                 }
                 if not self.rooted {
-                    return Err(self.fail!(errors.Problem.Expected("an element", "the end")))
+                    return Err(self.fail(errors.Problem.Expected("an element", "the end")))
                 }
                 return Ok(None)
             }
             if self.window.held[self.window.at] != '<' {
                 if self.open.len() == 0 {
-                    self.blank!()?
+                    self.blank()?
                     continue
                 }
-                if self.text!()? is Some(text) { return Ok(Some(Event.Text(text))) }
+                if self.text()? is Some(text) { return Ok(Some(Event.Text(text))) }
                 continue
             }
-            _ = self.have!(2)?
+            _ = self.have(2)?
             next := self.window.held.get(self.window.at + 1)
-            if next == Some('/') { return Ok(Some(Event.End(self.end_tag!()?))) }
-            if next == Some('?') { return Ok(Some(self.instruction!()?)) }
-            if next != Some('!') { return Ok(Some(Event.Start(self.start_tag!()?))) }
-            if self.looks!("<!--")? { return Ok(Some(self.comment!()?)) }
-            if self.looks!("<![CDATA[")? {
+            if next == Some('/') { return Ok(Some(Event.End(self.end_tag()?))) }
+            if next == Some('?') { return Ok(Some(self.instruction()?)) }
+            if next != Some('!') { return Ok(Some(Event.Start(self.start_tag()?))) }
+            if self.looks("<!--")? { return Ok(Some(self.comment()?)) }
+            if self.looks("<![CDATA[")? {
                 if self.open.len() == 0 {
-                    return Err(self.broken!("CDATA stands only in the root element"))
+                    return Err(self.broken("CDATA stands only in the root element"))
                 }
-                if self.text!()? is Some(text) { return Ok(Some(Event.Text(text))) }
+                if self.text()? is Some(text) { return Ok(Some(Event.Text(text))) }
                 continue
             }
-            if self.looks!("<!DOCTYPE")? { return Ok(Some(self.doctype!()?)) }
-            return Err(self.broken!("`<!` begins a comment, a CDATA section or a DOCTYPE"))
+            if self.looks("<!DOCTYPE")? { return Ok(Some(self.doctype()?)) }
+            return Err(self.broken("`<!` begins a comment, a CDATA section or a DOCTYPE"))
         }
     }
     // The declaration of XML, which only the very first bytes can be, and the encoding.
-    opened! := (&mut self) -> Result((), errors.Error) {
+    opened := (&mut self) -> Result((), errors.Error) {
         mut named: Option(str) = None
-        if self.looks!("<?xml")?
-                and self.have!(6)?
+        if self.looks("<?xml")?
+                and self.have(6)?
                 and (chars.is_space(self.window.held[5]) or self.window.held[5] == '?') {
-            end := self.end!(Piece.Until("?>"), 5)?
-            named = self.placed!(markup.declaration(&self.window.held, 0, end))?
+            end := self.end(Piece.Until("?>"), 5)?
+            named = self.placed(markup.declaration(&self.window.held, 0, end))?
             self.window.at = end
         }
         wide := self.window.wide()
@@ -307,12 +307,12 @@ Reader(R: io.Reader) {
                     Some(form) => said == { form.big => "utf-16be", "utf-16le" }
                 }
                 if not fits {
-                    return Err(self.fail_at!(0, errors.Problem.Encoding(declared.copy())))
+                    return Err(self.fail_at(0, errors.Problem.Encoding(declared.copy())))
                 }
             }
             None => {
                 if wide is Some(form) and not form.marked {
-                    return Err(self.fail!(errors.Problem.Broken(
+                    return Err(self.fail(errors.Problem.Broken(
                         "UTF-16 needs a byte order mark, or a declaration that names it"
                     )))
                 }
@@ -321,25 +321,25 @@ Reader(R: io.Reader) {
         Ok(())
     }
     // Skips the spaces that stand outside of the root.
-    blank! := (&mut self) -> Result((), errors.Error) {
+    blank := (&mut self) -> Result((), errors.Error) {
         not chars.is_space(self.window.held[self.window.at]) =>
-            Err(self.broken!("only comments and instructions stand beside the root element"))
-        while self.have!(1)? and chars.is_space(self.window.held[self.window.at]) {
+            Err(self.broken("only comments and instructions stand beside the root element"))
+        while self.have(1)? and chars.is_space(self.window.held[self.window.at]) {
             self.window.at = markup.spaces(
                 &self.window.held
                 self.window.at
                 self.window.held.len()
             )
-            if self.from is Some(_) { self.window.compact!() }
+            if self.from is Some(_) { self.window.compact() }
         }
         Ok(())
     }
     // Character data and CDATA sections up to the next other thing. `None` if all of it is empty.
-    text! := (&mut self) -> Result(Option(str), errors.Error) {
+    text := (&mut self) -> Result(Option(str), errors.Error) {
         mut out: List(u8) = []
-        while self.have!(1)? {
+        while self.have(1)? {
             if self.window.held[self.window.at] != '<' {
-                end := self.end!(Piece.Text, 0)?
+                end := self.end(Piece.Text, 0)?
                 // The `<` is not a part of it.
                 stop := {
                     end > self.window.at and self.window.held[end - 1] == '<' => end - 1
@@ -352,45 +352,45 @@ Reader(R: io.Reader) {
                     &mut self.declarations
                     &mut out
                 )
-                self.placed!(got)?
+                self.placed(got)?
                 self.window.at = stop
-            } else if self.looks!("<![CDATA[")? {
-                end := self.end!(Piece.Until("]]>"), 9)?
+            } else if self.looks("<![CDATA[")? {
+                end := self.end(Piece.Until("]]>"), 9)?
                 if end < self.window.at + 12
                         or self.window.held[end - 1] != '>'
                         or self.window.held[end - 2] != ']'
                         or self.window.held[end - 3] != ']' {
-                    return Err(self.broken!("this CDATA section is not closed"))
+                    return Err(self.broken("this CDATA section is not closed"))
                 }
-                out.extend_slice!(&self.window.held, self.window.at + 9, end - 3)
+                out.extend_slice(&self.window.held, self.window.at + 9, end - 3)
                 self.window.at = end
             } else {
                 break
             }
             if self.from is Some(_) and out.len() > self.limits.size {
-                return Err(self.fail!(errors.Problem.TooLong(self.limits.size)))
+                return Err(self.fail(errors.Problem.TooLong(self.limits.size)))
             }
         }
         out.len() == 0 => Ok(None)
         Ok(Some(str.from(&out)))
     }
-    comment! := (&mut self) -> Result(Event, errors.Error) {
-        end := self.end!(Piece.Until("-->"), 4)?
-        text := self.placed!(markup.comment(&self.window.held, self.window.at, end))?
+    comment := (&mut self) -> Result(Event, errors.Error) {
+        end := self.end(Piece.Until("-->"), 4)?
+        text := self.placed(markup.comment(&self.window.held, self.window.at, end))?
         self.window.at = end
         Ok(Event.Comment(text))
     }
-    instruction! := (&mut self) -> Result(Event, errors.Error) {
-        end := self.end!(Piece.Until("?>"), 2)?
-        (target, data) := self.placed!(
+    instruction := (&mut self) -> Result(Event, errors.Error) {
+        end := self.end(Piece.Until("?>"), 2)?
+        (target, data) := self.placed(
             markup.instruction(&self.window.held, self.window.at, end)
         )?
         self.window.at = end
         Ok(Event.Instruction(target, data))
     }
-    doctype! := (&mut self) -> Result(Event, errors.Error) {
+    doctype := (&mut self) -> Result(Event, errors.Error) {
         self.rooted or self.typed =>
-            Err(self.broken!("one DOCTYPE stands in front of the root element"))
+            Err(self.broken("one DOCTYPE stands in front of the root element"))
         self.typed = True
         mut nest := scan.Nest()
         mut from := self.window.at + 9
@@ -402,23 +402,23 @@ Reader(R: io.Reader) {
                 break
             }
             from = at
-            if not self.more!()? {
+            if not self.more()? {
                 end = self.window.held.len()
                 break
             }
         }
         got := dtd.read(&self.window.held, self.window.at, end, &mut self.declarations)
-        self.placed!(got)?
+        self.placed(got)?
         text := chars.cut(&self.window.held, self.window.at, end)
         self.window.at = end
         Ok(Event.Doctype(text))
     }
 
-    start_tag! := (&mut self) -> Result(name.Tag, errors.Error) {
-        self.rooted and self.open.len() == 0 => Err(self.broken!("a document has one root element"))
+    start_tag := (&mut self) -> Result(name.Tag, errors.Error) {
+        self.rooted and self.open.len() == 0 => Err(self.broken("a document has one root element"))
         self.open.len() == self.limits.depth =>
-            Err(self.fail!(errors.Problem.TooDeep(self.limits.depth)))
-        end := self.end!(Piece.Tag, 1)?
+            Err(self.fail(errors.Problem.TooDeep(self.limits.depth)))
+        end := self.end(Piece.Tag, 1)?
         got := markup.opening(
             &self.window.held
             self.window.at
@@ -426,15 +426,15 @@ Reader(R: io.Reader) {
             &mut self.declarations
             self.limits.attributes
         )
-        mut opening := self.placed!(got)?
+        mut opening := self.placed(got)?
         completed := tags.completed(
             &mut opening
             &mut self.declarations
             self.limits.attributes
             self.window.at
         )
-        self.placed!(completed)?
-        (line, column) := self.window.position!(self.window.at)
+        self.placed(completed)?
+        (line, column) := self.window.position(self.window.at)
         declared := self.scope.all.len()
         named := tags.named(
             &opening
@@ -443,29 +443,29 @@ Reader(R: io.Reader) {
             self.window.at
             name.Spot(line, column)
         )
-        tag := self.placed!(named)?
-        self.open.push!(Open(opening.name.copy(), tag.name.copy(), declared))
+        tag := self.placed(named)?
+        self.open.push(Open(opening.name.copy(), tag.name.copy(), declared))
         self.rooted = True
         self.closing = opening.empty
         self.window.at = end
         Ok(tag)
     }
-    end_tag! := (&mut self) -> Result(name.Name, errors.Error) {
-        end := self.end!(Piece.Tag, 2)?
+    end_tag := (&mut self) -> Result(name.Name, errors.Error) {
+        end := self.end(Piece.Tag, 2)?
         got := markup.qualified(&self.window.held, self.window.at + 2, end, "a name")
-        (written, _, behind) := self.placed!(got)?
+        (written, _, behind) := self.placed(got)?
         to := markup.spaces(&self.window.held, behind, end)
         to + 1 != end or self.window.held[to] != '>' =>
-            Err(self.fail_at!(to, errors.Problem.Expected("`>`", "something else")))
-        self.open.len() == 0 => Err(self.broken!("this end tag closes nothing"))
+            Err(self.fail_at(to, errors.Problem.Expected("`>`", "something else")))
+        self.open.len() == 0 => Err(self.broken("this end tag closes nothing"))
         opened := self.open[self.open.len() - 1].written.copy()
-        opened != written => Err(self.fail!(errors.Problem.Mismatched(opened, written)))
+        opened != written => Err(self.fail(errors.Problem.Mismatched(opened, written)))
         self.window.at = end
-        Ok(self.close!())
+        Ok(self.close())
     }
-    close! := (&mut self) -> name.Name {
-        Some(done) := self.open.pop!() else => panic("an element is open")
-        self.scope.all.truncate!(done.declared)
+    close := (&mut self) -> name.Name {
+        Some(done) := self.open.pop() else => panic("an element is open")
+        self.scope.all.truncate(done.declared)
         done.name.copy()
     }
 }

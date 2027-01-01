@@ -68,7 +68,7 @@ pub PrivateKey := priv (
         modulus.wipe(&mut once)
         modulus.wipe(&mut own)
         mut out := x
-        out.extend!(&modulus.falling(&order.left(&second), size))
+        out.extend(&modulus.falling(&order.left(&second), size))
         Signature(out)
     }
 }
@@ -121,10 +121,10 @@ challenge := (x: &List(u8), public: &List(u8), message: &List(u8)) -> Array(u64,
 hashed := (name: &str, parts: List(&List(u8))) -> Secret(List(u8)) {
     mut hasher := sha2.Sha256.new()
     mark := sha2.sha256(&name.bytes()).bytes()
-    hasher.push!(&mark)
-    hasher.push!(&mark)
-    for part in &parts { hasher.push!(part) }
+    hasher.push(&mark)
+    hasher.push(&mark)
+    for part in &parts { hasher.push(part) }
     out := Secret.from(hasher.finish().bytes())
-    hasher.wipe!()
+    hasher.wipe()
     out
 }

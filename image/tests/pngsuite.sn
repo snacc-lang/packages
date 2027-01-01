@@ -194,8 +194,8 @@ sum := (src: &List(u8)) -> Option(u32) {
     mut out: List(u8) = []
     for p in &pic.pixels {
         for v in [p.r, p.g, p.b, p.a] {
-            out.push!(u8.truncate(u32(v) / 256))
-            out.push!(u8.truncate(v))
+            out.push(u8.truncate(u32(v) / 256))
+            out.push(u8.truncate(v))
         }
     }
     Some(crc32.of(&out))
@@ -211,7 +211,7 @@ content := (name: &str) -> List(u8) {
 test "PngSuite as libpng reads it" {
     mut wrong: List(str) = []
     for one in &sums {
-        if sum(&content(&one.name)) != one.crc { wrong.push!(one.name) }
+        if sum(&content(&one.name)) != one.crc { wrong.push(one.name) }
     }
     sums.len() == 176
     wrong == []

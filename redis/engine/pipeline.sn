@@ -24,15 +24,15 @@ pub Batch := (
     // Why the first command that cannot be sent cannot be.
     refused: Option(str) = None
 ) {
-    pub add!(R) := (&mut self, item: &call.Command(R)) -> Place(R) {
+    pub add(R) := (&mut self, item: &call.Command(R)) -> Place(R) {
         if item.refused() is Some(why) {
             if self.refused is None { self.refused = Some(why) }
         } else {
             item.sure().put(&mut self.bytes)
         }
-        self.ends.push!(self.bytes.len())
+        self.ends.push(self.bytes.len())
         self.wait = self.wait.over(item.blocks())
-        self.names.push!(item.name())
+        self.names.push(item.name())
         Place(self.names.len() - 1, item.name())
     }
 }
@@ -71,23 +71,23 @@ pub Pipeline(S: tls.Transport = link.Link) := priv (
     batch: Batch
 ) {
     // Adds a command. Nothing is sent yet.
-    pub add!(R) := (&mut self, command: call.Command(R)) -> Place(R) {
-        self.batch.add!(&command)
+    pub add(R) := (&mut self, command: call.Command(R)) -> Place(R) {
+        self.batch.add(&command)
     }
     pub len := (&self) -> int { self.batch.names.len() }
     // Sends what was added and takes all answers. The error is that of the connection: what the
     // server refused stands at its place.
-    pub send! := (&mut self) -> Result(Answers, errors.Error) {
+    pub send := (&mut self) -> Result(Answers, errors.Error) {
         batch := replace(&mut self.batch, Batch())
         batch.refused is Some(why) => Err(errors.Usage(why))
         mut held := self.db.checkout()?
-        got := held.exchange!(&batch)
+        got := held.exchange(&batch)
         self.db.give(held)
         Ok(Answers(got?, batch.names.copy()))
     }
     // The same for commands whose answers are not looked at: the first refusal is an error.
-    pub run! := (&mut self) -> Result((), errors.Error) {
-        self.send!()?.check()
+    pub run := (&mut self) -> Result((), errors.Error) {
+        self.send()?.check()
     }
 }
 pub(engine) new(S: tls.Transport) := (db: &connection.Connection(S)) -> Pipeline(S) {
@@ -96,11 +96,11 @@ pub(engine) new(S: tls.Transport) := (db: &connection.Connection(S)) -> Pipeline
 
 wire.Wire(S: tls.Transport) {
     // Sends all of a batch and reads as many answers.
-    exchange! := (&mut self, batch: &Batch) -> Result(List(value.Value), errors.Error) {
+    exchange := (&mut self, batch: &Batch) -> Result(List(value.Value), errors.Error) {
         batch.names.len() == 0 => Ok([])
-        if not (batch.wait is Not) { self.linger!(batch.wait)? }
-        out := self.trade!(&batch.bytes, &batch.ends, &batch.names, "a pipeline")?
-        if not (batch.wait is Not) { self.patience!(self.timeout.copy())? }
+        if not (batch.wait is Not) { self.linger(batch.wait)? }
+        out := self.trade(&batch.bytes, &batch.ends, &batch.names, "a pipeline")?
+        if not (batch.wait is Not) { self.patience(self.timeout.copy())? }
         Ok(out)
     }
 }

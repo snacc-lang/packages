@@ -14,14 +14,14 @@ use wire
 // What is written, and what could not be.
 pub Writer := (bytes: List(u8), wrong: Option(problem.Fault)) {
     pub failed := (&self) -> bool { self.wrong is Some(_) }
-    pub fails! := (&mut self, what: problem.Problem) {
+    pub fails := (&mut self, what: problem.Problem) {
         self.wrong = Some(problem.Fault.new(self.bytes.len(), what))
     }
     // One step further out on the way to it.
-    pub in_field! := (&mut self, name: &str) {
+    pub in_field := (&mut self, name: &str) {
         if self.wrong is Some(fault) { self.wrong = Some(fault.in_field(name)) }
     }
-    pub in_item! := (&mut self, number: int) {
+    pub in_item := (&mut self, number: int) {
         if self.wrong is Some(fault) { self.wrong = Some(fault.in_item(number)) }
     }
 }
@@ -41,7 +41,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
     if T is f32 { wire.put(&mut out.bytes, &Head.Single(value)), return }
     if T is f64 { wire.put(&mut out.bytes, &Head.Double(value)), return }
     if T is str {
-        if not value.is_utf8() { out.fails!(problem.BadUtf8), return }
+        if not value.is_utf8() { out.fails(problem.BadUtf8), return }
         wire.chars(&mut out.bytes, value)
         return
     }
@@ -60,7 +60,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
         wire.put(&mut out.bytes, &Head.Items(value.len()))
         for i in 0..value.len() {
             write(&value[i], out)
-            if out.failed() { out.in_item!(i), return }
+            if out.failed() { out.in_item(i), return }
         }
         return
     }
@@ -70,7 +70,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
     if T is date.Date {
         text := value.str()
         if date.parse(&text) is Err(_) {
-            out.fails!(problem.Expected("a date up to the year 9999", text))
+            out.fails(problem.Expected("a date up to the year 9999", text))
             return
         }
         wire.put(&mut out.bytes, &Head.Label(0))
@@ -126,9 +126,9 @@ pub write(T) := (value: &T, out: &mut Writer) {
                 write(&value.@f, out)
                 if out.failed() {
                     if form.named {
-                        out.in_field!(&key)
+                        out.in_field(&key)
                     } else if not form.alone {
-                        out.in_item!(number)
+                        out.in_item(number)
                     }
                     break
                 }
@@ -136,7 +136,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
             }
             if out.failed() { break }
         }
-        if form.several and out.failed() { out.in_field!(&name) }
+        if form.several and out.failed() { out.in_field(&name) }
         return
     }
 }
@@ -145,11 +145,11 @@ write_map(K: Eq, V) := (map: &maps.Map(K, V), out: &mut Writer) {
     mut starts: List(int) = []
     mut keys: List(int) = []
     for i in 0..map.len() {
-        starts.push!(out.bytes.len())
+        starts.push(out.bytes.len())
         write(&map.keys()[i], out)
-        keys.push!(out.bytes.len() - starts[i])
+        keys.push(out.bytes.len() - starts[i])
         write(&map.values()[i], out)
-        if out.failed() { out.in_item!(i), return }
+        if out.failed() { out.in_item(i), return }
     }
     // A map has no key twice.
     _ = order(&mut out.bytes, &starts, &keys)
@@ -161,7 +161,7 @@ write_value := (value: &Value, out: &mut Writer) {
         Negative(n) => wire.put(&mut out.bytes, &Head.Negative(n))
         Simple(n) => {
             if not wire.push_simple(&mut out.bytes, n) {
-                out.fails!(problem.Expected("a simple value below 24 or above 31", n.str()))
+                out.fails(problem.Expected("a simple value below 24 or above 31", n.str()))
             }
         }
         Bool(b) => write(&b, out)
@@ -176,15 +176,15 @@ write_value := (value: &Value, out: &mut Writer) {
             mut starts: List(int) = []
             mut keys: List(int) = []
             for i in 0..pairs.len() {
-                starts.push!(out.bytes.len())
+                starts.push(out.bytes.len())
                 (key, held) := &pairs[i]
                 write_value(key, out)
-                keys.push!(out.bytes.len() - starts[i])
+                keys.push(out.bytes.len() - starts[i])
                 write_value(held, out)
-                if out.failed() { out.in_item!(i), return }
+                if out.failed() { out.in_item(i), return }
             }
             if order(&mut out.bytes, &starts, &keys) is Some(key) {
-                out.fails!(problem.Duplicate(shown.print(&key, 0, int.max()).or("a key")))
+                out.fails(problem.Duplicate(shown.print(&key, 0, int.max()).or("a key")))
             }
         }
         Tagged(tag, inner) => {
@@ -209,14 +209,14 @@ order := (out: &mut List(u8), starts: &List(int), keys: &List(int)) -> Option(Li
     mut all: List((str, int)) = []
     for i in 0..starts.len() {
         end := { i + 1 < starts.len() => starts[i + 1], out.len() }
-        all.push!((str.from_slice(out, starts[i], end), keys[i]))
+        all.push((str.from_slice(out, starts[i], end), keys[i]))
     }
-    all.sort!()
-    out.truncate!(starts[0])
+    all.sort()
+    out.truncate(starts[0])
     mut next: List(int) = []
     for (one, _) in &all {
-        next.push!(out.len())
-        out.push_str!(one)
+        next.push(out.len())
+        out.push_str(one)
     }
     // Now they are in order, and what is twice stands side by side.
     order(out, &next, &all.map((one) { (_, size) := one, size }))

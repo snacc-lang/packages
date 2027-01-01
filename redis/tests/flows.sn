@@ -15,7 +15,7 @@ together := (
     pool := client.pool(to.copy(), most = 8)
     pool.run(redis.set("balance", 0))?
     mut jobs: List(int) = []
-    for i in 0..300 { jobs.push!(i) }
+    for i in 0..300 { jobs.push(i) }
     for done in all.over(&jobs, 24, (_) { add(&pool) }) {
         result: Result((), redis.Error) = done
         result?
@@ -34,7 +34,7 @@ together := (
     {
         lease := small.lease()?
         mut tx := lease.db().begin(watch = &["balance"])?
-        _ = tx.add!(redis.set("balance", -1))
+        _ = tx.add(redis.set("balance", -1))
     }
     left: Option(int) = small.run(redis.get("balance"))?
     must.that(left == Some(300))
@@ -44,9 +44,9 @@ add := (pool: &redis.Pool) -> Result((), redis.Error) {
     lease := pool.lease()?
     while {
         mut tx := lease.db().begin(watch = &["balance"])?
-        now: Option(int) = tx.run!(redis.get("balance"))?
-        _ = tx.add!(redis.set("balance", now.or(0) + 1))
-        tx.commit!() is {
+        now: Option(int) = tx.run(redis.get("balance"))?
+        _ = tx.add(redis.set("balance", now.or(0) + 1))
+        tx.commit() is {
             Ok(_) => return Ok(())
             Err(why) => { if not why.is_busy() { return Err(why.copy()) } }
         }
@@ -58,22 +58,22 @@ large := (db: &redis.Connection) -> Result((), redis.Error) {
     value := "y".repeat(10_000)
     mut places: List(redis.Place(Option(str))) = []
     for i in 0..5_000 {
-        _ = pipe.add!(redis.set("large:{i}", value.copy()))
-        places.push!(pipe.add!(redis.get("large:{i}")))
+        _ = pipe.add(redis.set("large:{i}", value.copy()))
+        places.push(pipe.add(redis.get("large:{i}")))
     }
-    answers := pipe.send!()?
+    answers := pipe.send()?
     for place in &places { must.that(answers.get(place)? == Some(value)) }
     // Many small ones, and a transaction, which Redis 7 cut off over TLS when sent at once.
     mut small := db.pipeline()
-    for i in 0..100_000 { _ = small.add!(redis.set("small", i)) }
-    small.run!()?
+    for i in 0..100_000 { _ = small.add(redis.set("small", i)) }
+    small.run()?
     mut whole := db.begin()?
     mut held: List(redis.Place(Option(str))) = []
     for i in 0..5_000 {
-        _ = whole.add!(redis.set("large:{i}", value.copy()))
-        held.push!(whole.add!(redis.get("large:{i}")))
+        _ = whole.add(redis.set("large:{i}", value.copy()))
+        held.push(whole.add(redis.get("large:{i}")))
     }
-    done := whole.commit!()?
+    done := whole.commit()?
     for place in &held { must.that(done.get(place)? == Some(value)) }
     mut seen := 0
     for key in db.scan(pattern = "large:*", count = 500) {
@@ -109,34 +109,34 @@ channels := (
 ) -> Result((), redis.Error) {
     db := client.open(to.copy())?
     mut sub := client.subscriber(to.copy())?
-    sub.subscribe!(&["news"])?
-    sub.psubscribe!(&["log.*"])?
+    sub.subscribe(&["news"])?
+    sub.psubscribe(&["log.*"])?
     must.that(db.run(redis.publish("news", "one"))? == 1)
     must.that(db.run(redis.publish("log.web", [u8(0), 255]))? == 1)
-    must.that(sub.next!()?.expect("one").payload == "one")
-    second := sub.next!(wait = Some(time.second))?.expect("two")
+    must.that(sub.next()?.expect("one").payload == "one")
+    second := sub.next(wait = Some(time.second))?.expect("two")
     must.that(second.pattern == Some("log.*") and second.payload.bytes() == [0, 255])
-    must.that(sub.next!(wait = Some(50 * time.millisecond))? == None)
+    must.that(sub.next(wait = Some(50 * time.millisecond))? == None)
     for _ in 0..3 {
-        sub.ping!()?
-        must.that(sub.next!(wait = Some(50 * time.millisecond))? == None)
+        sub.ping()?
+        must.that(sub.next(wait = Some(50 * time.millisecond))? == None)
     }
     // Many at once, and a large one.
     for i in 0..2_000 { _ = db.run(redis.publish("news", i.str()))? }
-    for i in 0..2_000 { must.that(sub.next!()?.expect("more").payload == i.str()) }
+    for i in 0..2_000 { must.that(sub.next()?.expect("more").payload == i.str()) }
     _ = db.run(redis.publish("news", "z".repeat(3_000_000)))?
-    must.that(sub.next!()?.expect("large").payload.len() == 3_000_000)
+    must.that(sub.next()?.expect("large").payload.len() == 3_000_000)
     // The server ends it, and it connects again when it is told to.
     killed: int = db.run(redis.command(("CLIENT", "KILL", "TYPE", "pubsub")))?
     must.that(killed == 1)
-    must.that(sub.next!(wait = Some(time.second)) is Err(_))
-    sub.reconnect!()?
+    must.that(sub.next(wait = Some(time.second)) is Err(_))
+    sub.reconnect()?
     must.that(db.run(redis.publish("news", "back"))? == 1)
     must.that(db.run(redis.publish("log.x", "back"))? == 1)
-    must.that(sub.next!()?.expect("back").payload == "back")
-    must.that(sub.next!()?.expect("back").pattern == Some("log.*"))
-    sub.unsubscribe!(&["news"])?
-    sub.punsubscribe!(&["log.*"])?
+    must.that(sub.next()?.expect("back").payload == "back")
+    must.that(sub.next()?.expect("back").pattern == Some("log.*"))
+    sub.unsubscribe(&["news"])?
+    sub.punsubscribe(&["log.*"])?
     must.that(db.run(redis.publish("news", "gone"))? == 0)
     // A wait that another task ends: one pops, one pushes.
     for done in all.over(&[True, False], 2, (pops) -> Result((), redis.Error) {

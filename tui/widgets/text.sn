@@ -34,7 +34,7 @@ pub Text := (
     // The same from where `scroll` is, which it keeps inside the lines. `top` does not count here.
     pub scroll := (&self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) -> int {
         lines := self.lines(area.width)
-        scroll.reveal!(lines.len(), area)
+        scroll.reveal(lines.len(), area)
         self.put(frame, area, &lines, scroll.top)
     }
     put := (&self, frame: &mut Frame, area: &Rect, lines: &List(str), top: int) -> int {
@@ -43,7 +43,7 @@ pub Text := (
             line := &lines[from + y]
             free := numbers.max(area.width - wide(line), 0)
             left := self.align is { Start => 0, Center => free / 2, End => free }
-            _ = frame.write!(area.x + left, area.y + y, line, self.style, area.width - left)
+            _ = frame.write(area.x + left, area.y + y, line, self.style, area.width - left)
         }
         lines.len()
     }
@@ -60,7 +60,7 @@ pub spans := (frame: &mut Frame, area: &Rect, row: int, all: &List(Span)) {
     if row < 0 or row >= area.height { return }
     mut used := 0
     for one in all {
-        used += frame.write!(area.x + used, area.y + row, &one.text, one.style, area.width - used)
+        used += frame.write(area.x + used, area.y + row, &one.text, one.style, area.width - used)
     }
 }
 

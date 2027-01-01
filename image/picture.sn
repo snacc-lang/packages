@@ -15,7 +15,7 @@ pub Picture(P) := (width: int, height: int, pixels: List(P)) {
         self.pixels.get(y * self.width + x)
     }
     // Panics outside of the picture, as a list does.
-    pub set! := (&mut self, x: int, y: int, to: P) {
+    pub set := (&mut self, x: int, y: int, to: P) {
         if x < 0 or x >= self.width { panic("x = {x} is outside a width of {self.width}") }
         self.pixels[y * self.width + x] = to
     }
@@ -35,8 +35,8 @@ Picture(P: Pixel) {
     // The same picture with another pixel type, which is the one that is expected.
     pub converted(Q: Pixel) := (&self) -> Picture(Q) {
         mut out: List(Q) = []
-        out.reserve!(self.pixels.len())
-        for one in &self.pixels { out.push!(Q.of(one.rgba())) }
+        out.reserve(self.pixels.len())
+        for one in &self.pixels { out.push(Q.of(one.rgba())) }
         Picture(self.width, self.height, out)
     }
     // In linear light, unless `curve` says that the samples are linear already. `cores` is how many
@@ -52,7 +52,7 @@ Picture(P: Pixel) {
         resize.resized(self, width, height, filter, curve, cores)
     }
     // Draws `top` with its first pixel at `x`, `y`. What falls outside is left out.
-    pub draw! := (
+    pub draw := (
         &mut self
         top: &Picture(P)
         x: int = 0

@@ -45,7 +45,7 @@ pub Blob := priv (db: &database.Database, piece: handles.Piece, open: bool) {
         })
     }
     // Ends it. Outside of a transaction this is where what was written is committed.
-    pub close! := (&mut self) -> Result((), errors.Error) {
+    pub close := (&mut self) -> Result((), errors.Error) {
         not self.open => Ok(())
         self.open = False
         self.db.locked((db) {
@@ -53,8 +53,8 @@ pub Blob := priv (db: &database.Database, piece: handles.Piece, open: bool) {
             Ok(())
         })
     }
-    // Whoever wants to know that a write was committed calls `close!`.
-    pub drop! := (&mut self) { _ = self.close!() }
+    // Whoever wants to know that a write was committed calls `close`.
+    pub drop := (&mut self) { _ = self.close() }
     inside := (&self, at: int, count: int) -> Result((), errors.Error) {
         size := self.len()
         self.open and at >= 0 and count >= 0 and at <= size - count => Ok(())
@@ -104,7 +104,7 @@ test "a blob is read and written in pieces" {
     one.read(-1, 2) is Err(_) and one.read(0, 9) is Err(_)
     one.move_to(2)?
     one.len() == 2
-    one.close!()?
+    one.close()?
     one.read(0, 1) is Err(_)
     kept: List(u8) = db.one("select data from f where id = 1")?
     kept == [0, 0, 'a', 'b', 'c', 0, 0, 0]

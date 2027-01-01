@@ -11,12 +11,12 @@ use std.strings
 
 scan.Reader {
     // Blanks, comments and line ends between brackets.
-    gap! := (&mut self, n: int) -> Result((), fault.Fault) {
+    gap := (&mut self, n: int) -> Result((), fault.Fault) {
         while {
-            _ = self.blanks!()
-            self.comment!()
+            _ = self.blanks()
+            self.comment()
             if self.peek() != '\n' and self.peek() != '\r' { return Ok(()) }
-            self.newline!()
+            self.newline()
             if self.marker('-') or self.marker('.') {
                 return Err(self.expected("the end of the brackets"))
             }
@@ -24,7 +24,7 @@ scan.Reader {
         }
     }
     // A node that stands between brackets, or as a key in front of `:`.
-    pub flow_node! := (
+    pub flow_node := (
         &mut self
         n: int
         flow: bool
@@ -32,30 +32,30 @@ scan.Reader {
     ) -> Result(int, fault.Fault) {
         mut own := outer
         if self.peek() == '&' or self.peek() == '!' {
-            found := self.props!()?
+            found := self.props()?
             own = own.join(&found, self.at)?
-            if flow { self.gap!(n)? }
+            if flow { self.gap(n)? }
         }
         c := self.peek()
-        c == '*' => self.alias!(&own)
-        c == '[' or c == '\{' => self.collection!(n, &own)
+        c == '*' => self.alias(&own)
+        c == '[' or c == '\{' => self.collection(n, &own)
         if c == '"' or c == '\'' {
             start := self.at
-            text := self.quoted!(n)?
+            text := self.quoted(n)?
             style: nodes.Style = { c == '"' => Double, Single }
-            return Ok(self.scalar!(text, style, start, self.at, &own))
+            return Ok(self.scalar(text, style, start, self.at, &own))
         }
         if scalars.opens(c, self.peek(1), flow) {
             start := self.at
-            _ = self.plain_line!(flow)?
-            text := self.plain_rest!(start, n, flow)?
-            return Ok(self.scalar!(text, Plain, start, self.at, &own))
+            _ = self.plain_line(flow)?
+            text := self.plain_rest(start, n, flow)?
+            return Ok(self.scalar(text, Plain, start, self.at, &own))
         }
         // Nothing at all, which is a node too when something says what it is or what follows it.
-        own.any() or c == ':' => Ok(self.scalar!("", Plain, self.at, self.at, &own))
+        own.any() or c == ':' => Ok(self.scalar("", Plain, self.at, self.at, &own))
         Err(self.expected("a value"))
     }
-    pub scalar! := (
+    pub scalar := (
         &mut self
         text: str
         style: nodes.Style
@@ -63,7 +63,7 @@ scan.Reader {
         end: int
         own: &props.Props
     ) -> int {
-        at := self.add!(
+        at := self.add(
             nodes.Node(
                 Scalar(text, style)
                 start
@@ -73,25 +73,25 @@ scan.Reader {
                 own.tag.copy()
             )
         )
-        if own.anchor is Some(name) { self.anchors.set!(name, at) }
+        if own.anchor is Some(name) { self.anchors.set(name, at) }
         at
     }
-    // A collection that is open until `close!`.
-    pub open! := (
+    // A collection that is open until `close`.
+    pub open := (
         &mut self
         kind: nodes.Kind
         start: int
         own: &props.Props
     ) -> Result(int, fault.Fault) {
-        self.enter!()?
-        at := self.add!(
+        self.enter()?
+        at := self.add(
             nodes.Node(kind, start, -1, own.from, own.anchor.copy(), own.tag.copy())
         )
-        if own.anchor is Some(name) { self.anchors.set!(name, at) }
+        if own.anchor is Some(name) { self.anchors.set(name, at) }
         Ok(at)
     }
     // Ends the collection at `node` with its items.
-    pub close! := (
+    pub close := (
         &mut self
         node: int
         items: List(int)
@@ -112,52 +112,52 @@ scan.Reader {
         }
         self.all[node].kind = Mapping(items, flow)
     }
-    pub alias! := (&mut self, own: &props.Props) -> Result(int, fault.Fault) {
+    pub alias := (&mut self, own: &props.Props) -> Result(int, fault.Fault) {
         own.any() => Err(self.expected("no anchor or tag in front of an alias"))
         start := self.at
-        name := self.name!("the name of an anchor")?
+        name := self.name("the name of an anchor")?
         Some(to) := self.anchors.get(&name) else => return Err(
             fault.Fault.new(start, fault.NoAnchor(name))
         )
         self.all[to].end < 0 => Err(fault.Fault.new(start, fault.Recursive(name)))
-        Ok(self.add!(nodes.Node(Alias(name, to), start, self.at)))
+        Ok(self.add(nodes.Node(Alias(name, to), start, self.at)))
     }
-    collection! := (&mut self, n: int, own: &props.Props) -> Result(int, fault.Fault) {
-        self.peek() == '[' => self.flow_list!(n, own)
-        self.flow_map!(n, own)
+    collection := (&mut self, n: int, own: &props.Props) -> Result(int, fault.Fault) {
+        self.peek() == '[' => self.flow_list(n, own)
+        self.flow_map(n, own)
     }
-    flow_list! := (&mut self, n: int, own: &props.Props) -> Result(int, fault.Fault) {
-        out := self.open!(Sequence([], True), self.at, own)?
+    flow_list := (&mut self, n: int, own: &props.Props) -> Result(int, fault.Fault) {
+        out := self.open(Sequence([], True), self.at, own)?
         self.at += 1
         mut items: List(int) = []
         while {
-            self.gap!(n)?
+            self.gap(n)?
             if self.peek() == ']' { break }
-            items.push!(self.flow_entry!(n)?)
-            self.gap!(n)?
+            items.push(self.flow_entry(n)?)
+            self.gap(n)?
             if self.peek() == ']' { break }
             if self.peek() != ',' { return Err(self.expected("`,` or `]`")) }
             self.at += 1
         }
         self.at += 1
-        self.close!(out, items, self.at)
+        self.close(out, items, self.at)
         Ok(out)
     }
     // An item of a list, which can be a mapping of one pair without its braces.
-    flow_entry! := (&mut self, n: int) -> Result(int, fault.Fault) {
+    flow_entry := (&mut self, n: int) -> Result(int, fault.Fault) {
         start := self.at
         explicit := self.peek() == '?' and (scan.blankz(self.peek(1)) or scan.flowing(self.peek(1)))
         line := self.line
         mut key := 0
         if explicit {
             self.at += 1
-            self.gap!(n)?
-            key = self.key_or_empty!(n)?
-            self.gap!(n)?
+            self.gap(n)?
+            key = self.key_or_empty(n)?
+            self.gap(n)?
         } else {
-            key = self.flow_node!(n, True, props.Props())?
+            key = self.flow_node(n, True, props.Props())?
             end := self.at
-            _ = self.blanks!()
+            _ = self.blanks()
             if not self.colon(key) {
                 self.at = end
                 return Ok(key)
@@ -167,12 +167,12 @@ scan.Reader {
             }
             if self.overlong(start) { return Err(fault.Fault.new(start, fault.LongKey)) }
         }
-        pair := self.open!(Mapping([], True), start, &props.Props())?
+        pair := self.open(Mapping([], True), start, &props.Props())?
         value := {
-            self.colon(key) => self.flow_value!(n)?
-            self.scalar!("", Plain, self.at, self.at, &props.Props())
+            self.colon(key) => self.flow_value(n)?
+            self.scalar("", Plain, self.at, self.at, &props.Props())
         }
-        self.close!(pair, [key, value], self.at)
+        self.close(pair, [key, value], self.at)
         Ok(pair)
     }
     // Whether more than 1024 characters stand from `from` to here, which is too much for a key.
@@ -192,52 +192,52 @@ scan.Reader {
             Alias(_, _) => False
         }
     }
-    key_or_empty! := (&mut self, n: int) -> Result(int, fault.Fault) {
+    key_or_empty := (&mut self, n: int) -> Result(int, fault.Fault) {
         c := self.peek()
         c == ',' or c == ']' or c == '\}' =>
-            Ok(self.scalar!("", Plain, self.at, self.at, &props.Props()))
-        self.flow_node!(n, True, props.Props())
+            Ok(self.scalar("", Plain, self.at, self.at, &props.Props()))
+        self.flow_node(n, True, props.Props())
     }
     // Behind the `:`.
-    flow_value! := (&mut self, n: int) -> Result(int, fault.Fault) {
+    flow_value := (&mut self, n: int) -> Result(int, fault.Fault) {
         self.at += 1
         colon := self.at
-        self.gap!(n)?
+        self.gap(n)?
         c := self.peek()
         c == ',' or c == ']' or c == '\}' =>
-            Ok(self.scalar!("", Plain, colon, colon, &props.Props()))
-        self.flow_node!(n, True, props.Props())
+            Ok(self.scalar("", Plain, colon, colon, &props.Props()))
+        self.flow_node(n, True, props.Props())
     }
-    flow_map! := (&mut self, n: int, own: &props.Props) -> Result(int, fault.Fault) {
-        out := self.open!(Mapping([], True), self.at, own)?
+    flow_map := (&mut self, n: int, own: &props.Props) -> Result(int, fault.Fault) {
+        out := self.open(Mapping([], True), self.at, own)?
         self.at += 1
         mut items: List(int) = []
         while {
-            self.gap!(n)?
+            self.gap(n)?
             if self.peek() == '\}' { break }
             if self.peek() == '?' and (scan.blankz(self.peek(1)) or scan.flowing(self.peek(1))) {
                 self.at += 1
-                self.gap!(n)?
+                self.gap(n)?
             } else if self.peek() == ',' {
                 // Only behind a `?` can both sides of a pair be nothing.
                 return Err(self.expected("a key"))
             }
-            key := self.key_or_empty!(n)?
-            items.push!(key)
+            key := self.key_or_empty(n)?
+            items.push(key)
             end := self.at
-            self.gap!(n)?
+            self.gap(n)?
             if self.colon(key) {
-                items.push!(self.flow_value!(n)?)
-                self.gap!(n)?
+                items.push(self.flow_value(n)?)
+                self.gap(n)?
             } else {
-                items.push!(self.scalar!("", Plain, end, end, &props.Props()))
+                items.push(self.scalar("", Plain, end, end, &props.Props()))
             }
             if self.peek() == '\}' { break }
             if self.peek() != ',' { return Err(self.expected("`,` or `\}`")) }
             self.at += 1
         }
         self.at += 1
-        self.close!(out, items, self.at)
+        self.close(out, items, self.at)
         Ok(out)
     }
 }

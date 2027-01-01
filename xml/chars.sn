@@ -112,21 +112,21 @@ pub shown := (text: &str, most: int = 60) -> str {
     mut count := 0
     while at < text.len() {
         if count == most {
-            out.push_str!("...")
+            out.push_str("...")
             break
         }
         control := text.control_len(at)
         if text[at] == '\t' {
-            out.push!(' ')
+            out.push(' ')
             at += 1
         } else if control > 0 {
-            out.push!('?')
+            out.push('?')
             at += control
         } else {
-            out.push!(text[at])
+            out.push(text[at])
             at += 1
             while at < text.len() and text[at] >= 0x80 and text[at] < 0xC0 {
-                out.push!(text[at])
+                out.push(text[at])
                 at += 1
             }
         }

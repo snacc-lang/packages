@@ -21,23 +21,23 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
     pub new := (text: str = "") -> Field { Field(text, text.len()) }
     // Changes the text by a key or a paste. Whether it was one for a field: Enter, Escape, Tab, Up
     // and Down are the program's.
-    pub press! := (&mut self, press: &terminal.Press) -> bool {
+    pub press := (&mut self, press: &terminal.Press) -> bool {
         not is_own(press, self.text == "") => False
         &press.key is {
-            terminal.Paste(it) => self.insert!(it)
+            terminal.Paste(it) => self.insert(it)
             _ => {
                 mut edit := self.editing()
-                _ = edit.press!(press, (_) { True })
-                self.keep!(edit)
+                _ = edit.press(press, (_) { True })
+                self.keep(edit)
             }
         }
         True
     }
     // Puts text in at the cursor. A field has one line, so a line break becomes a blank.
-    pub insert! := (&mut self, more: &str) {
+    pub insert := (&mut self, more: &str) {
         mut edit := self.editing()
-        edit.insert!(&more.replace("\r\n", " ").replace("\n", " ").replace("\r", " "))
-        self.keep!(edit)
+        edit.insert(&more.replace("\r\n", " ").replace("\n", " ").replace("\r", " "))
+        self.keep(edit)
     }
     editing := (&self) -> editing.Editing {
         editing.Editing([], self.text.copy(), self.cursor(), self.cut.copy())
@@ -50,13 +50,13 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
         }
         at
     }
-    keep! := (&mut self, edit: editing.Editing) {
+    keep := (&mut self, edit: editing.Editing) {
         self.text = edit.text.copy()
         self.at = edit.at
         self.cut = edit.cut.copy()
     }
     // Takes the text out, and leaves the field empty.
-    pub take! := (&mut self) -> str {
+    pub take := (&mut self) -> str {
         out := self.text
         self.text = ""
         self.at = 0
@@ -77,7 +77,7 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
         // The cursor needs a cell of its own.
         gone := numbers.max(before - area.width + 1, 0)
         if self.text == "" {
-            _ = frame.write!(area.x, area.y, &placeholder, Style(dim = True), area.width)
+            _ = frame.write(area.x, area.y, &placeholder, Style(dim = True), area.width)
         } else {
             mut skipped := 0
             mut start := 0
@@ -87,7 +87,7 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
                 start = to
             }
             rest := self.text.view(start, self.text.len())
-            _ = frame.write!(area.x, area.y, &rest, style, area.width)
+            _ = frame.write(area.x, area.y, &rest, style, area.width)
             if focused { frame.cursor = Some((area.x + before - skipped, area.y)) }
             return
         }
@@ -123,7 +123,7 @@ is_own := (press: &terminal.Press, is_empty: bool) -> bool {
 
 after := (text: &str, all: &List(terminal.Press)) -> (str, int) {
     mut out := Field.new(text.copy())
-    for press in all { _ = out.press!(press) }
+    for press in all { _ = out.press(press) }
     (out.text.copy(), out.at)
 }
 test "keys change the text" {
@@ -133,8 +133,8 @@ test "keys change the text" {
     after("one two ", &[terminal.Press(terminal.Char("w"), ctrl = True)]) == ("one ", 4)
     after("", &[terminal.Press(terminal.Paste("a\r\nb"))]) == ("a b", 3)
     mut one := Field.new("x")
-    not one.press!(&terminal.Press(terminal.Enter))
-    one.take!() == "x" and one.text == "" and one.at == 0
+    not one.press(&terminal.Press(terminal.Enter))
+    one.take() == "x" and one.text == "" and one.at == 0
 }
 test "a long text moves with the cursor" {
     mut one := Frame.new(5, 1)
@@ -153,6 +153,6 @@ test "the program can put in a shorter text" {
     mut frame := Frame.new(5, 1)
     one.draw(&mut frame, &frame.area())
     frame.cursor == Some((2, 0))
-    one.press!(&terminal.Press(terminal.Backspace))
+    one.press(&terminal.Press(terminal.Backspace))
     one.text == ""
 }

@@ -15,7 +15,7 @@ pub numbers := (lines: &List(str)) -> List(int) {
         for sign in line {
             digit := int({ sign > 92 => sign - 1, sign }) - 40
             number += bits.shl(digit % 32, shift)
-            if digit >= 32 { shift += 5 } else { out.push!(number), number = 0, shift = 0 }
+            if digit >= 32 { shift += 5 } else { out.push(number), number = 0, shift = 0 }
         }
     }
     out
@@ -33,7 +33,7 @@ pub runs := (lines: &List(str)) -> List(int) {
     mut start := 0
     for i in 0..all.len() / 2 {
         start += all[2 * i]
-        out.push!(start * most + all[2 * i + 1])
+        out.push(start * most + all[2 * i + 1])
     }
     out
 }

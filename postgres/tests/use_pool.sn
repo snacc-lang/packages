@@ -14,14 +14,14 @@ many := (
     pool := client.pool(ann.copy(), most = 5)
     pool.run("drop table if exists tally; create table tally(n int)")?
     mut jobs: List(int) = []
-    for i in 0..200 { jobs.push!(i) }
+    for i in 0..200 { jobs.push(i) }
     for done in all.over(&jobs, 32, (i) -> Result((), postgres.Error) {
         lease := pool.lease()?
         db := lease.db()
         mut tx := db.begin()?
         _ = db.exec("insert into tally values ($1)", i)?
         // Every third is left open, and rolled back when the loan ends.
-        if i % 3 != 0 { tx.commit!()? }
+        if i % 3 != 0 { tx.commit()? }
         Ok(())
     }) {
         result: Result((), postgres.Error) = done

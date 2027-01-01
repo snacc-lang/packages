@@ -43,7 +43,7 @@ pub(screen) Terminal := (width: int, doubtful: int, cells: List(str), at: int, r
         Terminal(width, doubtful, List.repeat(" ", width * height), 0, 0)
     }
     // Takes what was written.
-    pub(screen) play! := (&mut self, out: &str) {
+    pub(screen) play := (&mut self, out: &str) {
         mut at := 0
         while at < out.len() {
             if out[at] == 0x1B {
@@ -59,11 +59,11 @@ pub(screen) Terminal := (width: int, doubtful: int, cells: List(str), at: int, r
                 continue
             }
             (to, cells) := layout.cluster(out, at)
-            self.put!(out.slice(at, to), cells)
+            self.put(out.slice(at, to), cells)
             at = to
         }
     }
-    put! := (&mut self, text: str, cells: int) {
+    put := (&mut self, text: str, cells: int) {
         if text[0] < 0x20 or text[0] == 0x7F { panic("a command: {[text.copy()]}") }
         code := text.rune(0).expect("whole characters")
         if code >= 0x80 and code < 0xA0 { panic("a command: {code}") }
@@ -92,12 +92,12 @@ pub(screen) drawn := (dice: &mut random.Rng, width: int, height: int) -> Frame {
     mut out := Frame.new(width, height)
     for _ in 0..5 {
         mut text := ""
-        for _ in 0..dice.below!(8) { text = "{text}{pieces[dice.below!(pieces.len())]}" }
+        for _ in 0..dice.below(8) { text = "{text}{pieces[dice.below(pieces.len())]}" }
         mut alone := Frame.new(40, 1)
-        used := alone.write!(0, 0, &text)
+        used := alone.write(0, 0, &text)
         if used != frame.width(&text) { panic("{used} cells: {[text.copy()]}") }
-        most := dice.below!(12)
-        _ = out.write!(dice.below!(12) - 3, dice.below!(height + 2) - 1, &text, most = most)
+        most := dice.below(12)
+        _ = out.write(dice.below(12) - 3, dice.below(height + 2) - 1, &text, most = most)
     }
     out
 }

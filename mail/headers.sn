@@ -21,7 +21,7 @@ pub described := [
 // The ones that a `Message` writes itself, or servers. They would stand twice.
 own: List(str) = {
     mut out := single.concat(&described).map((one) { one.lower() })
-    out.extend!(&["mime-version", "dkim-signature", "return-path", "received"])
+    out.extend(&["mime-version", "dkim-signature", "return-path", "received"])
     out
 }
 
@@ -43,9 +43,9 @@ pub Header := priv (label: str, text: str) {
     pub name := (&self) -> str { self.label.copy() }
     pub value := (&self) -> str { self.text.copy() }
     pub write := (&self, to: &mut fold.Writer) {
-        to.begin!(&self.label)
-        to.text!(&self.text)
-        to.end!()
+        to.begin(&self.label)
+        to.text(&self.text)
+        to.end()
     }
 }
 wrong := (name: &str, why: str) -> problem.InputError {
@@ -64,7 +64,7 @@ pub Headers := (all: List(Field) = []) {
     // Every one of this name, as people read them.
     pub list := (&self, name: &str) -> List(str) {
         mut out: List(str) = []
-        for one in &self.all { if is_same(&one.name, name) { out.push!(words.read(&one.raw)) } }
+        for one in &self.all { if is_same(&one.name, name) { out.push(words.read(&one.raw)) } }
         out
     }
     // The first of this name as it was sent.
@@ -118,7 +118,7 @@ pub split := (src: &str, from: int, to: int, most: int) -> Option(Block) {
         Some((end, colon)) := name(src, at, next) else =>
             return Some(Block(spans, at, Some(at), fold))
         if spans.len() == most { return None }
-        spans.push!(Span(at, end, colon + 1, next))
+        spans.push(Span(at, end, colon + 1, next))
         at = next
     }
     Some(Block(spans, to, fold = fold))
@@ -139,9 +139,9 @@ pub line_end := (src: &str, at: int, to: int) -> int {
 }
 pub fields := (src: &str, block: &Block) -> Headers {
     mut out: List(Field) = []
-    out.reserve!(block.spans.len())
+    out.reserve(block.spans.len())
     for one in &block.spans {
-        out.push!(Field(src.slice(one.from, one.end), src.slice(one.value, one.to)))
+        out.push(Field(src.slice(one.from, one.end), src.slice(one.value, one.to)))
     }
     Headers(out)
 }

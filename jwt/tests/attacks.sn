@@ -175,7 +175,7 @@ test "ES256 in other forms" {
     }
     with(&signature.bytes()) == Ok("\{\}".bytes())
     mut long := signature.bytes()
-    long.push!(0)
+    long.push(0)
     for other in [signature.der(), List.repeat(0, 64), List.repeat(255, 64), [], long] {
         with(&other) == Err(jwt.Problem.Forged)
     }

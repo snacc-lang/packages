@@ -20,12 +20,12 @@ pub hexdump := (data: &part.Part, from: u64 = 0) -> str {
     for at in starts(src.len()) {
         here := src.slice(at, numbers.min(at + row, src.len()))
         if here == before and at + row < src.len() {
-            if not is_repeated { out.push!("*") }
+            if not is_repeated { out.push("*") }
             is_repeated = True
             continue
         }
         is_repeated = False
-        out.push!(line(from + u64(at), &here.map((c) { Some(c.copy()) })))
+        out.push(line(from + u64(at), &here.map((c) { Some(c.copy()) })))
         before = here
     }
     out.join("\n")
@@ -42,12 +42,12 @@ pub hexdiff := (one: &part.Part, other: &part.Part, from: u64 = 0) -> str {
         second := List.generate(row, (i) { right.get(at + i) })
         place := from + u64(at)
         if first == second {
-            out.push!("  {line(place, &first)}")
+            out.push("  {line(place, &first)}")
             continue
         }
-        if first.any((c) { c is Some(_) }) { out.push!("- {line(place, &first)}") }
+        if first.any((c) { c is Some(_) }) { out.push("- {line(place, &first)}") }
         changed := List.generate(row, (i) { { second[i] == first[i] => None, second[i].copy() } })
-        if changed.any((c) { c is Some(_) }) { out.push!("+ {line(place, &changed)}") }
+        if changed.any((c) { c is Some(_) }) { out.push("+ {line(place, &changed)}") }
     }
     out.join("\n")
 }

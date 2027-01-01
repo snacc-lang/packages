@@ -30,7 +30,7 @@ pub checked(T) := (_: &Option(T)) -> bool {
             }
             one := { place is Some(Content) => "content", "{place} {marked} {key}" }
             if seen.has(&one) { panic("two fields of {T.name} stand for the same: {key}") }
-            seen.push!(one)
+            seen.push(one)
         }
     }
     True

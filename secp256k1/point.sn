@@ -34,7 +34,7 @@ pub Point := (x: field.Field, y: field.Field, z: field.Field) {
         self.z.zero().reveal() => None
         mut below := self.z.inverse()
         out := (self.x * below, self.y * below)
-        below.wipe!()
+        below.wipe()
         Some(out)
     }
     pub + := (&self, other: &Point) -> Point {
@@ -69,7 +69,7 @@ pub Point := (x: field.Field, y: field.Field, z: field.Field) {
             if back > 0 { for _ in 0..4 { out = out.doubled() } }
             out += picked(&table, 0, digits.at[63 - back])
         }
-        for i in 0..8 { table[i].wipe!() }
+        for i in 0..8 { table[i].wipe() }
         out.chosen(&-out, &digits.negative)
     }
     // The point that all keys count from, so many times. Each row of the table stands for an eighth
@@ -85,11 +85,11 @@ pub Point := (x: field.Field, y: field.Field, z: field.Field) {
     // Itself, twice itself and so on, up to eight times.
     row := (&self) -> List(Point) {
         mut out: List(Point) = [self.copy()]
-        for i in 1..8 { out.push!(out[i - 1] + self) }
+        for i in 1..8 { out.push(out[i - 1] + self) }
         out
     }
     // Zeros over the point.
-    pub wipe! := (&mut self) { self.x.wipe!(), self.y.wipe!(), self.z.wipe!() }
+    pub wipe := (&mut self) { self.x.wipe(), self.y.wipe(), self.z.wipe() }
 }
 // Eight rows: 16^8 times the row before.
 table := {
@@ -98,7 +98,7 @@ table := {
     mut at := Point.from(&x, &y).expect("the base point is on the curve")
     mut out: List(Point) = []
     for _ in 0..8 {
-        out.extend!(&at.row())
+        out.extend(&at.row())
         for _ in 0..32 { at = at.doubled() }
     }
     out

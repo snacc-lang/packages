@@ -16,16 +16,16 @@ use std.strings
 
 wire.Wire(S: tls.Transport) {
     // Signs in, and says which protocol and database.
-    pub greet! := (&mut self, to: &options.Options) -> Result((), errors.Error) {
-        self.patience!(self.timeout.copy())?
+    pub greet := (&mut self, to: &options.Options) -> Result((), errors.Error) {
+        self.patience(self.timeout.copy())?
         user := to.user.or("default")
         mut named := False
         if to.protocol is Newest {
             mut hello := encode.Args.new()
-            hello.add!(&("HELLO", 3))
-            if to.password is Some(password) { hello.add!(&("AUTH", user, password)) }
-            if to.name is Some(name) { hello.add!(&("SETNAME", name)) }
-            got := self.ask_args!(&hello)?
+            hello.add(&("HELLO", 3))
+            if to.password is Some(password) { hello.add(&("AUTH", user, password)) }
+            if to.name is Some(name) { hello.add(&("SETNAME", name)) }
+            got := self.ask_args(&hello)?
             if got is Failed(line) {
                 // A server from before `HELLO`, or one that was told to speak RESP2 alone.
                 error := errors.refusal(&line)
@@ -43,55 +43,55 @@ wire.Wire(S: tls.Transport) {
         if not named {
             if to.password is Some(password) {
                 mut auth := encode.Args.new()
-                auth.add!(&"AUTH")
-                if to.user is Some(name) { auth.add!(name) }
-                auth.add!(password)
-                self.expect!(&auth)?
+                auth.add(&"AUTH")
+                if to.user is Some(name) { auth.add(name) }
+                auth.add(password)
+                self.expect(&auth)?
             }
             if to.name is Some(name) {
                 mut said := encode.Args.new()
-                said.add!(&("CLIENT", "SETNAME", name))
-                self.expect!(&said)?
+                said.add(&("CLIENT", "SETNAME", name))
+                self.expect(&said)?
             }
         }
         if to.database != 0 {
             mut select := encode.Args.new()
-            select.add!(&("SELECT", to.database))
-            self.expect!(&select)?
+            select.add(&("SELECT", to.database))
+            self.expect(&select)?
         }
         Ok(())
     }
-    expect! := (&mut self, args: &encode.Args) -> Result((), errors.Error) {
-        self.ask_args!(args)? is {
+    expect := (&mut self, args: &encode.Args) -> Result((), errors.Error) {
+        self.ask_args(args)? is {
             Failed(line) => Err(signing(errors.refusal(&line)))
             _ => Ok(())
         }
     }
     // One command and its answer, as it came.
-    pub ask_args! := (&mut self, args: &encode.Args) -> Result(value.Value, errors.Error) {
+    pub ask_args := (&mut self, args: &encode.Args) -> Result(value.Value, errors.Error) {
         mut out: List(u8) = []
         args.put(&mut out)
-        self.send!(&out)?
-        self.reply!()
+        self.send(&out)?
+        self.reply()
     }
     // One command and its answer. A refusal is an error, and a script that the server does not
     // have is sent with its source, which is safe since it did not run.
-    pub ask!(R) := (&mut self, command: &call.Command(R)) -> Result(value.Value, errors.Error) {
+    pub ask(R) := (&mut self, command: &call.Command(R)) -> Result(value.Value, errors.Error) {
         command.refused() is Some(why) => Err(errors.Usage(why))
         longer := command.blocks()
-        if not (longer is Not) { self.linger!(longer)? }
-        mut got := self.ask_args!(command.wire()).map_err((why) { named(why, command.name()) })?
+        if not (longer is Not) { self.linger(longer)? }
+        mut got := self.ask_args(command.wire()).map_err((why) { named(why, command.name()) })?
         if got is Failed(line)
                 and line.starts_with("NOSCRIPT")
                 and command.fallback() is Some(all) {
-            got = self.ask_args!(all).map_err((why) { named(why, command.name()) })?
+            got = self.ask_args(all).map_err((why) { named(why, command.name()) })?
         }
-        if not (longer is Not) { self.patience!(self.timeout.copy())? }
+        if not (longer is Not) { self.patience(self.timeout.copy())? }
         got is Failed(line) => Err(errors.refusal(&line))
         Ok(got)
     }
     // Reads wait for as long as the server may hold back, and then as long as ever.
-    pub linger! := (&mut self, wait: call.Wait) -> Result((), errors.Error) {
+    pub linger := (&mut self, wait: call.Wait) -> Result((), errors.Error) {
         timeout := wait is {
             Not => self.timeout.copy()
             // A wait of centuries is one without an end, and no overflow.
@@ -100,7 +100,7 @@ wire.Wire(S: tls.Transport) {
             )
             Forever => None
         }
-        self.patience!(timeout)
+        self.patience(timeout)
     }
 }
 // A wait that took too long, with what was waited for.

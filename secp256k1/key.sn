@@ -13,7 +13,7 @@ pub size := 32
 
 // From 1 to the order less 1.
 pub Private := (number: Array(u64, 5), content: Secret(List(u8))) {
-    pub drop! := (&mut self) { modulus.wipe(&mut self.number) }
+    pub drop := (&mut self) { modulus.wipe(&mut self.number) }
     // One in 2^127 is thrown away.
     pub random := (source: &random.Source) -> Private {
         while { if Private.from(drawn(source).reveal()) is Some(out) { return out } }
@@ -44,7 +44,7 @@ pub Private := (number: Array(u64, 5), content: Secret(List(u8))) {
 pub multiple := (number: &Array(u64, 5)) -> (field.Field, field.Field) {
     mut place := point.Point.base(&order.digits(number))
     out := place.coordinates().expect("a number below the order gives a point")
-    place.wipe!()
+    place.wipe()
     out
 }
 // 32 random bytes, exactly: with fewer a key would be weak, and nobody would notice.
@@ -60,8 +60,8 @@ pub Public := (point: point.Point, content: List(u8)) {
     // Of one that is on the curve.
     pub at := (x: &field.Field, y: &field.Field) -> Public {
         mut content: List(u8) = [4]
-        content.extend!(&x.bytes())
-        content.extend!(&y.bytes())
+        content.extend(&x.bytes())
+        content.extend(&y.bytes())
         Public(point.Point(x.copy(), y.copy(), point.one), content)
     }
     // SEC 1, 2.3.4: both coordinates behind a 4, or x alone behind a 2 or a 3, which says whether y
@@ -91,7 +91,7 @@ pub Public := (point: point.Point, content: List(u8)) {
     // The short form.
     pub short := (&self) -> List(u8) {
         mut out := [2 + self.content[2 * size] % 2]
-        out.extend_slice!(&self.content, 1, 1 + size)
+        out.extend_slice(&self.content, 1, 1 + size)
         out
     }
 }

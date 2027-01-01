@@ -22,8 +22,8 @@ pub write := (from: &Sheet) -> Result(List(u8), Error) {
     start := 14 + head + palette
     start + stride * height > 0xFFFF_FFFF => Err(unfit("more than 4 GiB"))
     mut out: List(u8) = []
-    out.reserve!(start + stride * height)
-    out.push_str!("BM")
+    out.reserve(start + stride * height)
+    out.push_str("BM")
     cursor.le32(&mut out, start + stride * height)
     cursor.le32(&mut out, 0)
     cursor.le32(&mut out, start)
@@ -46,10 +46,10 @@ pub write := (from: &Sheet) -> Result(List(u8), Error) {
         }
         // "sRGB", and 48 bytes of end points and gammas that it does not use.
         cursor.le32(&mut out, 0x7352_4742)
-        for _ in 0..48 { out.push!(0) }
+        for _ in 0..48 { out.push(0) }
     }
     if gray {
-        for i in 0..256 { out.extend!(&List.repeat(u8.truncate(i), 3).pushed(0)) }
+        for i in 0..256 { out.extend(&List.repeat(u8.truncate(i), 3).pushed(0)) }
     }
     for y in 0..height {
         row := (height - 1 - y) * width * channels
@@ -57,18 +57,18 @@ pub write := (from: &Sheet) -> Result(List(u8), Error) {
         for x in 0..width {
             at := row + x * channels
             if gray {
-                out.push!(source.data[at])
+                out.push(source.data[at])
                 continue
             }
             r := source.data[at]
             g := { source.layout.color => source.data[at + 1], r }
             b := { source.layout.color => source.data[at + 2], r }
-            out.push!(b)
-            out.push!(g)
-            out.push!(r)
-            if alpha { out.push!(source.data[at + channels - 1]) }
+            out.push(b)
+            out.push(g)
+            out.push(r)
+            if alpha { out.push(source.data[at + channels - 1]) }
         }
-        while out.len() - begin < stride { out.push!(0) }
+        while out.len() - begin < stride { out.push(0) }
     }
     Ok(out)
 }

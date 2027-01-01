@@ -17,11 +17,11 @@ pub End := interface {
     // How many of them went, which is fewer only when the time was over.
     send: (&self, bytes: &List(u8), timeout: int) -> Result(int, io.Error)
     // Says that nothing more is sent.
-    finish!: (&mut self) -> Result((), io.Error)
+    finish: (&mut self) -> Result((), io.Error)
     // Waits for the end of a program and gives its exit code. None for a connection.
-    status!: (&mut self) -> Result(Option(int), io.Error)
+    status: (&mut self) -> Result(Option(int), io.Error)
     // How it ended, and None too when it still runs after this time.
-    ending!: (&mut self, timeout: int) -> Result(Option(process.Ending), io.Error)
+    ending: (&mut self, timeout: int) -> Result(Option(process.Ending), io.Error)
     // The window of who sits at this end has this size now.
     resize: (&self, size: (width: int, height: int)) -> Result((), io.Error)
 }
@@ -43,9 +43,9 @@ pub Over(S: Stream) := (stream: S) {
         self.stream.write(bytes)?
         Ok(bytes.len())
     }
-    pub finish! := (&mut self) -> Result((), io.Error) { self.stream.shutdown() }
-    pub status! := (&mut self) -> Result(Option(int), io.Error) { Ok(None) }
-    pub ending! := (&mut self, _timeout: int) -> Result(Option(process.Ending), io.Error) {
+    pub finish := (&mut self) -> Result((), io.Error) { self.stream.shutdown() }
+    pub status := (&mut self) -> Result(Option(int), io.Error) { Ok(None) }
+    pub ending := (&mut self, _timeout: int) -> Result(Option(process.Ending), io.Error) {
         Ok(None)
     }
     // A connection has no window.
@@ -90,25 +90,25 @@ pub Link :=
             Secure(over) => over.send(bytes, timeout)
         }
     }
-    pub finish! := (&mut self) -> Result((), io.Error) {
+    pub finish := (&mut self) -> Result((), io.Error) {
         &mut self is {
-            Piped(stream) | Terminal(stream) => stream.close_stdin!()
+            Piped(stream) | Terminal(stream) => stream.close_stdin()
             Raw(_) => Err(io.Error("a raw terminal has no end of input", io.Unsupported))
-            Plain(over) => over.finish!()
-            Secure(over) => over.finish!()
+            Plain(over) => over.finish()
+            Secure(over) => over.finish()
         }
     }
-    pub status! := (&mut self) -> Result(Option(int), io.Error) {
+    pub status := (&mut self) -> Result(Option(int), io.Error) {
         &mut self is {
-            Piped(stream) | Terminal(stream) | Raw(stream) => Ok(Some(stream.status!()?))
+            Piped(stream) | Terminal(stream) | Raw(stream) => Ok(Some(stream.status()?))
             _ => Ok(None)
         }
     }
-    pub ending! := (&mut self, timeout: int) -> Result(Option(process.Ending), io.Error) {
+    pub ending := (&mut self, timeout: int) -> Result(Option(process.Ending), io.Error) {
         &mut self is {
             Piped(stream) | Terminal(stream) | Raw(stream) => {
-                stream.poll!(timeout)? is None => Ok(None)
-                Ok(Some(stream.ending!()?))
+                stream.poll(timeout)? is None => Ok(None)
+                Ok(Some(stream.ending()?))
             }
             _ => Ok(None)
         }

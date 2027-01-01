@@ -30,7 +30,7 @@ pub Statement := priv (
     sql: str
     release: Release
 ) {
-    pub drop! := (&mut self) {
+    pub drop := (&mut self) {
         _ = linked.reset(self.stmt)
         _ = linked.clear(self.stmt)
         self.release is {
@@ -83,7 +83,7 @@ pub Statement := priv (
         plan: row.Plan(R) = self.planned()?
         while more {
             one: R = self.read(&plan)?
-            out.push!(one)
+            out.push(one)
             more = self.step()?
         }
         Ok(out)
@@ -141,7 +141,7 @@ pub Statement := priv (
 // The rows of a statement that runs. After an error there are no more.
 pub Rows(R) := priv (from: Statement, plan: row.Plan(R), waiting: bool, over: bool) {
     // The next row, or why there is none; `None` at the end.
-    pub next! := (&mut self) -> Option(Result(R, errors.Error)) {
+    pub next := (&mut self) -> Option(Result(R, errors.Error)) {
         self.over => None
         if not self.waiting {
             more := self.from.step()
@@ -258,7 +258,7 @@ test "a statement is kept, and read row by row" {
         again: Result(List(str), errors.Error) = find.all(1)
         sample.said(again).starts_with("this statement is still being read")
         mut seen: List(str) = []
-        for one in rows { seen.push!(one?) }
+        for one in rows { seen.push(one?) }
         seen == ["bob"]
     }
     find.all(2)? == ["bob"]
@@ -270,7 +270,7 @@ test "a statement is kept, and read row by row" {
     for id in outer {
         inner: List(int) = db.all("select id from person order by id")?
         inner == [1, 2]
-        all.push!(id?)
+        all.push(id?)
     }
     all == [1, 2]
     added: List(int) = db.all("insert into person(full_name) values('c'), ('d') returning id")?

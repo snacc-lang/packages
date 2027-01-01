@@ -11,14 +11,14 @@ use wire
 // What is written, and what could not be.
 pub Writer := (bytes: List(u8), wrong: Option(problem.Fault)) {
     pub failed := (&self) -> bool { self.wrong is Some(_) }
-    pub fails! := (&mut self, what: problem.Problem) {
+    pub fails := (&mut self, what: problem.Problem) {
         self.wrong = Some(problem.Fault.new(self.bytes.len(), what))
     }
     // One step further out on the way to it.
-    pub in_field! := (&mut self, name: &str) {
+    pub in_field := (&mut self, name: &str) {
         if self.wrong is Some(fault) { self.wrong = Some(fault.in_field(name)) }
     }
-    pub in_item! := (&mut self, number: int) {
+    pub in_item := (&mut self, number: int) {
         if self.wrong is Some(fault) { self.wrong = Some(fault.in_item(number)) }
     }
 }
@@ -38,7 +38,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
     if T is f32 { wire.put(&mut out.bytes, &Head.Single(value)), return }
     if T is f64 { wire.put(&mut out.bytes, &Head.Double(value)), return }
     if T is str {
-        if not value.is_utf8() { out.fails!(problem.BadUtf8), return }
+        if not value.is_utf8() { out.fails(problem.BadUtf8), return }
         wire.chars(&mut out.bytes, value)
         return
     }
@@ -57,7 +57,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
         wire.put(&mut out.bytes, &Head.Items(value.len()))
         for i in 0..value.len() {
             write(&value[i], out)
-            if out.failed() { out.in_item!(i), return }
+            if out.failed() { out.in_item(i), return }
         }
         return
     }
@@ -67,7 +67,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
     if T is date.Date {
         text := value.str()
         if date.parse(&text) is Err(_) {
-            out.fails!(problem.Expected("a date up to the year 9999", text))
+            out.fails(problem.Expected("a date up to the year 9999", text))
             return
         }
         wire.chars(&mut out.bytes, &text)
@@ -113,15 +113,15 @@ pub write(T) := (value: &T, out: &mut Writer) {
             write(&value.@f, out)
             if out.failed() {
                 if form.named {
-                    out.in_field!(&key)
+                    out.in_field(&key)
                 } else if not form.alone {
-                    out.in_item!(number)
+                    out.in_item(number)
                 }
                 break
             }
             number += 1
         }
-        if form.several and out.failed() { out.in_field!(&name) }
+        if form.several and out.failed() { out.in_field(&name) }
         return
     }
 }
@@ -130,7 +130,7 @@ write_map(K: Eq, V) := (map: &maps.Map(K, V), out: &mut Writer) {
     for i in 0..map.len() {
         write(&map.keys()[i], out)
         write(&map.values()[i], out)
-        if out.failed() { out.in_item!(i), return }
+        if out.failed() { out.in_item(i), return }
     }
 }
 write_value := (value: &Value, out: &mut Writer) {
@@ -149,7 +149,7 @@ write_value := (value: &Value, out: &mut Writer) {
                 (key, held) := &pairs[i]
                 write_value(key, out)
                 write_value(held, out)
-                if out.failed() { out.in_item!(i), return }
+                if out.failed() { out.in_item(i), return }
             }
         }
         Extension(kind, all) => wire.put(&mut out.bytes, &Head.Ext(kind, all.copy()))

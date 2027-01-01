@@ -26,25 +26,25 @@ child := (sys: &System, mouse: bool) -> Result((), io.Error) {
     {
         mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse)?
         // Faster than std waits for the rest of an escape sequence, and an escape still comes.
-        _ = screen.every!(10 * time.millisecond)
+        _ = screen.every(10 * time.millisecond)
         mut ticks := 0
         while {
             mut frame := screen.frame()
-            _ = frame.write!(0, 0, "ready")
-            screen.show!(frame)?
-            Some(event) := screen.next!()? else => continue
+            _ = frame.write(0, 0, "ready")
+            screen.show(frame)?
+            Some(event) := screen.next()? else => continue
             event is {
                 Timer(_) => {
                     ticks += 1
-                    if ticks == 5 { seen.push!("ticked") }
+                    if ticks == 5 { seen.push("ticked") }
                 }
                 Typed(press) => press.key is {
                     terminal.Char("q") => break
                     terminal.Char("p") => panic("asked to")
-                    _ => seen.push!("{press.key}")
+                    _ => seen.push("{press.key}")
                 }
-                Mouse(pointer) => seen.push!("{pointer.act} {pointer.x} {pointer.y}")
-                Resized(width, height) => seen.push!("{width} by {height}")
+                Mouse(pointer) => seen.push("{pointer.act} {pointer.x} {pointer.y}")
+                Resized(width, height) => seen.push("{width} by {height}")
             }
         }
     }

@@ -10,9 +10,9 @@ pub print := (text: &str, limit: int = 4096) -> Option(str) {
     text.len() > limit or not text.is_utf8() => None
     codes := points(text)
     mut out: List(u8) = []
-    for code in &codes { if code < 128 { out.push!(u8(code)) } }
+    for code in &codes { if code < 128 { out.push(u8(code)) } }
     plain := out.len()
-    if plain > 0 { out.push!('-') }
+    if plain > 0 { out.push('-') }
     mut n := 128
     mut delta := 0
     mut bias := 72
@@ -30,11 +30,11 @@ pub print := (text: &str, limit: int = 4096) -> Option(str) {
             while {
                 t := threshold(k, bias)
                 if q < t { break }
-                out.push!(digit(t + ((q - t) % (36 - t))))
+                out.push(digit(t + ((q - t) % (36 - t))))
                 q = (q - t) / (36 - t)
                 k += 36
             }
-            out.push!(digit(q))
+            out.push(digit(q))
             bias = adapted(delta, done + 1, done == plain)
             delta = 0
             done += 1
@@ -53,7 +53,7 @@ pub parse := (text: &str, limit: int = 4096) -> Option(str) {
     for i in 0..split {
         c := text[i]
         if c >= 128 { return None }
-        codes.push!(int(c))
+        codes.push(int(c))
     }
     mut at := { split > 0 => split + 1, 0 }
     mut n := 128
@@ -80,11 +80,11 @@ pub parse := (text: &str, limit: int = 4096) -> Option(str) {
         n += i / count
         i %= count
         if n > 0x10FFFF or (n >= 0xD800 and n < 0xE000) { return None }
-        codes.insert!(i, n)
+        codes.insert(i, n)
         i += 1
     }
     mut out: List(u8) = []
-    for code in &codes { if not out.push_rune!(code) { return None } }
+    for code in &codes { if not out.push_rune(code) { return None } }
     Some(str.from(&out))
 }
 // The code points of UTF-8, U+FFFD for a byte that is none.
@@ -92,7 +92,7 @@ pub points := (text: &str) -> List(int) {
     mut out: List(int) = []
     mut at := 0
     while text.char(at) is Some(one) {
-        out.push!(text.rune(at).or(0xFFFD))
+        out.push(text.rune(at).or(0xFFFD))
         at += one.len()
     }
     out

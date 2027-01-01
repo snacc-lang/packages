@@ -188,7 +188,7 @@ test "each first byte" {
     for first in 0..256 {
         for count in 0..10 {
             mut bytes: List(u8) = [u8(first)]
-            bytes.extend!(&List.repeat(0, count))
+            bytes.extend(&List.repeat(0, count))
             item: Result(cbor.Value, cbor.Error) = cbor.parse(&bytes)
             text := cbor.print_diag(&bytes)
             // Two zeros as the keys of one map.

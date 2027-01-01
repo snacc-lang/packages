@@ -40,8 +40,8 @@ number := (from: &mut cursor.Cursor, what: str) -> Result(int, Error) {
 }
 
 header := (from: &mut cursor.Cursor) -> Result(Head, Error) {
-    from.byte!("the header")? != 'P' => Err(from.broken("no PNM begins like this"))
-    kind := from.byte!("the header")? - '0'
+    from.byte("the header")? != 'P' => Err(from.broken("no PNM begins like this"))
+    kind := from.byte("the header")? - '0'
     kind != 2 and kind != 3 and kind != 5 and kind != 6 =>
         Err(from.fail(.Unsupported("a PNM other than P2, P3, P5 and P6")))
     width := number(from, "the width")?
@@ -49,7 +49,7 @@ header := (from: &mut cursor.Cursor) -> Result(Head, Error) {
     most := number(from, "the largest value")?
     most < 1 or most > 65_535 => Err(from.broken("a largest value of {most}"))
     // One blank stands between the header and binary data.
-    not blank(u8.truncate(from.byte!("the header")?)) =>
+    not blank(u8.truncate(from.byte("the header")?)) =>
         Err(from.broken("no blank behind the header"))
     Ok(Head(kind, width, height, most))
 }
@@ -75,22 +75,22 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(Sheet, Error) {
     count > from.left() + 1 => Err(from.fail(.Truncated("the pixels")))
     full := { bytes == 2 => 65_535, 255 }
     mut out: List(u8) = []
-    out.reserve!(count * bytes)
+    out.reserve(count * bytes)
     for _ in 0..count {
         mut value := 0
         if text {
             value = number(&mut from, "a sample")?
         } else if bytes == 2 {
-            value = from.be16!("the pixels")?
+            value = from.be16("the pixels")?
         } else {
-            value = from.byte!("the pixels")?
+            value = from.byte("the pixels")?
         }
         if value > found.most {
             return Err(from.broken("a sample of {value} where {found.most} is the most"))
         }
         scaled := (value * full + found.most / 2) / found.most
-        if bytes == 2 { out.push!(u8.truncate(scaled / 256)) }
-        out.push!(u8.truncate(scaled))
+        if bytes == 2 { out.push(u8.truncate(scaled / 256)) }
+        out.push(u8.truncate(scaled))
     }
     Ok(Sheet(found.width, found.height, layout, out))
 }
@@ -108,7 +108,7 @@ pub write := (from: &Sheet) -> Result(List(u8), Error) {
     mut out: List(u8) = []
     kind := { source.layout.color => "P6", "P5" }
     most := { source.layout.depth == 16 => 65_535, 255 }
-    out.push_str!("{kind}\n{source.width} {source.height}\n{most}\n")
-    out.extend!(&source.data)
+    out.push_str("{kind}\n{source.width} {source.height}\n{most}\n")
+    out.extend(&source.data)
     Ok(out)
 }

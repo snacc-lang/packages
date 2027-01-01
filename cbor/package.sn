@@ -144,8 +144,8 @@ test "the pairs of a map are in the order of their bytes" {
     made(&(bb = 1, c = 2, a = 3)) == "a361610361630262626201"
     read_hex("a361610361630262626201") == Ok((bb = 1, c = 2, a = 3))
     mut map: maps.Map(int, str) = maps.Map.new()
-    map.set!(1000, "x")
-    map.set!(1, "y")
+    map.set(1000, "x")
+    map.set(1, "y")
     made(&map) == "a20161791903e86178" and round(&map) == Ok(map)
 }
 Shape := Dot | Circle(int) | Rect(w: int, h: int) | @Key("two") Pair(int, str)

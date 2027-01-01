@@ -43,15 +43,15 @@ pub encoded := (text: &str, first: int = most) -> List(str) {
         }
         next := { short => size + more, (size + more + 2) / 3 * 4 }
         if next > limit and held.len() > 0 {
-            out.push!(word(&held, short))
+            out.push(word(&held, short))
             held = []
             size = 0
             limit = room
         }
-        held.push_str!(one)
+        held.push_str(one)
         size += more
     }
-    if held.len() > 0 { out.push!(word(&held, short)) }
+    if held.len() > 0 { out.push(word(&held, short)) }
     out
 }
 word := (bytes: &List(u8), short: bool) -> str {
@@ -59,14 +59,14 @@ word := (bytes: &List(u8), short: bool) -> str {
     mut out := "{start}q?".bytes()
     for c in bytes {
         if c == ' ' {
-            out.push!('_')
+            out.push('_')
         } else if is_letter(c) {
-            out.push!(c)
+            out.push(c)
         } else {
             transfer.push_hex(&mut out, c)
         }
     }
-    out.push_str!("?=")
+    out.push_str("?=")
     str.from(&out)
 }
 
@@ -97,23 +97,23 @@ pub read := (raw: &str) -> str {
         blank := src.view(from, begin).trim() == ""
         if not (blank and speaks == Some(next.charset.copy())) {
             flush(&mut out, &mut held, &speaks)
-            if not blank or speaks is None { out.push_slice!(&src, from, begin) }
+            if not blank or speaks is None { out.push_slice(&src, from, begin) }
             speaks = Some(next.charset.copy())
         }
-        held.extend!(&next.bytes)
+        held.extend(&next.bytes)
         at = next.end
         from = at
     }
     flush(&mut out, &mut held, &speaks)
-    out.push_slice!(&src, from, src.len())
+    out.push_slice(&src, from, src.len())
     clean(&str.from(&out))
 }
 flush := (out: &mut List(u8), held: &mut List(u8), speaks: &Option(charsets.Charset)) {
     if speaks is Some(charset) {
         (text, _) := charset.read(held)
-        out.push_str!(&text)
+        out.push_str(&text)
     }
-    held.truncate!(0)
+    held.truncate(0)
 }
 // The word that begins at `at` with `=?`.
 found := (src: &str, at: int) -> Option(Found) {
@@ -149,14 +149,14 @@ until_mark := (src: &str, from: int, count: int) -> Option(int) {
 // Without any blank, for what folds can stand in.
 pub dense := (text: &str) -> str {
     mut out: List(u8) = []
-    for i in 0..text.len() { if not text[i].is_space() { out.push!(text[i]) } }
+    for i in 0..text.len() { if not text[i].is_space() { out.push(text[i]) } }
     str.from(&out)
 }
 // Without the line ends of folds, and without blanks around it.
 pub unfolded := (raw: &str) -> str {
     raw.find_by((c) { c == '\n' or c == '\r' }) is None => raw.trim()
     mut out: List(u8) = []
-    for i in 0..raw.len() { if raw[i] != '\n' and raw[i] != '\r' { out.push!(raw[i]) } }
+    for i in 0..raw.len() { if raw[i] != '\n' and raw[i] != '\r' { out.push(raw[i]) } }
     str.from(&out).trim()
 }
 // UTF-8 without controls.
@@ -167,11 +167,11 @@ pub clean := (text: &str) -> str {
     for i in 0..whole.len() {
         c := whole[i]
         if c == '\t' {
-            out.push!(' ')
+            out.push(' ')
         } else if c < ' ' or c == 127 {
-            out.push_str!(charsets.broken)
+            out.push_str(charsets.broken)
         } else {
-            out.push!(c)
+            out.push(c)
         }
     }
     str.from(&out)

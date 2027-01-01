@@ -34,13 +34,13 @@ Case := (line: str, source: str, unicode: str, wire: str, shown: str, sent: str)
     // the empty label at the end, which stands for the root.
     skipped := (&self, strict: bool) -> List(str) {
         mut out: List(str) = []
-        if not strict { out.extend!(&["V2", "V3"]) }
+        if not strict { out.extend(&["V2", "V3"]) }
         labels := self.wire.split(".")
         empty := labels.find((one) { one.len() == 0 })
         is_rooted := labels.len() > 1 and empty == Some(labels.len() - 1)
-        if is_rooted { out.push!("X4_2") }
+        if is_rooted { out.push("X4_2") }
         // `A4_2` is a label that is too long as well.
-        if is_rooted and labels.all((one) { one.len() < 64 }) { out.push!("A4_2") }
+        if is_rooted and labels.all((one) { one.len() < 64 }) { out.push("A4_2") }
         out
     }
     is_judged := (&self, strict: bool) -> bool {
@@ -70,7 +70,7 @@ cases := () -> List(Case) {
         wire := { cells[3].trim() == "" => unicode.copy(), plain(&cells[3]) }
         shown := cells[2].trim().str()
         sent := { cells[4].trim() == "" => shown.copy(), cells[4].trim().str() }
-        out.push!(Case(line.str(), source, unicode, wire, shown, sent))
+        out.push(Case(line.str(), source, unicode, wire, shown, sent))
     }
     out
 }

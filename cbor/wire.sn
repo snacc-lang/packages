@@ -18,22 +18,22 @@ pub short := (first: u8) -> int {
 // A text with its head.
 pub chars := (out: &mut List(u8), value: &str) {
     lead(out, 3, u64(value.len()))
-    out.push_str!(value)
+    out.push_str(value)
 }
 // Bytes with their head.
 pub data := (out: &mut List(u8), value: &List(u8)) {
     lead(out, 2, u64(value.len()))
-    out.extend!(value)
+    out.extend(value)
 }
 // An item that holds no other ones, or the head of one that does.
 pub put := (out: &mut List(u8), head: &Head) {
     head is {
-        Nil => out.push!(null)
-        Undefined => out.push!(undefined)
+        Nil => out.push(null)
+        Undefined => out.push(undefined)
         Simple(n) => {
             if not push_simple(out, n) { panic("`Writer` looks at simple values") }
         }
-        Flag(b) => out.push!({ b => 0xF5, 0xF4 })
+        Flag(b) => out.push({ b => 0xF5, 0xF4 })
         Signed(n) => {
             if n < 0 { lead(out, 1, u64(-1 - n)) } else { lead(out, 0, u64(n)) }
         }
@@ -46,7 +46,7 @@ pub put := (out: &mut List(u8), head: &Head) {
         Label(n) => lead(out, 6, n)
         Chars(value) => chars(out, value)
         Octets(value) => data(out, value)
-        End => out.push!(0xFF)
+        End => out.push(0xFF)
     }
 }
 // The first byte of an item as its two parts, and the number that it or those behind it have.
@@ -138,7 +138,7 @@ chunks := (src: &List(u8), at: &mut int, major: int) -> Result(List(u8), problem
         part := taken(src, at, piece.n)?
         // Each part of a text is UTF-8 by itself.
         if major == 3 and not str.from(&part).is_utf8() { return Err(problem.BadUtf8) }
-        out.extend!(&part)
+        out.extend(&part)
     }
     Ok(out)
 }
@@ -156,12 +156,12 @@ pub least := (n: u64) -> int {
 pub lead_as := (out: &mut List(u8), major: int, n: u64, more: int) {
     top := u8(major * 32)
     more is {
-        24 => out.extend!(&[top + 24, u8(n)])
-        25 => { out.push!(top + 25), binary.push(out, u16(n), binary.Big) }
-        26 => { out.push!(top + 26), binary.push(out, u32(n), binary.Big) }
-        27 => { out.push!(top + 27), binary.push(out, n, binary.Big) }
-        31 => out.push!(top + 31)
-        _ => out.push!(top + u8(n))
+        24 => out.extend(&[top + 24, u8(n)])
+        25 => { out.push(top + 25), binary.push(out, u16(n), binary.Big) }
+        26 => { out.push(top + 26), binary.push(out, u32(n), binary.Big) }
+        27 => { out.push(top + 27), binary.push(out, n, binary.Big) }
+        31 => out.push(top + 31)
+        _ => out.push(top + u8(n))
     }
 }
 // Whether there is such a simple value, which is written then.

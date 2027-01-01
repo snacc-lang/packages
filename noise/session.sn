@@ -27,15 +27,15 @@ pub Sender := priv (keyed: Keyed) {
     // The same for every one, so that it tells nothing.
     pub hash := (&self) -> int { 0 }
     // 16 bytes longer. Panics for more than 65,519 bytes.
-    pub seal! := (&mut self, message: &List(u8), associated: &List(u8) = &none) -> List(u8) {
+    pub seal := (&mut self, message: &List(u8), associated: &List(u8) = &none) -> List(u8) {
         if message.len() > stream.most - 16 {
             panic("a message of Noise has at most {stream.most - 16} bytes, not {message.len()}")
         }
-        self.keyed.seal!(message, associated)
+        self.keyed.seal(message, associated)
     }
     // Another key, which does not lead back to this one. The receiver has to do it at the same
     // place.
-    pub rekey! := (&mut self) { self.keyed.rekey!() }
+    pub rekey := (&mut self) { self.keyed.rekey() }
 }
 // Opens what the other side sealed, in the same order.
 pub Receiver := priv (keyed: Keyed) {
@@ -47,27 +47,27 @@ pub Receiver := priv (keyed: Keyed) {
     // The same for every one, so that it tells nothing.
     pub hash := (&self) -> int { 0 }
     // After an error it still waits for the same message.
-    pub open! := (
+    pub open := (
         &mut self
         sealed: &List(u8)
         associated: &List(u8) = &none
     ) -> Result(List(u8), Error) {
         sealed.len() > stream.most => Err(gcm.Unauthentic)
-        self.keyed.open!(sealed, associated)
+        self.keyed.open(sealed, associated)
     }
     // See `Sender`.
-    pub rekey! := (&mut self) { self.keyed.rekey!() }
+    pub rekey := (&mut self) { self.keyed.rekey() }
 }
 
 // 3: nothing longer than 65,535 bytes is a message of Noise.
 test "a message that is too long does not open" {
     keyed := () -> Keyed { Keyed.new(.ChaCha20, keys.Key.from(&List.repeat(1, 32)).expect("32")) }
     mut to := Receiver(keyed())
-    // `Sender.seal!` refuses to make one.
+    // `Sender.seal` refuses to make one.
     mut one := keyed()
-    long := one.seal!(&List.repeat(0, stream.most - 15), &[])
-    to.open!(&long) == Err(gcm.Unauthentic)
+    long := one.seal(&List.repeat(0, stream.most - 15), &[])
+    to.open(&long) == Err(gcm.Unauthentic)
     mut two := keyed()
-    fits := two.seal!(&List.repeat(0, stream.most - 16), &[])
-    to.open!(&fits) is Ok(_)
+    fits := two.seal(&List.repeat(0, stream.most - 16), &[])
+    to.open(&fits) is Ok(_)
 }

@@ -22,7 +22,7 @@ table := {
     mut out: List(f32) = []
     for i in 0..steps + 2 {
         root := f64(i) / f64(steps)
-        out.push!(f32(encoded(root * root) * 65_535.0))
+        out.push(f32(encoded(root * root) * 65_535.0))
     }
     out
 }
@@ -32,10 +32,10 @@ pub Decoder := (values: List(f32), shift: int) {
     pub new := (depth: int, curve: Curve) -> Decoder {
         most := { depth == 8 => 255, 65_535 }
         mut values: List(f32) = []
-        values.reserve!(most + 1)
+        values.reserve(most + 1)
         for i in 0..most + 1 {
             x := f64(i) / f64(most)
-            values.push!(f32(curve is { Srgb => decoded(x), Linear => x }))
+            values.push(f32(curve is { Srgb => decoded(x), Linear => x }))
         }
         // The high byte of `v * 257` is `v`.
         Decoder(values, { depth == 8 => 8, 0 })
@@ -62,7 +62,7 @@ pub sample := (x: f32, curve: Curve) -> u16 {
 // How much the value goes up from each place of `table` to the next.
 rises := {
     mut out: List(f32) = []
-    for i in 0..steps + 1 { out.push!(table[i + 1] - table[i]) }
+    for i in 0..steps + 1 { out.push(table[i + 1] - table[i]) }
     out
 }
 
@@ -85,7 +85,7 @@ pub Scratch := (places: List(i32), beyond: List(f32), low: List(f32), rise: List
     }
     // What `sample` makes of the first `width` colors, each divided by its alpha. Without any alpha
     // the color is black. All lists have room up to the next multiple of 8.
-    pub samples! := (
+    pub samples := (
         &mut self
         colors: &List(f32)
         alphas: &List(f32)

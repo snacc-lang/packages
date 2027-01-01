@@ -84,12 +84,12 @@ written := (version: &str, tables: &List((str, str, List(str)))) -> str {
         "pub version := \"{version}\""
     ]
     for (about, name, lines) in tables {
-        out.push!("// {about}")
-        out.push!("pub {name} := [")
-        for line in lines { out.push!("    {line}") }
-        out.push!("]")
+        out.push("// {about}")
+        out.push("pub {name} := [")
+        for line in lines { out.push("    {line}") }
+        out.push("]")
     }
-    out.push!("")
+    out.push("")
     out.join("\n")
 }
 
@@ -102,7 +102,7 @@ entries := (text: &str) -> List((first: int, last: int, cells: List(str))) {
         cells := plain.split(";").map((one) { one.trim().str() })
         if cells.len() < 2 { continue }
         (first, last) := cells[0].cut("..").or((cells[0].copy(), cells[0].copy()))
-        out.push!((hex(&first), hex(&last), cells))
+        out.push((hex(&first), hex(&last), cells))
     }
     out
 }
@@ -121,7 +121,7 @@ mapped := (text: &str) -> (List(int), List(int), List(bool)) {
                 "mapped" => {
                     to := one.cells[2].split(" ").map((it) { hex(&it.str()) })
                     to.len() == 1 => Shift(to[0] - code)
-                    texts.set!(code, to)
+                    texts.set(code, to)
                     Several
                 }
                 other => panic("no such status: {other}")
@@ -156,15 +156,15 @@ mapped := (text: &str) -> (List(int), List(int), List(bool)) {
             while code < codes and kinds[code] == kind {
                 if texts.get(&code) is Some(all) {
                     // As distances, which are small in most of them.
-                    sequences.push!(all.len())
-                    for each in all { sequences.push!(signed(each - last)), last = each }
+                    sequences.push(all.len())
+                    for each in all { sequences.push(signed(each - last)), last = each }
                 }
                 code += 1
             }
         }
         if value >= most { panic("the value of {start} does not fit an entry") }
-        out.push!(start - before)
-        out.push!(value)
+        out.push(start - before)
+        out.push(value)
         before = start
     }
     (out, sequences, kinds.map((kind) { kind is Valid | Symbol }))
@@ -218,8 +218,8 @@ changes := (all: &List(int), asked: &List(bool)) -> List(int) {
     for code in 0..codes {
         if last >= 0 and (all[code] == last or not asked[code]) { continue }
         last = all[code]
-        out.push!(code - before)
-        out.push!(last)
+        out.push(code - before)
+        out.push(last)
         before = code
     }
     out
@@ -233,7 +233,7 @@ decomposed := (
     mut whole: maps.Set(int) = maps.Set.new()
     for one in exclusions {
         if one.cells[1] != "Full_Composition_Exclusion" { continue }
-        for code in one.first..one.last + 1 { _ = whole.push!(code) }
+        for code in one.first..one.last + 1 { _ = whole.push(code) }
     }
     mut out: List(int) = []
     mut made: List((int, int, int)) = []
@@ -242,17 +242,17 @@ decomposed := (
     for code in 0..codes {
         parts := &points[code].made
         if parts.len() == 0 { continue }
-        out.push!(code - before)
-        out.push!(signed(parts[0] - code))
-        out.push!(parts.get(1).map((it) { it }).or(0))
-        if not whole.has(&code) { made.push!((parts[0], parts[1], count)) }
+        out.push(code - before)
+        out.push(signed(parts[0] - code))
+        out.push(parts.get(1).map((it) { it }).or(0))
+        if not whole.has(&code) { made.push((parts[0], parts[1], count)) }
         before = code
         count += 1
     }
     mut order: List(int) = []
     mut last := 0
     for (_, _, at) in made.sorted() {
-        order.push!(signed(at - last))
+        order.push(signed(at - last))
         last = at
     }
     (out, order)
@@ -268,15 +268,15 @@ packed := (all: &List(int)) -> List(str) {
         while {
             digit := { rest < 32 => rest, rest % 32 + 32 }
             sign := u8(40 + digit)
-            line.push!({ sign >= 92 => sign + 1, sign })
+            line.push({ sign >= 92 => sign + 1, sign })
             rest /= 32
             rest == 0 => break
         }
         if line.len() >= 88 {
-            pieces.push!("\"{str.from(&line)}\"")
+            pieces.push("\"{str.from(&line)}\"")
             line = []
         }
     }
-    if line.len() > 0 { pieces.push!("\"{str.from(&line)}\"") }
+    if line.len() > 0 { pieces.push("\"{str.from(&line)}\"") }
     pieces
 }

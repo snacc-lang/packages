@@ -16,7 +16,7 @@ use std.time
 
 letter := (to: List(str), text: str) -> outgoing.Outgoing {
     mut all: List(address.Address) = []
-    for one in to { all.push!(address.Address.parse(&one).expect("an address")) }
+    for one in to { all.push(address.Address.parse(&one).expect("an address")) }
     it := message.Message(
         address.Address.parse("ann@a.org").expect("one")
         to = all
@@ -33,7 +33,7 @@ ann := options.Login.Password("ann", "s3cret")
 sent := (it: fake.Server, to: options.Options) -> (str, List(str)) {
     (out, heard) := it.with(to, (one) {
         mut wire := one
-        receipt := wire.send!(&letter(["bob@b.org"], "hi"))?
+        receipt := wire.send(&letter(["bob@b.org"], "hi"))?
         wire.close()?
         Ok(receipt.reply.str())
     })
@@ -121,16 +121,16 @@ test "some who get it are refused" {
     for can in [["PIPELINING"], ["X"]] {
         (out, heard) := fake.Server(can = can.copy(), says = no.copy()).with(at(.Off), (one) {
             mut wire := one
-            first := wire.send!(&letter(to.copy(), "one"))
+            first := wire.send(&letter(to.copy(), "one"))
             // The connection still works.
-            _ = wire.send!(&letter(["d@b.org"], "two"))?
+            _ = wire.send(&letter(["d@b.org"], "two"))?
             Ok(first is { Ok(_) => "sent", Err(why) => why.str() })
         })
         out? == "nothing was sent, since the server refused 1 of those who get it: b@b.org: 550 5.1.1 nobody"
         heard.has("RSET") and not heard.has("one") and heard.has("two")
         (some, got) := fake.Server(can = can.copy(), says = no.copy()).with(at(.Off), (one) {
             mut wire := one
-            wire.send!(&letter(to.copy(), "one"), partial = True)
+            wire.send(&letter(to.copy(), "one"), partial = True)
         })
         some?.refused.map((one) { one.to.spec() }) == ["b@b.org"] and got.has("one")
     }
@@ -141,7 +141,7 @@ test "some who get it are refused" {
     ])
     (none, heard) := all.with(at(.Off), (one) {
         mut wire := one
-        wire.send!(&letter(to.copy(), "one"), partial = True)
+        wire.send(&letter(to.copy(), "one"), partial = True)
     })
     // One of them is refused for good, so the same message never goes out.
     none is Err(why) and not why.is_temporary() and why is Recipients(each) and each.len() == 3
@@ -172,7 +172,7 @@ test "what the server cannot do" {
     send := (can: str, it: outgoing.Outgoing) -> (str, List(str)) {
         (out, heard) := fake.Server(can = [can]).with(at(.Off), (one) {
             mut wire := one
-            wire.send!(&it)
+            wire.send(&it)
         })
         (out is { Ok(_) => "sent", Err(why) => why.str() }, heard)
     }
@@ -194,8 +194,8 @@ test "dots, and a text of many pieces" {
     lines := ".\r\n..\r\n.a\r\na.\r\n{"{".".repeat(70)}\r\n".repeat(3000)}end."
     (out, heard) := fake.Server().with(at(.Off), (one) {
         mut wire := one
-        _ = wire.send!(&letter(["a@b"], lines.copy()))?
-        wire.check!()?
+        _ = wire.send(&letter(["a@b"], lines.copy()))?
+        wire.check()?
         wire.close()
     })
     out == Ok(())
@@ -220,7 +220,7 @@ test "a server that is never late and never done" {
     sent_to := (all: List(str), text: str) -> str {
         (out, _) := fake.Server(can = ["X"], rest = 10 * time.second).with(to.copy(), (one) {
             mut wire := one
-            wire.send!(&letter(all.copy(), text))
+            wire.send(&letter(all.copy(), text))
         })
         out is { Ok(_) => "sent", Err(why) => why.str() }
     }
@@ -262,8 +262,8 @@ test "a sender who is refused leaves the connection as it was" {
     ])
     (out, _) := it.with(at(.Off), (one) {
         mut wire := one
-        _ = wire.send!(&letter(["a@b"], "one"))
-        wire.send!(&letter(["a@b"], "two"))
+        _ = wire.send(&letter(["a@b"], "one"))
+        wire.send(&letter(["a@b"], "two"))
     })
     out is Err(why) and why.str() == "the server refused MAIL: 530 5.7.0 sign in first"
 }
@@ -271,8 +271,8 @@ test "an answer that nobody asked for" {
     said := (line: str, answer: str) -> (str, str) {
         (out, _) := fake.Server(says = [(line, answer)]).with(at(.Off), (one) {
             mut wire := one
-            first := wire.send!(&letter(["a@b"], "one"))
-            second := wire.send!(&letter(["a@b"], "two"))
+            first := wire.send(&letter(["a@b"], "one"))
+            second := wire.send(&letter(["a@b"], "two"))
             Ok((
                 first is { Ok(_) => "sent", Err(why) => why.str() }
                 second is { Ok(_) => "sent", Err(why) => why.str() }
@@ -292,7 +292,7 @@ test "who was refused is said, whatever comes behind it" {
         it := fake.Server(says = [("RCPT", "550 5.1.1 nobody"), ("RSET", answer)])
         (out, _) := it.with(at(.Off), (one) {
             mut wire := one
-            first := wire.send!(&letter(["a@b"], "one"))
+            first := wire.send(&letter(["a@b"], "one"))
             Ok((first is { Ok(_) => "sent", Err(why) => why.str() }, wire.is_broken()))
         })
         (said, is_broken) := out?

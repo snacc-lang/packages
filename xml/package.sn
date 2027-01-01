@@ -60,11 +60,11 @@ pub parse(T) := (src: str, limits: Limits = Limits()) -> Result(T, Error) {
     mut before: List(tree.Node) = []
     mut root: Option(tree.Element) = None
     mut after: List(tree.Node) = []
-    while events.next!() is Some(got) {
+    while events.next() is Some(got) {
         event := got?
         node := { event } is {
             Start(tag) => {
-                root = Some(events.element!(tag)?)
+                root = Some(events.element(tag)?)
                 continue
             }
             Comment(text) => tree.Node.Comment(text)
@@ -73,7 +73,7 @@ pub parse(T) := (src: str, limits: Limits = Limits()) -> Result(T, Error) {
             End(_) => panic("the root was read whole")
             Text(_) => panic("no text stands beside the root")
         }
-        if root is Some(_) { after.push!(node) } else { before.push!(node) }
+        if root is Some(_) { after.push(node) } else { before.push(node) }
     }
     { root } is {
         Some(element) => {
@@ -141,9 +141,9 @@ placed := (src: &str, fault: &read.Fault) -> Error {
         if at >= line.len() { break }
         size := next_char(&line, at)
         if line[at] == '\t' or line.control_len(at) > 0 {
-            out.push!(' ')
+            out.push(' ')
         } else {
-            out.push_str!(&line.view(at, at + size))
+            out.push_str(&line.view(at, at + size))
         }
         at += size
     }

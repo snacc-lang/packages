@@ -57,16 +57,16 @@ pub Writer := (out: List(u8), len: int, held: Held) {
         Writer(out, len, Held(0, 0))
     }
     // Makes room for `count` blocks, and for what is left in the end.
-    pub reserve! := (&mut self, count: int) {
+    pub reserve := (&mut self, count: int) {
         need := self.len + count * most + 16
         if need > self.out.len() {
             // By a half at least, so that it seldom happens.
             size := numbers.max(need, self.len / 2 * 3)
-            self.out.extend!(&List.repeat(0, size - self.out.len()))
+            self.out.extend(&List.repeat(0, size - self.out.len()))
         }
     }
     // The first 32 of the bits that are held. A byte `FF` of data gets a 0 behind it.
-    flush! := (&mut self, held: Held) -> Held {
+    flush := (&mut self, held: Held) -> Held {
         left := held.count - 32
         word := u32.truncate(bits.shr(held.bits, left))
         none := bits.not(word)
@@ -75,10 +75,10 @@ pub Writer := (out: List(u8), len: int, held: Held) {
             self.len += 4
             return Held(held.bits, left)
         }
-        for i in 0..4 { self.byte!(u8.truncate(bits.shr(word, 24 - i * 8))) }
+        for i in 0..4 { self.byte(u8.truncate(bits.shr(word, 24 - i * 8))) }
         Held(held.bits, left)
     }
-    byte! := (&mut self, byte: u8) {
+    byte := (&mut self, byte: u8) {
         self.out[self.len] = byte
         self.len += 1
         if byte == 0xFF {
@@ -93,14 +93,14 @@ pub Writer := (out: List(u8), len: int, held: Held) {
         rest := (8 - count % 8) % 8
         all := bits.or(bits.shl(held, rest), u64(bits.shl(1, rest) - 1))
         for i in 0..(count + rest) / 8 {
-            last.byte!(u8.truncate(bits.shr(all, count + rest - 8 - i * 8)))
+            last.byte(u8.truncate(bits.shr(all, count + rest - 8 - i * 8)))
         }
-        last.out.truncate!(last.len)
+        last.out.truncate(last.len)
         replace(&mut last.out, [])
     }
     // The block whose coefficients begin at `from`, row by row. `seen` has a bit for each that is
     // not 0. `last` is the first one of the block before it of the same component.
-    pub block! := (
+    pub block := (
         &mut self
         coefficients: &List(i16)
         from: int
@@ -110,7 +110,7 @@ pub Writer := (out: List(u8), len: int, held: Held) {
         ac: &Codes
     ) {
         mut held := self.held.coded(dc, 0, int(coefficients[from]) - last)
-        if held.count >= 32 { held = self.flush!(held) }
+        if held.count >= 32 { held = self.flush(held) }
         // The first one is written.
         mut rest := bits.and(order.filed(seen), bits.not(1))
         mut next := 1
@@ -120,16 +120,16 @@ pub Writer := (out: List(u8), len: int, held: Held) {
             mut zeros := k - next
             while zeros > 15 {
                 held = held.symbol(ac.words[0xF0])
-                if held.count >= 32 { held = self.flush!(held) }
+                if held.count >= 32 { held = self.flush(held) }
                 zeros -= 16
             }
             held = held.coded(ac, zeros, int(coefficients[from + int(format.zigzag[k])]))
-            if held.count >= 32 { held = self.flush!(held) }
+            if held.count >= 32 { held = self.flush(held) }
             next = k + 1
         }
         if next < 64 {
             held = held.symbol(ac.words[0])
-            if held.count >= 32 { held = self.flush!(held) }
+            if held.count >= 32 { held = self.flush(held) }
         }
         self.held = held
     }
@@ -137,8 +137,8 @@ pub Writer := (out: List(u8), len: int, held: Held) {
 
 // A marker with its length in front of `data`.
 pub segment := (out: &mut List(u8), marker: u8, data: &List(u8)) {
-    out.push!(0xFF)
-    out.push!(marker)
+    out.push(0xFF)
+    out.push(marker)
     cursor.be16(out, data.len() + 2)
-    out.extend!(data)
+    out.extend(data)
 }

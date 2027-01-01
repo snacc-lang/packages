@@ -17,7 +17,7 @@ joined := (all: &List(int)) -> List(int) {
     mut code := 0
     for i in 0..all.len() / 3 {
         code += all[3 * i]
-        out.push!(triple(code, code + packed.signed(all[3 * i + 1]), all[3 * i + 2]))
+        out.push(triple(code, code + packed.signed(all[3 * i + 1]), all[3 * i + 2]))
     }
     out
 }
@@ -29,7 +29,7 @@ turned := (all: &List(int)) -> List(int) {
     for step in all {
         at += packed.signed(step)
         (code, first, second) := parts(pairs[at])
-        out.push!(triple(first, second, code))
+        out.push(triple(first, second, code))
     }
     out
 }
@@ -59,18 +59,18 @@ pub composed := (all: &List(int)) -> List(int) {
 split := (out: &mut List(int), code: int) {
     at := code - syllables
     if at >= 0 and at < lead_count * vowel_count * tail_count {
-        out.push!(leads + at / (vowel_count * tail_count))
-        out.push!(vowels + (at / tail_count) % vowel_count)
-        if at % tail_count > 0 { out.push!(tails + at % tail_count) }
+        out.push(leads + at / (vowel_count * tail_count))
+        out.push(vowels + (at / tail_count) % vowel_count)
+        if at % tail_count > 0 { out.push(tails + at % tail_count) }
         return
     }
     Some((_, first, second)) := found(&pairs, code * size * size, size * size) else => {
-        out.push!(code)
+        out.push(code)
         return
     }
     // The second is never made of others.
     split(out, first)
-    if second > 0 { out.push!(second) }
+    if second > 0 { out.push(second) }
 }
 // The entry from `low` up to `range` more.
 found := (table: &List(int), low: int, range: int) -> Option((int, int, int)) {
@@ -109,7 +109,7 @@ join := (all: List(int)) -> List(int) {
         }
         if kind == 0 { base = out.len() }
         before = kind
-        out.push!(code)
+        out.push(code)
     }
     out
 }

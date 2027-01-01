@@ -45,30 +45,30 @@ signed := (value: int) -> int { value >= 0x8000_0000 => value - 0x1_0000_0000, v
 
 header := (src: &List(u8)) -> Result(File, Error) {
     mut from := cursor.Cursor(src, 0, .Bmp)
-    _ = from.take!(10, "the file header")?
-    start := from.le32!("the file header")?
-    size := from.le32!("the header")?
+    _ = from.take(10, "the file header")?
+    start := from.le32("the file header")?
+    size := from.le32("the header")?
     core := size == 12
     not core and size != 40 and size != 52 and size != 56 and size != 108 and size != 124 =>
         Err(from.fail(.Unsupported("a BMP header of {size} bytes")))
     mut width := 0
     mut height := 0
     if core {
-        width = from.le16!("the header")?
-        height = from.le16!("the header")?
+        width = from.le16("the header")?
+        height = from.le16("the header")?
     } else {
-        width = signed(from.le32!("the header")?)
-        height = signed(from.le32!("the header")?)
+        width = signed(from.le32("the header")?)
+        height = signed(from.le32("the header")?)
     }
-    from.le16!("the header")? != 1 => Err(from.broken("other than one plane"))
-    depth := from.le16!("the header")?
+    from.le16("the header")? != 1 => Err(from.broken("other than one plane"))
+    depth := from.le16("the header")?
     mut packed := 0
     mut colors := 0
     if not core {
-        packed = from.le32!("the header")?
-        _ = from.take!(12, "the header")?
-        colors = from.le32!("the header")?
-        _ = from.le32!("the header")?
+        packed = from.le32("the header")?
+        _ = from.take(12, "the header")?
+        colors = from.le32("the header")?
+        _ = from.le32("the header")?
     }
     downward := height < 0
     if downward { height = -height }
@@ -86,12 +86,12 @@ header := (src: &List(u8)) -> Result(File, Error) {
         // Behind a header of 40 bytes, or part of a longer one.
         mut at := cursor.Cursor(src, 54, .Bmp)
         count := { size >= 56 or packed == 6 => 4, 3 }
-        for i in 0..count { masks[i] = u32.truncate(at.le32!("the masks")?) }
+        for i in 0..count { masks[i] = u32.truncate(at.le32("the masks")?) }
     }
     mut channels: List(Channel) = []
     for mask in &masks {
         Some(found) := channel(mask) else => return Err(from.broken("a mask with gaps"))
-        channels.push!(found)
+        channels.push(found)
     }
     mut palette: List(u8) = []
     if depth <= 8 {
@@ -100,10 +100,10 @@ header := (src: &List(u8)) -> Result(File, Error) {
         if colors > most { return Err(from.broken("{colors} colors for {depth} bits")) }
         mut at := cursor.Cursor(src, 14 + size, .Bmp)
         for _ in 0..colors {
-            entry := at.take!({ core => 3, 4 }, "the palette")?
-            palette.push!(src[entry + 2])
-            palette.push!(src[entry + 1])
-            palette.push!(src[entry])
+            entry := at.take({ core => 3, 4 }, "the palette")?
+            palette.push(src[entry + 2])
+            palette.push(src[entry + 1])
+            palette.push(src[entry])
         }
     }
     alpha := depth > 8 and masks[3] != 0
@@ -123,8 +123,8 @@ unpacked := (src: &List(u8), file: &File) -> Result(List(u8), Error) {
     mut x := 0
     mut y := 0
     while {
-        count := from.byte!("the packed pixels")?
-        value := from.byte!("the packed pixels")?
+        count := from.byte("the packed pixels")?
+        value := from.byte("the packed pixels")?
         if count > 0 {
             if y >= file.height or count > file.width - x {
                 return Err(from.broken("a run past the end of a row"))
@@ -140,16 +140,16 @@ unpacked := (src: &List(u8), file: &File) -> Result(List(u8), Error) {
         } else if value == 1 {
             break
         } else if value == 2 {
-            x += from.byte!("the packed pixels")?
-            y += from.byte!("the packed pixels")?
+            x += from.byte("the packed pixels")?
+            y += from.byte("the packed pixels")?
             if x > file.width or y > file.height {
                 return Err(from.broken("a jump out of the picture"))
             }
         } else {
             bytes := { half => (value + 1) / 2, value }
-            at := from.take!(bytes, "the packed pixels")?
+            at := from.take(bytes, "the packed pixels")?
             // Each stretch fills whole words.
-            if bytes % 2 == 1 { _ = from.byte!("the packed pixels")? }
+            if bytes % 2 == 1 { _ = from.byte("the packed pixels")? }
             if y >= file.height or value > file.width - x {
                 return Err(from.broken("a stretch past the end of a row"))
             }
@@ -173,12 +173,12 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(Sheet, Error) {
     limits.room(width, height, channels).map_err((why) { from.fail(why) })?
     stride := (width * file.depth + 31) / 32 * 4
     plain := file.packed != 1 and file.packed != 2
-    _ = from.take!(file.start, "the file, which ends before its pixels")?
+    _ = from.take(file.start, "the file, which ends before its pixels")?
     plain and stride > from.left() / height => Err(from.fail(.Truncated("the pixels")))
     mut indices: List(u8) = []
     if not plain { indices = unpacked(src, &file)? }
     mut out: List(u8) = []
-    out.reserve!(width * height * channels)
+    out.reserve(width * height * channels)
     for y in 0..height {
         line := { file.downward => y, height - 1 - y }
         row := file.start + line * stride
@@ -196,14 +196,14 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(Sheet, Error) {
                 if index * 3 >= file.palette.len() {
                     return Err(from.broken("color {index} is not in the palette"))
                 }
-                out.extend_slice!(&file.palette, index * 3, index * 3 + 3)
+                out.extend_slice(&file.palette, index * 3, index * 3 + 3)
             } else {
                 bytes := file.depth / 8
                 mut pixel: u32 = 0
                 for i in 0..bytes {
                     pixel = bits.or(pixel, bits.shl(u32(src[row + x * bytes + i]), i * 8))
                 }
-                for i in 0..channels { out.push!(file.masks[i].of(pixel)) }
+                for i in 0..channels { out.push(file.masks[i].of(pixel)) }
             }
         }
     }

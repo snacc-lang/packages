@@ -12,7 +12,7 @@ about := package.About("snacc/noise", version = "0.1.0", snacc = "0.1", license 
 pub Pattern := handshake.Pattern
 // 32 random bytes that both sides had before.
 pub Psk := handshake.Psk
-// Ongoing. The two sides take turns with `write!` and `read!`, and the initiator begins.
+// Ongoing. The two sides take turns with `write` and `read`, and the initiator begins.
 pub Handshake := handshake.Handshake
 // The algorithm that seals.
 pub Cipher := state.Cipher

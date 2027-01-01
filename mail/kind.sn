@@ -31,7 +31,7 @@ pub Kind := priv (main: str, sub: str, params: List(params.Param)) {
         str.from(&to.out).trim()
     }
     pub write := (&self, to: &mut fold.Writer) {
-        to.word!(&self.name())
+        to.word(&self.name())
         for one in &self.params { params.write(to, &one.name, &one.value) }
     }
 }
@@ -45,7 +45,7 @@ pub read := (raw: &str) -> Option(Kind) {
     mut kept: List(u8) = []
     for one in scan.pieces(raw.view(0, end)) {
         if one.token is scan.Comment(_) { continue }
-        kept.push_slice!(raw, one.from, one.to)
+        kept.push_slice(raw, one.from, one.to)
     }
     (main, sub) := str.from(&kept).cut("/")?
     not is_name(main) or not is_name(sub) => None
@@ -58,7 +58,7 @@ pub text := (sub: str) -> Kind { Kind("text", sub, [params.Param("charset", "utf
 pub multipart := (sub: str, boundary: str) -> Kind {
     mut all := [params.Param("boundary", boundary)]
     // RFC 2387, 3.1: what the first part of it is.
-    if sub == "related" { all.push!(params.Param("type", "text/html")) }
+    if sub == "related" { all.push(params.Param("type", "text/html")) }
     Kind("multipart", sub, all)
 }
 

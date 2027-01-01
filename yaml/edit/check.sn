@@ -36,7 +36,7 @@ pub all := (
     new.documents.len() != old.documents.len() => Err(fault.Fault.new(at, fault.Spreads))
     mut pairing := Pairing(old, &new, target, change, maps.Map.new())
     for i in 0..old.documents.len() {
-        if not pairing.same!(old.documents[i].root, new.documents[i].root) {
+        if not pairing.same(old.documents[i].root, new.documents[i].root) {
             return Err(fault.Fault.new(at, fault.Spreads))
         }
     }
@@ -44,9 +44,9 @@ pub all := (
 }
 
 Pairing {
-    same! := (&mut self, a: int, b: int) -> bool {
-        self.seen.set!(&a, b)
-        a == self.target => self.changed!(a, b)
+    same := (&mut self, a: int, b: int) -> bool {
+        self.seen.set(&a, b)
+        a == self.target => self.changed(a, b)
         one := &self.old.all[a]
         two := &self.new.all[b]
         one.anchor != two.anchor or one.tag != two.tag => False
@@ -54,17 +54,17 @@ Pairing {
             Scalar(text, style) => two.kind is Scalar(other, how) and other == text and how == style
             Alias(name, to) =>
                 two.kind is Alias(other, at) and other == name and self.seen.get(&to) == Some(&at)
-            Sequence(items, _) => two.kind is Sequence(others, _) and self.members!(items, others)
-            Mapping(items, _) => two.kind is Mapping(others, _) and self.members!(items, others)
+            Sequence(items, _) => two.kind is Sequence(others, _) and self.members(items, others)
+            Mapping(items, _) => two.kind is Mapping(others, _) and self.members(items, others)
         }
     }
-    members! := (&mut self, items: &List(int), others: &List(int)) -> bool {
+    members := (&mut self, items: &List(int), others: &List(int)) -> bool {
         items.len() != others.len() => False
-        for i in 0..items.len() { if not self.same!(items[i], others[i]) { return False } }
+        for i in 0..items.len() { if not self.same(items[i], others[i]) { return False } }
         True
     }
     // The new node at `b` is the old one at `a` with the change.
-    changed! := (&mut self, a: int, b: int) -> bool {
+    changed := (&mut self, a: int, b: int) -> bool {
         one := &self.old.all[a]
         two := &self.new.all[b]
         one.anchor != two.anchor => False
@@ -88,7 +88,7 @@ Pairing {
                 if not self.holds(others[from + width - 1], value) { return False }
                 for i in 0..items.len() {
                     to := { i < from => i, i + width }
-                    if not self.same!(items[i], others[to]) { return False }
+                    if not self.same(items[i], others[to]) { return False }
                 }
                 True
             }
@@ -97,7 +97,7 @@ Pairing {
                 if others.len() != items.len() - width { return False }
                 for i in 0..others.len() {
                     old := { i < from => i, i + width }
-                    if not self.same!(items[old], others[i]) { return False }
+                    if not self.same(items[old], others[i]) { return False }
                 }
                 True
             }

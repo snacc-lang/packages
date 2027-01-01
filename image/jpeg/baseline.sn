@@ -36,7 +36,7 @@ Channel := (
     seen: List(List(u64))
     last: int
 ) {
-    transform! := (&mut self, from: &planes.Plane) {
+    transform := (&mut self, from: &planes.Plane) {
         row := from.stride * 8
         for j in 0..self.v {
             forward.blocks(
@@ -62,8 +62,8 @@ head := (
 ) -> Result(List(u8), Error) {
     mut out: List(u8) = [0xFF, 0xD8]
     mut jfif: List(u8) = []
-    jfif.push_str!("JFIF\x00")
-    jfif.extend!(&[1, 1, 0, 0, 1, 0, 1, 0, 0])
+    jfif.push_str("JFIF\x00")
+    jfif.extend(&[1, 1, 0, 0, 1, 0, 1, 0, 0])
     entropy.segment(&mut out, 0xE0, &jfif)
     meta := &options.meta
     meta.gamma is Some(_) or meta.srgb is Some(_) =>
@@ -71,8 +71,8 @@ head := (
     if meta.exif.len() > 0 {
         if meta.exif.len() > 65_527 { return Err(unfit("Exif of more than 65 527 bytes")) }
         mut data: List(u8) = []
-        data.push_str!("Exif\x00\x00")
-        data.extend!(&meta.exif)
+        data.push_str("Exif\x00\x00")
+        data.extend(&meta.exif)
         entropy.segment(&mut out, 0xE1, &data)
     }
     for text in &meta.text {
@@ -80,25 +80,25 @@ head := (
             return Err(unfit("JPEG keeps only texts called `Comment`, of at most 65 533 bytes"))
         }
         mut data: List(u8) = []
-        data.push_str!(&text.value)
+        data.push_str(&text.value)
         entropy.segment(&mut out, 0xFE, &data)
     }
     tables := { channels.len() == 1 => 1, 2 }
     for class in 0..tables {
         steps := &channels[class].table
         mut data: List(u8) = [u8.truncate(class)]
-        for k in 0..64 { data.push!(u8.truncate(steps[int(format.zigzag[k])])) }
+        for k in 0..64 { data.push(u8.truncate(steps[int(format.zigzag[k])])) }
         entropy.segment(&mut out, 0xDB, &data)
     }
     mut frame: List(u8) = [8]
     cursor.be16(&mut frame, height)
     cursor.be16(&mut frame, width)
-    frame.push!(u8.truncate(channels.len()))
+    frame.push(u8.truncate(channels.len()))
     for i in 0..channels.len() {
         channel := &channels[i]
-        frame.push!(u8.truncate(i + 1))
-        frame.push!(u8.truncate(channel.h * 16 + channel.v))
-        frame.push!(u8.truncate(channel.class))
+        frame.push(u8.truncate(i + 1))
+        frame.push(u8.truncate(channel.h * 16 + channel.v))
+        frame.push(u8.truncate(channel.class))
     }
     entropy.segment(&mut out, 0xC0, &frame)
     for class in 0..tables {
@@ -107,17 +107,17 @@ head := (
             (1, { class == 0 => format.ac_light(), format.ac_shade() })
         ] {
             mut data: List(u8) = [u8.truncate(kind * 16 + class)]
-            data.extend!(&lengths.counts)
-            data.extend!(&lengths.symbols)
+            data.extend(&lengths.counts)
+            data.extend(&lengths.symbols)
             entropy.segment(&mut out, 0xC4, &data)
         }
     }
     mut scan: List(u8) = [u8.truncate(channels.len())]
     for i in 0..channels.len() {
-        scan.push!(u8.truncate(i + 1))
-        scan.push!(u8.truncate(channels[i].class * 17))
+        scan.push(u8.truncate(i + 1))
+        scan.push(u8.truncate(channels[i].class * 17))
     }
-    scan.extend!(&[0, 63, 0])
+    scan.extend(&[0, 63, 0])
     entropy.segment(&mut out, 0xDA, &scan)
     Ok(out)
 }
@@ -136,7 +136,7 @@ made := (width: int, height: int, color: bool, options: &format.Options) -> List
         steps := forward.Steps.of(&table)
         seen: List(List(u64)) = List.repeat(List.repeat(0, wide), v)
         coefficients: List(i16) = List.repeat(0, wide * v * 64)
-        out.push!(Channel(h, v, wide, high, table, class, steps, coefficients, seen, 0))
+        out.push(Channel(h, v, wide, high, table, class, steps, coefficients, seen, 0))
     }
     out
 }
@@ -157,13 +157,13 @@ pub write(P: Pixel) := (from: &Picture(P), options: &format.Options) -> Result(L
     down := (height + 8 * channels[0].v - 1) / (8 * channels[0].v)
     mut empty: List(i16) = List.repeat(0, 64)
     for row in 0..down {
-        samples.load!(from, row)
+        samples.load(from, row)
         mut blocks := 0
         for i in 0..channels.len() {
-            channels[i].transform!(samples.plane(i))
+            channels[i].transform(samples.plane(i))
             blocks += across * channels[i].h * channels[i].v
         }
-        writer.reserve!(blocks)
+        writer.reserve(blocks)
         for column in 0..across {
             for channel in &mut channels {
                 (light, rest) := (&dc[channel.class], &ac[channel.class])
@@ -173,7 +173,7 @@ pub write(P: Pixel) := (from: &Picture(P), options: &format.Options) -> Result(L
                         if x < channel.wide and row * channel.v + j < channel.high {
                             at := (j * channel.wide + x) * 64
                             seen := channel.seen[j][x]
-                            writer.block!(
+                            writer.block(
                                 &channel.coefficients
                                 at
                                 seen
@@ -186,7 +186,7 @@ pub write(P: Pixel) := (from: &Picture(P), options: &format.Options) -> Result(L
                             // A unit reaches past the component: a block that costs little, which
                             // says no more than that its mean is that of the one before.
                             empty[0] = i16.truncate(channel.last)
-                            writer.block!(&empty, 0, 0, channel.last, light, rest)
+                            writer.block(&empty, 0, 0, channel.last, light, rest)
                         }
                     }
                 }
@@ -194,6 +194,6 @@ pub write(P: Pixel) := (from: &Picture(P), options: &format.Options) -> Result(L
         }
     }
     mut out := writer.finish()
-    out.extend!(&[0xFF, 0xD9])
+    out.extend(&[0xFF, 0xD9])
     Ok(out)
 }

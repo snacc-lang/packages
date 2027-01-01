@@ -50,11 +50,11 @@ PNG options are `interlaced`, `form` to store the pixels another way (such as `i
 
 | | |
 |---|---|
-| `Picture.filled(width, height, pixel)`, `get(x, y)`, `set!(x, y, pixel)` | |
+| `Picture.filled(width, height, pixel)`, `get(x, y)`, `set(x, y, pixel)` | |
 | `cropped(x, y, width, height)`, `flipped(axis)`, `turned(quarters)` | new pictures |
 | `oriented(n)` | upright, as `meta.orientation()` of a photo says |
 | `resized(width, height, filter = .Lanczos, curve = .Srgb)` | `.Nearest`, `.Box`, `.Triangle`, `.CatmullRom`, `.Mitchell`, `.Lanczos` |
-| `draw!(&top, x, y, mode = .Over, opacity = 1, curve = .Srgb)` | `.Over`, `.Add`, `.Multiply`, `.Screen` |
+| `draw(&top, x, y, mode = .Over, opacity = 1, curve = .Srgb)` | `.Over`, `.Add`, `.Multiply`, `.Screen` |
 | `converted()` | the pixel type that is expected |
 | `quantized(most = 256)` | at most so many colors, by median cut, without dithering |
 
@@ -79,7 +79,7 @@ use image
 
 test "image" {
     mut pic: image.Picture(image.Rgba(u8)) = image.Picture.filled(4, 2, image.Rgba(200, 10, 10, 255))
-    pic.set!(0, 0, image.Rgba(0, 0, 0, 255))
+    pic.set(0, 0, image.Rgba(0, 0, 0, 255))
     pic.get(0, 0) == Some(image.Rgba(0, 0, 0, 255))
     bytes := image.print(&pic, .Png((interlaced = True, form = Some(image.PngForm(.Indexed, 1)))))?
     image.kind(&bytes) is Some(Png)
@@ -89,7 +89,7 @@ test "image" {
     again: image.Picture(image.Rgba(u8)) = image.parse(&bytes, image.Limits(pixels = 8))?
     again == pic
     pic.cropped(1, 0, 3, 2).turned(1).flipped(.Vertical).oriented(3).height == 3
-    pic.draw!(&again, x = 2, mode = .Screen, opacity = 0.5)
+    pic.draw(&again, x = 2, mode = .Screen, opacity = 0.5)
     gray: image.Picture(image.Gray(u8)) = pic.resized(2, 1, .Mitchell).converted()
     gray.width == 2
     pic.quantized(2).width == 4

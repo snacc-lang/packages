@@ -113,7 +113,7 @@ pub Client := (
             to.binding is Required
             base64.print(&self.source.bytes(18))
         )
-        key := out.begin_session!(&login)?
+        key := out.begin_session(&login)?
         Ok((out, key))
     }
 }

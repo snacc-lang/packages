@@ -17,19 +17,19 @@ piped := (db: &redis.Connection, value: &str, rounds: int) -> Result((), redis.E
         mut places: List(redis.Place(Option(str))) = []
         for i in 0..100 {
             if i % 2 == 0 {
-                _ = pipe.add!(redis.set("bench:{(batch + i) % 1000}", value.copy()))
+                _ = pipe.add(redis.set("bench:{(batch + i) % 1000}", value.copy()))
             } else {
-                places.push!(pipe.add!(redis.get("bench:{(batch + i) % 1000}")))
+                places.push(pipe.add(redis.get("bench:{(batch + i) % 1000}")))
             }
         }
-        answers := pipe.send!()?
+        answers := pipe.send()?
         for place in &places { _ = answers.get(place)? }
     }
     Ok(())
 }
 many := (sys: &System, pool: &redis.Pool, value: &str, rounds: int) -> Result((), redis.Error) {
     mut tasks: List(int) = []
-    for i in 0..50 { tasks.push!(i) }
+    for i in 0..50 { tasks.push(i) }
     for done in sys.tasks.over(&tasks, 50, (who) -> Result((), redis.Error) {
         for i in 0..rounds / 50 {
             pool.run(redis.set("bench:{who}:{i % 100}", value.copy()))?
@@ -57,7 +57,7 @@ main := (sys: System) -> Result {
     pool := client.pool(redis.Options.parse(&address)?, most = 50)
     for size in [16, 1024, 65_536] {
         mut bytes: List(u8) = []
-        for _ in 0..size { bytes.push!('v') }
+        for _ in 0..size { bytes.push('v') }
         value := str.from(&bytes)
         rounds := { size > 10_000 => 5_000, 50_000 }
         mut from := sys.clock.steady()

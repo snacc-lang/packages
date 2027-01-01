@@ -15,14 +15,14 @@ pub Part := interface {
 }
 
 str {
-    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push_str!(self) }
+    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push_str(self) }
 }
 Piece := View(str)
 Piece {
-    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push_str!(self) }
+    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push_str(self) }
 }
 u8 {
-    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push!(self) }
+    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push(self) }
 }
 u16 {
     pub put := (&self, out: &mut List(u8), order: binary.Order) { binary.push(out, self, order) }
@@ -57,7 +57,7 @@ pub At := (offset: int) {
             panic("the payload has {out.len()} bytes before the part at {self.offset}")
         }
         filling := pattern.cyclic(self.offset)
-        out.push_slice!(filling, out.len(), self.offset)
+        out.push_slice(filling, out.len(), self.offset)
     }
 }
 

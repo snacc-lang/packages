@@ -195,7 +195,7 @@ pub Field := priv (parts: Array(u64, 5)) {
         Field(out)
     }
     // Zeros over the number.
-    pub wipe! := (&mut self) { for i in 0..5 { constant.wipe(&mut self.parts[i]) } }
+    pub wipe := (&mut self) { for i in 0..5 { constant.wipe(&mut self.parts[i]) } }
 }
 @Inline(Always)
 high := (a: u64, b: u64) -> u64 { numbers.mul_wide(a, b).high }

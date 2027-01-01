@@ -61,48 +61,48 @@ pub Screen(C: time.Clock) := priv (
         Frame.new(width, height, self.ascii)
     }
     // Puts a frame on the screen. Only what differs from the one before is written.
-    pub show! := (&mut self, frame: Frame) -> Result((), io.Error) {
+    pub show := (&mut self, frame: Frame) -> Result((), io.Error) {
         // The marks around all of it make a terminal that knows them show it at once. No line goes
         // on in the next one, which would move the picture when the window just became smaller.
         mut out := "\x1B[?2026h\x1B[?7l".bytes()
         anew := frame.width != self.shown.width or frame.height != self.shown.height
         if anew {
-            out.push_str!("\x1B[0m\x1B[2J")
+            out.push_str("\x1B[0m\x1B[2J")
             self.shown = Frame.new(frame.width, frame.height)
         }
         changes := patch.patch(&self.shown, &frame, &self.depth)
         not anew and changes.len() == 0 and frame.cursor == self.shown.cursor => Ok(())
-        out.push_str!("\x1B[?25l")
-        out.extend!(&changes)
+        out.push_str("\x1B[?25l")
+        out.extend(&changes)
         if frame.cursor is Some((x, y)) and frame.area().has(x, y) {
-            out.push_str!("\x1B[{y + 1};{x + 1}H\x1B[?25h")
+            out.push_str("\x1B[{y + 1};{x + 1}H\x1B[?25h")
         }
-        out.push_str!("\x1B[?7h\x1B[?2026l")
+        out.push_str("\x1B[?7h\x1B[?2026l")
         if self.output.write(&out) is Err(why) {
             // Nobody knows how much of it is there.
-            self.redraw!()
+            self.redraw()
             return Err(why)
         }
         self.shown = frame
         Ok(())
     }
     // Writes all of the next frame, after something else wrote to the terminal.
-    pub redraw! := (&mut self) { self.shown = Frame.new(0, 0) }
+    pub redraw := (&mut self) { self.shown = Frame.new(0, 0) }
     // A timer that fires after each `period` nanoseconds. Gives the number of its events.
-    pub every! := (&mut self, period: int) -> int {
+    pub every := (&mut self, period: int) -> int {
         if period <= 0 { panic("a timer every {period} ns: the period has to be more than 0") }
-        self.timers.add!(self.clock.steady(), period, Some(period))
+        self.timers.add(self.clock.steady(), period, Some(period))
     }
     // A timer that fires once, after `wait` nanoseconds.
-    pub after! := (&mut self, wait: int) -> int {
-        self.timers.add!(self.clock.steady(), numbers.max(wait, 0), None)
+    pub after := (&mut self, wait: int) -> int {
+        self.timers.add(self.clock.steady(), numbers.max(wait, 0), None)
     }
-    pub cancel! := (&mut self, id: int) { self.timers.cancel!(id) }
+    pub cancel := (&mut self, id: int) { self.timers.cancel(id) }
     // The next event. None when there was none within `timeout` nanoseconds.
-    pub next! := (&mut self, timeout: Option(int) = None) -> Result(Option(event.Event), io.Error) {
+    pub next := (&mut self, timeout: Option(int) = None) -> Result(Option(event.Event), io.Error) {
         until := timeout.map((wait) { timers.later(self.clock.steady(), wait) })
         while {
-            if not self.ticked and self.timers.due!(self.clock.steady()) is Some(id) {
+            if not self.ticked and self.timers.due(self.clock.steady()) is Some(id) {
                 self.ticked = True
                 return Ok(Some(.Timer(id)))
             }
@@ -114,20 +114,20 @@ pub Screen(C: time.Clock) := priv (
             }
             if self.ticked { wait = Some(0) }
             self.ticked = False
-            if self.keys.next!(wait)? is Some(one) { return Ok(Some(self.told!(one))) }
+            if self.keys.next(wait)? is Some(one) { return Ok(Some(self.told(one))) }
             if until is Some(end) and end <= self.clock.steady() {
                 // A timer that is due at the same moment still counts.
-                return Ok(self.timers.due!(self.clock.steady()).map(event.Event.Timer))
+                return Ok(self.timers.due(self.clock.steady()).map(event.Event.Timer))
             }
         }
     }
-    told! := (&mut self, one: terminal.Event) -> event.Event {
+    told := (&mut self, one: terminal.Event) -> event.Event {
         one is {
             Typed(press) => .Typed(press)
             Mouse(pointer) => .Mouse(pointer)
             Resized(width, height) => {
                 // A terminal moves what it shows as it likes, so all is written again.
-                self.redraw!(),
+                self.redraw(),
                 .Resized(width, height)
             }
         }

@@ -13,14 +13,14 @@ main := (sys: System) -> Result {
         mut high := 999_999
         while {
             middle := (low + high) / 2
-            service.send_line!(middle.str(), after = "guess: ")?
-            service.line!()? is {
+            service.send_line(middle.str(), after = "guess: ")?
+            service.line()? is {
                 "higher" => low = middle + 1
                 "lower" => high = middle - 1
                 _ => break
             }
         }
     }
-    sys.stdout.print(service.rest!()?)
+    sys.stdout.print(service.rest()?)
     Ok(())
 }

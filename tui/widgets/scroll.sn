@@ -11,32 +11,32 @@ Rect := rect.Rect
 // long a page is.
 pub Scroll := (top: int = 0, rows: Rect = Rect(0, 0, 0, 0)) {
     // Up, Down, PageUp, PageDown, Home and End in `len` rows. Whether it was one of them.
-    pub press! := (&mut self, press: &terminal.Press, len: int) -> bool {
+    pub press := (&mut self, press: &terminal.Press, len: int) -> bool {
         press.ctrl or press.alt => False
         page := numbers.max(self.rows.height, 1)
         &press.key is {
-            terminal.Up => self.move!(-1, len)
-            terminal.Down => self.move!(1, len)
-            terminal.PageUp => self.move!(-page, len)
-            terminal.PageDown => self.move!(page, len)
-            terminal.Home => self.move!(-len, len)
-            terminal.End => self.move!(len, len)
+            terminal.Up => self.move(-1, len)
+            terminal.Down => self.move(1, len)
+            terminal.PageUp => self.move(-page, len)
+            terminal.PageDown => self.move(page, len)
+            terminal.Home => self.move(-len, len)
+            terminal.End => self.move(len, len)
             _ => return False
         }
         True
     }
     // Whether the wheel was turned on the rows, which then move.
-    pub wheel! := (&mut self, pointer: &terminal.Pointer, len: int) -> bool {
+    pub wheel := (&mut self, pointer: &terminal.Pointer, len: int) -> bool {
         not self.rows.has(pointer.x, pointer.y) => False
         &pointer.act is {
-            WheelUp => self.move!(-3, len)
-            WheelDown => self.move!(3, len)
+            WheelUp => self.move(-3, len)
+            WheelDown => self.move(3, len)
             _ => return False
         }
         True
     }
     // So many rows down, and never past the last page.
-    pub move! := (&mut self, by: int, len: int) {
+    pub move := (&mut self, by: int, len: int) {
         most := numbers.max(len - self.rows.height, 0)
         self.top = numbers.clamp(numbers.add(self.top, by).or({ by < 0 => 0, most }), 0, most)
     }
@@ -44,26 +44,26 @@ pub Scroll := (top: int = 0, rows: Rect = Rect(0, 0, 0, 0)) {
     pub is_end := (&self, len: int) -> bool { self.top + self.rows.height >= len }
     // Keeps it inside `len` rows that are drawn in `rows`. `Text.scroll` calls it, and whoever
     // draws rows of their own.
-    pub reveal! := (&mut self, len: int, rows: &Rect) {
+    pub reveal := (&mut self, len: int, rows: &Rect) {
         self.rows = rows.copy()
-        self.move!(0, len)
+        self.move(0, len)
     }
 }
 
 test "it moves by rows and pages, and stops at both ends" {
     mut one := Scroll()
-    one.reveal!(10, &Rect(0, 0, 5, 4))
-    one.press!(&terminal.Press(terminal.PageDown), 10)
+    one.reveal(10, &Rect(0, 0, 5, 4))
+    one.press(&terminal.Press(terminal.PageDown), 10)
     one.top == 4 and not one.is_end(10)
-    one.press!(&terminal.Press(terminal.PageDown), 10)
+    one.press(&terminal.Press(terminal.PageDown), 10)
     one.top == 6 and one.is_end(10)
-    one.wheel!(&terminal.Pointer(0, 0, .WheelUp), 10)
+    one.wheel(&terminal.Pointer(0, 0, .WheelUp), 10)
     one.top == 3
-    not one.wheel!(&terminal.Pointer(0, 4, .WheelUp), 10)
-    not one.press!(&terminal.Press(terminal.Enter), 10)
+    not one.wheel(&terminal.Pointer(0, 4, .WheelUp), 10)
+    not one.press(&terminal.Press(terminal.Enter), 10)
     // It became shorter than the room for it.
-    one.reveal!(2, &Rect(0, 0, 5, 4))
+    one.reveal(2, &Rect(0, 0, 5, 4))
     one.top == 0
-    one.move!(int.max(), 9)
+    one.move(int.max(), 9)
     one.top == 5
 }

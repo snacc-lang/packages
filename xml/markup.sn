@@ -57,7 +57,7 @@ pub opening := (
         if attributes.len() == most {
             return Err(errors.Bad(start, errors.Problem.TooMany("attributes", most)))
         }
-        attributes.push!(Written(key, mark, value, start))
+        attributes.push(Written(key, mark, value, start))
     }
 }
 
@@ -108,18 +108,18 @@ quoted := (
         c := src[to]
         if c == quote {
             if not changed { return Ok((chars.cut(src, from, to), to + 1)) }
-            out.extend_slice!(src, from, to)
+            out.extend_slice(src, from, to)
             return Ok((str.from(&out), to + 1))
         }
         if c == '<' { return Err(bad(to, "`<` in the value of an attribute: write `&lt;`")) }
         if c == '&' {
             changed = True
-            out.extend_slice!(src, from, to)
+            out.extend_slice(src, from, to)
             (reference, after) := entities.reference(src, to, end)?
             reference is {
                 Code(code) => entities.push_code(&mut out, code)
                 Named(name) => {
-                    if declarations.put!(&mut out, &name, True) is Err(problem) {
+                    if declarations.put(&mut out, &name, True) is Err(problem) {
                         return Err(errors.Bad(to, problem))
                     }
                 }
@@ -130,8 +130,8 @@ quoted := (
         }
         if c == '\n' or c == '\t' {
             changed = True
-            out.extend_slice!(src, from, to)
-            out.push!(' ')
+            out.extend_slice(src, from, to)
+            out.push(' ')
             to += 1
             from = to
             continue
@@ -155,12 +155,12 @@ pub characters := (
         stop := special(src, at, to)
         if stop == to { break }
         if src[stop] == '&' {
-            out.extend_slice!(src, plain, stop)
+            out.extend_slice(src, plain, stop)
             (reference, after) := entities.reference(src, stop, to)?
             reference is {
                 Code(code) => entities.push_code(out, code)
                 Named(name) => {
-                    if declarations.put!(out, &name, False) is Err(problem) {
+                    if declarations.put(out, &name, False) is Err(problem) {
                         return Err(errors.Bad(stop, problem))
                     }
                 }
@@ -174,7 +174,7 @@ pub characters := (
         }
         at = stop + 1
     }
-    out.extend_slice!(src, plain, to)
+    out.extend_slice(src, plain, to)
     Ok(())
 }
 // The first `&` or `>` from `from` on, or `to`.

@@ -15,7 +15,7 @@ pub steps := (path: &str) -> Result(List(str), fault.Fault) {
         Err(fault.Fault.std(0, problem.Expected("a path that begins with `/`", "`{path}`")))
     mut out: List(str) = []
     for part in &path.slice(1, path.len()).split("/") {
-        out.push!(part.replace("~1", "/").replace("~0", "~"))
+        out.push(part.replace("~1", "/").replace("~0", "~"))
     }
     Ok(out)
 }

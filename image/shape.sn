@@ -16,10 +16,10 @@ pub cropped(P) := (
         panic("{width} by {height} at {x}, {y} is not inside {from.width} by {from.height}")
     }
     mut out: List(P) = []
-    out.reserve!(width * height)
+    out.reserve(width * height)
     for row in y..y + height {
         start := row * from.width + x
-        out.extend_slice!(&from.pixels, start, start + width)
+        out.extend_slice(&from.pixels, start, start + width)
     }
     Picture(width, height, out)
 }
@@ -35,11 +35,11 @@ walked(P) := (
     down: int
 ) -> Picture(P) {
     mut out: List(P) = []
-    out.reserve!(width * height)
+    out.reserve(width * height)
     for y in 0..height {
         mut at := first + y * down
         for _ in 0..width {
-            out.push!(from.pixels[at].copy())
+            out.push(from.pixels[at].copy())
             at += right
         }
     }

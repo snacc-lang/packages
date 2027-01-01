@@ -56,14 +56,14 @@ pub shown := (text: &str, most: int = 60) -> str {
     mut count := 0
     for one in text.chars() {
         if count == most {
-            out.push_str!("...")
+            out.push_str("...")
             break
         }
         count += 1
         if one.control_len(0) > 0 or not one.is_utf8() {
-            out.push_str!("\xEF\xBF\xBD")
+            out.push_str("\xEF\xBF\xBD")
         } else {
-            out.push_str!(one)
+            out.push_str(one)
         }
     }
     str.from(&out)

@@ -30,22 +30,22 @@ widen := (
             bit := x * depth
             index := bits.shr(int(row[start + bit / 8]), 8 - depth - bit % 8) % (most + 1)
             if index * 3 >= file.palette.len() { return Some(index) }
-            out.extend_slice!(&file.palette, index * 3, index * 3 + 3)
+            out.extend_slice(&file.palette, index * 3, index * 3 + 3)
             if see {
-                out.push!({ index < file.clear.len() => file.clear[index], 255 })
+                out.push({ index < file.clear.len() => file.clear[index], 255 })
             }
         } else if depth < 8 {
             bit := x * depth
             value := bits.shr(int(row[start + bit / 8]), 8 - depth - bit % 8) % (most + 1)
-            out.push!(u8.truncate(value * (255 / most)))
+            out.push(u8.truncate(value * (255 / most)))
             if see {
                 key := int(file.clear[0]) * 256 + int(file.clear[1])
-                out.push!({ value == key => 0, 255 })
+                out.push({ value == key => 0, 255 })
             }
         } else {
             wide := depth / 8
             at := start + x * channels * wide
-            out.extend_slice!(row, at, at + channels * wide)
+            out.extend_slice(row, at, at + channels * wide)
             if see {
                 // The key has two bytes for each channel, also for 8-bit pictures.
                 mut same := True
@@ -56,7 +56,7 @@ widen := (
                     if value != key { same = False }
                 }
                 alpha: u8 = { same => 0, 255 }
-                for _ in 0..wide { out.push!(alpha) }
+                for _ in 0..wide { out.push(alpha) }
             }
         }
     }
@@ -74,7 +74,7 @@ unpacked := (file: &chunks.File, most: int) -> Result(List(u8), Error) {
         Err(why) => return Err(fail(Broken("the compressed data of `IDAT`: {why}")))
     }
     raw.len() != most => Err(fail(Broken("`IDAT` holds fewer bytes than the picture needs")))
-    for _ in 0..unfilter.room { raw.push!(0) }
+    for _ in 0..unfilter.room { raw.push(0) }
     Ok(raw)
 }
 
@@ -100,7 +100,7 @@ pub unpack(P: Pixel) := (file: &chunks.File) -> Result(Picture(P), Error) {
     // Whether the bytes of the file are the samples as they are.
     direct := depth >= 8 and not (color is Indexed) and file.clear.len() == 0
     mut out: List(P) = []
-    out.reserve!(file.width * file.height)
+    out.reserve(file.width * file.height)
     // The samples of an interlaced picture, which do not come in turn.
     mut data: List(u8) = []
     if file.interlaced { data = List.repeat(0, file.width * file.height * pixel) }
@@ -119,7 +119,7 @@ pub unpack(P: Pixel) := (file: &chunks.File) -> Result(Picture(P), Error) {
             }
             at += bytes + 1
             if not direct {
-                samples.clear!()
+                samples.clear()
                 if widen(file, &line, 0, width, &mut samples) is Some(index) {
                     return Err(fail(Broken("color {index} is not in the palette")))
                 }

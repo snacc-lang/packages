@@ -40,7 +40,7 @@ documents := (text: &str) -> Option(List(json.Value)) {
         got: Result(json.Value, json.Error) = json.parse(&held)
         { got } is {
             Ok(value) => {
-                out.push!(value)
+                out.push(value)
                 held = ""
             }
             Err(_) => ()
@@ -73,7 +73,7 @@ judge := (files: &maps.Map(str, str), case: &str) -> Option(str) {
 twice := ["2JQS/", "X38W/"]
 test "the official suite" {
     mut files: maps.Map(str, str) = maps.Map.new()
-    for file in use "suite/" { files.set!(file.path.copy(), file.text.copy()) }
+    for file in use "suite/" { files.set(file.path.copy(), file.text.copy()) }
     mut cases := 0
     mut wrong: List(str) = []
     for name in files.keys() {
@@ -82,10 +82,10 @@ test "the official suite" {
         if twice.has(&case) {
             got: Result(List(yaml.Value), yaml.Error) = yaml.parse_all(files.get(name).or(&""))
             if not (got is Err(why) and why.str().has("duplicate member")) {
-                wrong.push!("{case} is read as a value")
+                wrong.push("{case} is read as a value")
             }
         }
-        if judge(&files, &case) is Some(why) { wrong.push!("{case} {why}") }
+        if judge(&files, &case) is Some(why) { wrong.push("{case} {why}") }
     }
     wrong == []
     cases == 402

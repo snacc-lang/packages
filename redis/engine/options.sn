@@ -73,12 +73,12 @@ pub Options := (
                 if pair == "" { continue }
                 Some((name, value)) := pair.cut("=") else =>
                     return Err(errors.Config("`{pair}` in the address has no value"))
-                out.take!(&plain(&name)?, plain(&value)?)?
+                out.take(&plain(&name)?, plain(&value)?)?
             }
         }
         Ok(out)
     }
-    take! := (&mut self, name: &str, value: str) -> Result((), errors.Error) {
+    take := (&mut self, name: &str, value: str) -> Result((), errors.Error) {
         name is {
             "host" => {
                 if value.starts_with("/") { self.socket = Some(value) } else { self.host = value }

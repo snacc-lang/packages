@@ -54,9 +54,9 @@ pub zrange_by_score(V) := (
 }
 ranged := (key: str, from: int, to: int, reverse: bool, scores: bool) -> encode.Args {
     mut args := encode.Args.new()
-    args.add!(&("ZRANGE", key, from, to))
-    if reverse { args.add!(&"REV") }
-    if scores { args.add!(&"WITHSCORES") }
+    args.add(&("ZRANGE", key, from, to))
+    if reverse { args.add(&"REV") }
+    if scores { args.add(&"WITHSCORES") }
     args
 }
 // Takes out the member with the lowest score.

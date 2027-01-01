@@ -16,16 +16,16 @@ test "a changed or cut message ends the handshake" {
     for at in [0, 40, 95] {
         mut first := noise.Handshake.ik(made(1), made(2).public(), &Same(3))?
         mut second := noise.Handshake.answer(.IK, made(2), &Same(4))
-        mut sent := first.write!()
+        mut sent := first.write()
         sent.len() == 96
         sent[at] = bits.xor(sent[at], 1)
-        second.read!(&sent) == Err(noise.Error.Unauthentic)
-        second.finish!() is None
+        second.read(&sent) == Err(noise.Error.Unauthentic)
+        second.finish() is None
     }
     for count in [3, 32, 79, 95] {
         mut second := noise.Handshake.answer(.IK, made(2), &Same(4))
-        second.read!(&List.repeat(9, count)) is Err(_)
-        second.finish!() is None
+        second.read(&List.repeat(9, count)) is Err(_)
+        second.finish() is None
     }
 }
 test "keys of low order" {
@@ -33,54 +33,54 @@ test "keys of low order" {
     noise.Handshake.ik(made(1), low(), &Same(3)) is None
     // In the first message of XX nothing else would find it.
     mut second := noise.Handshake.answer(.XX, made(2), &Same(4))
-    second.read!(&List.repeat(0, 32)) == Err(noise.Error.Unauthentic)
+    second.read(&List.repeat(0, 32)) == Err(noise.Error.Unauthentic)
 }
 test "another prologue, another key" {
     mut first := noise.Handshake.nk(made(2).public(), &Same(3), &[1])?
-    sent := first.write!()
+    sent := first.write()
     mut other := noise.Handshake.answer(.NK, made(2), &Same(4), &[2])
-    other.read!(&sent) == Err(noise.Error.Unauthentic)
+    other.read(&sent) == Err(noise.Error.Unauthentic)
     mut wrong := noise.Handshake.answer(.NK, made(5), &Same(4), &[1])
-    wrong.read!(&sent) == Err(noise.Error.Unauthentic)
+    wrong.read(&sent) == Err(noise.Error.Unauthentic)
     mut right := noise.Handshake.answer(.NK, made(2), &Same(4), &[1])
-    right.read!(&sent) == Ok([])
+    right.read(&sent) == Ok([])
     // It is not over yet.
-    right.finish!() is None
-    first.read!(&right.write!()) == Ok([])
-    right.finish!() is Some(_)
-    right.finish!() is None
+    right.finish() is None
+    first.read(&right.write()) == Ok([])
+    right.finish() is Some(_)
+    right.finish() is None
 }
 test "a message that nobody waits for" {
     mut first := noise.Handshake.nk(made(2).public(), &Same(3))?
     mut second := noise.Handshake.answer(.NK, made(2), &Same(4))
-    sent := first.write!()
-    second.read!(&sent) == Ok([])
-    first.read!(&second.write!()) == Ok([])
+    sent := first.write()
+    second.read(&sent) == Ok([])
+    first.read(&second.write()) == Ok([])
     // One more after the last changes nothing.
-    second.read!(&sent) == Err(noise.Error.Unauthentic)
-    second.finish!() is Some(_)
+    second.read(&sent) == Err(noise.Error.Unauthentic)
+    second.finish() is Some(_)
     // Before its turn, and after an error.
     mut early := noise.Handshake.nk(made(2).public(), &Same(3))?
-    early.read!(&sent) == Err(noise.Error.Unauthentic)
-    early.read!(&sent) == Err(noise.Error.Unauthentic)
-    early.finish!() is None
+    early.read(&sent) == Err(noise.Error.Unauthentic)
+    early.read(&sent) == Err(noise.Error.Unauthentic)
+    early.finish() is None
 }
 // The key of the initiator is the first thing that opens. Whoever knows the public key of the
 // responder can put that of another in there, and only what follows shows that it is not theirs.
 test "no key of a message that did not open" {
     mut first := noise.Handshake.ik(made(1), made(2).public(), &Same(3))?
     mut second := noise.Handshake.answer(.IK, made(2), &Same(4))
-    mut sent := first.write!()
+    mut sent := first.write()
     sent[sent.len() - 1] = bits.xor(sent[sent.len() - 1], 1)
-    second.read!(&sent) == Err(noise.Error.Unauthentic)
+    second.read(&sent) == Err(noise.Error.Unauthentic)
     second.their() == None
 }
 // 3: nothing longer than 65,535 bytes is a message of Noise.
 test "a message that is too long is not read" {
     mut first := made(1).public().bytes()
-    first.extend!(&List.repeat(0, 65_504))
+    first.extend(&List.repeat(0, 65_504))
     mut second := noise.Handshake.answer(.XX, made(2), &Same(4))
-    second.read!(&first) == Err(noise.Error.Unauthentic)
+    second.read(&first) == Err(noise.Error.Unauthentic)
 }
 test "a key that does not show" {
     for cipher in [noise.Cipher.ChaCha20, noise.Cipher.Aes256] {
@@ -88,7 +88,7 @@ test "a key that does not show" {
             own := x25519.PrivateKey.from(secret).expect("a key")
             mut first := noise.Handshake.ik(own, made(2).public(), &Same(3), &[], cipher.copy())
                 .expect("a key")
-            first.write!(&[1, 2, 3])
+            first.write(&[1, 2, 3])
         })
         sent.len() == 32 + 48 + 19
     }
@@ -111,27 +111,27 @@ test "another shared key, another place, or none" {
         (first_side, second_side) := pair(place, 7, 7)
         mut first := first_side
         mut second := second_side
-        second.read!(&first.write!(&[1])) == Ok([1])
-        first.read!(&second.write!(&[2])) == Ok([2])
-        first.finish!()?.hash == second.finish!()?.hash
+        second.read(&first.write(&[1])) == Ok([1])
+        first.read(&second.write(&[2])) == Ok([2])
+        first.finish()?.hash == second.finish()?.hash
         (third_side, fourth_side) := pair(place, 7, 8)
         mut third := third_side
         mut fourth := fourth_side
-        fourth.read!(&third.write!()) == Err(noise.Error.Unauthentic)
+        fourth.read(&third.write()) == Err(noise.Error.Unauthentic)
         mut plain := noise.Handshake.answer(.IK, made(2), &Same(4))
-        plain.read!(&third_of(place)) == Err(noise.Error.Unauthentic)
+        plain.read(&third_of(place)) == Err(noise.Error.Unauthentic)
     }
     // At place 2 the responder is the one who would find out last.
     (first_side, second_side) := pair(2, 7, 8)
     mut first := first_side
     mut second := second_side
-    second.read!(&first.write!()) == Ok([])
-    first.read!(&second.write!()) == Err(noise.Error.Unauthentic)
+    second.read(&first.write()) == Ok([])
+    first.read(&second.write()) == Err(noise.Error.Unauthentic)
 }
 third_of := (place: int) -> List(u8) {
     (side, _) := pair(place, 7, 7)
     mut first := side
-    first.write!()
+    first.write()
 }
 // The client, and the server after its first message.
 client := () -> (noise.Handshake, noise.Handshake) {
@@ -142,7 +142,7 @@ client := () -> (noise.Handshake, noise.Handshake) {
         psks = [noise.Psk(2, shared(7))]
     ).expect("a key")
     mut second := noise.Handshake.answer(.IK, made(2), &Same(4), psks = [noise.Psk(2)])
-    _ = second.read!(&first.write!()).expect("the first message")
+    _ = second.read(&first.write()).expect("the first message")
     (first, second)
 }
 test "a shared key for each client" {
@@ -153,11 +153,11 @@ test "a shared key for each client" {
     testing.panics(() {
         (_, side) := client()
         mut early := side
-        _ = early.write!()
-    }) == Some("the shared key of place 2 is still missing: `share!` gives it")
-    second.share!(2, shared(7)?)
-    first.read!(&second.write!()) == Ok([])
-    second.finish!() is Some(_)
+        _ = early.write()
+    }) == Some("the shared key of place 2 is still missing: `share` gives it")
+    second.share(2, shared(7)?)
+    first.read(&second.write()) == Ok([])
+    second.finish() is Some(_)
 }
 test "shared keys at places that do not exist" {
     start := (psks: () -> List(noise.Psk)) -> Option(str) {
@@ -170,13 +170,13 @@ test "shared keys at places that do not exist" {
     testing.panics(() { _ = noise.Handshake.nn([], &Same(3)) }) is Some(_)
     testing.panics(() {
         mut one := noise.Handshake.xx(made(1), &Same(3), psks = [noise.Psk(3)])
-        one.share!(0, shared(1).expect("32"))
+        one.share(0, shared(1).expect("32"))
     }) is Some(_)
 }
 test "a shared key that does not show" {
     sent := testing.secret(32, (secret) {
         mut first := noise.Handshake.nn([noise.Psk(0, keys.Key.from(secret))], &Same(3))
-        first.write!(&[1, 2, 3])
+        first.write(&[1, 2, 3])
     })
     sent.len() == 32 + 19
 }

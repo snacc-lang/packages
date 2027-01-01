@@ -15,49 +15,49 @@ pub short := (first: u8) -> int {
 // A text with its head.
 pub chars := (out: &mut List(u8), value: &str) {
     n := value.len()
-    if n < 32 { out.push!(u8(0xA0 + n)) } else { sized(out, 0xD9, n) }
-    out.push_str!(value)
+    if n < 32 { out.push(u8(0xA0 + n)) } else { sized(out, 0xD9, n) }
+    out.push_str(value)
 }
 // Bytes with their head.
 pub data := (out: &mut List(u8), value: &List(u8)) {
     sized(out, 0xC4, value.len())
-    out.extend!(value)
+    out.extend(value)
 }
 // An item that holds no other ones, or the head of one that does.
 pub put := (out: &mut List(u8), head: &Head) {
     head is {
-        Nil => out.push!(0xC0)
-        Flag(b) => out.push!({ b => 0xC3, 0xC2 })
+        Nil => out.push(0xC0)
+        Flag(b) => out.push({ b => 0xC3, 0xC2 })
         Signed(n) => {
             if n >= 0 { unsigned(out, u64(n)) } else { negative(out, n) }
         }
         Unsigned(n) => unsigned(out, n)
         Double(x) => {
-            out.push!(0xCB)
+            out.push(0xCB)
             binary.push(out, x.bits(), binary.Big)
         }
         Single(x) => {
-            out.push!(0xCA)
+            out.push(0xCA)
             binary.push(out, x.bits(), binary.Big)
         }
         Items(n) => {
-            if n < 16 { out.push!(u8(0x90 + n)) } else { counted(out, 0xDC, n) }
+            if n < 16 { out.push(u8(0x90 + n)) } else { counted(out, 0xDC, n) }
         }
         Entries(n) => {
-            if n < 16 { out.push!(u8(0x80 + n)) } else { counted(out, 0xDE, n) }
+            if n < 16 { out.push(u8(0x80 + n)) } else { counted(out, 0xDE, n) }
         }
         Ext(kind, bytes) => {
             n := bytes.len()
             n is {
-                1 => out.push!(0xD4)
-                2 => out.push!(0xD5)
-                4 => out.push!(0xD6)
-                8 => out.push!(0xD7)
-                16 => out.push!(0xD8)
+                1 => out.push(0xD4)
+                2 => out.push(0xD5)
+                4 => out.push(0xD6)
+                8 => out.push(0xD7)
+                16 => out.push(0xD8)
                 _ => sized(out, 0xC7, n)
             }
-            out.push!(u8.truncate(kind))
-            out.extend!(bytes)
+            out.push(u8.truncate(kind))
+            out.extend(bytes)
         }
         Chars(value) => chars(out, value)
         Octets(value) => data(out, value)
@@ -134,43 +134,43 @@ extension := (src: &List(u8), at: &mut int, n: int) -> Result(Head, problem.Prob
 }
 unsigned := (out: &mut List(u8), n: u64) {
     if n < 0x80 {
-        out.push!(u8(n))
+        out.push(u8(n))
     } else if n < 0x100 {
-        out.push!(0xCC)
-        out.push!(u8(n))
+        out.push(0xCC)
+        out.push(u8(n))
     } else if n < 0x1_0000 {
-        out.push!(0xCD)
+        out.push(0xCD)
         binary.push(out, u16(n), binary.Big)
     } else if n < 0x1_0000_0000 {
-        out.push!(0xCE)
+        out.push(0xCE)
         binary.push(out, u32(n), binary.Big)
     } else {
-        out.push!(0xCF)
+        out.push(0xCF)
         binary.push(out, n, binary.Big)
     }
 }
 negative := (out: &mut List(u8), n: int) {
     if n >= -32 {
-        out.push!(u8.truncate(n))
+        out.push(u8.truncate(n))
     } else if n >= -128 {
-        out.push!(0xD0)
-        out.push!(u8.truncate(n))
+        out.push(0xD0)
+        out.push(u8.truncate(n))
     } else if n >= -0x8000 {
-        out.push!(0xD1)
+        out.push(0xD1)
         binary.push(out, i16(n), binary.Big)
     } else if n >= -0x8000_0000 {
-        out.push!(0xD2)
+        out.push(0xD2)
         binary.push(out, i32(n), binary.Big)
     } else {
-        out.push!(0xD3)
+        out.push(0xD3)
         binary.push(out, n, binary.Big)
     }
 }
 // A length of 1, 2 or 4 bytes behind `first`, `first + 1` or `first + 2`.
 sized := (out: &mut List(u8), first: int, n: int) {
     if n < 0x100 {
-        out.push!(u8(first))
-        out.push!(u8(n))
+        out.push(u8(first))
+        out.push(u8(n))
     } else {
         counted(out, first + 1, n)
     }
@@ -178,10 +178,10 @@ sized := (out: &mut List(u8), first: int, n: int) {
 // A length of 2 or 4 bytes.
 counted := (out: &mut List(u8), first: int, n: int) {
     if n < 0x1_0000 {
-        out.push!(u8(first))
+        out.push(u8(first))
         binary.push(out, u16(n), binary.Big)
     } else {
-        out.push!(u8(first + 1))
+        out.push(u8(first + 1))
         binary.push(out, u32(n), binary.Big)
     }
 }

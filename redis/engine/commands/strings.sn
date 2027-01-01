@@ -21,20 +21,20 @@ pub set(V) := (key: str, value: V, ttl: Option(int) = None) -> call.Command(()) 
 // Only where there is no value: False when there is one. A lock is this with a `ttl`.
 pub setnx(V) := (key: str, value: V, ttl: Option(int) = None) -> call.Command(bool) {
     mut args := stored(key, &value, ttl)
-    args.add!(&"NX")
+    args.add(&"NX")
     call.made(args)
 }
 // Only where there is a value already: False when there is none.
 pub setxx(V) := (key: str, value: V, ttl: Option(int) = None) -> call.Command(bool) {
     mut args := stored(key, &value, ttl)
-    args.add!(&"XX")
+    args.add(&"XX")
     call.made(args)
 }
 stored(V) := (key: str, value: &V, ttl: Option(int)) -> encode.Args {
     mut args := encode.Args.new()
-    args.add!(&("SET", key))
-    args.add!(value)
-    if ttl is Some(duration) { args.add!(&("PX", millis(duration))) }
+    args.add(&("SET", key))
+    args.add(value)
+    if ttl is Some(duration) { args.add(&("PX", millis(duration))) }
     args
 }
 pub getdel(V) := (key: str) -> call.Command(Option(V)) { call.command(("GETDEL", key)) }

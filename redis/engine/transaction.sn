@@ -21,73 +21,73 @@ pub Transaction(S: tls.Transport = link.Link) := priv (
     watching: bool
 ) {
     // Runs a command now, before the transaction: to read what it is decided by.
-    pub run!(R) := (&mut self, command: call.Command(R)) -> Result(R, errors.Error) {
+    pub run(R) := (&mut self, command: call.Command(R)) -> Result(R, errors.Error) {
         Some(found) := replace(&mut self.held, None) else => return Err(over())
         mut held := { found }
-        got := held.ask!(&command)
+        got := held.ask(&command)
         self.held = Some(held)
         connection.read(&got?, command.name())
     }
-    // Adds a command to the transaction. Nothing is sent before `commit!`.
-    pub add!(R) := (&mut self, command: call.Command(R)) -> pipeline.Place(R) {
-        self.batch.add!(&command)
+    // Adds a command to the transaction. Nothing is sent before `commit`.
+    pub add(R) := (&mut self, command: call.Command(R)) -> pipeline.Place(R) {
+        self.batch.add(&command)
     }
     // Runs what was added, all of it or none. `Conflict` says that a watched key changed, and one
     // that is `Partial` that some command failed and the others ran.
-    pub commit! := (&mut self) -> Result(pipeline.Answers, errors.Error) {
+    pub commit := (&mut self) -> Result(pipeline.Answers, errors.Error) {
         self.batch.refused is Some(why) => Err(errors.Usage(why))
         Some(found) := replace(&mut self.held, None) else => return Err(over())
         mut held := { found }
         batch := replace(&mut self.batch, pipeline.Batch())
-        got := held.execute!(&batch)
+        got := held.execute(&batch)
         self.db.give(held)
         out := pipeline.answers(got?, batch.names.copy())
         out.check()?
         Ok(out)
     }
     // Forgets what was added and what was watched.
-    pub rollback! := (&mut self) -> Result((), errors.Error) {
+    pub rollback := (&mut self) -> Result((), errors.Error) {
         Some(found) := replace(&mut self.held, None) else => return Err(over())
         mut held := { found }
-        out := { self.watching => held.unwatch!(), Ok(()) }
+        out := { self.watching => held.unwatch(), Ok(()) }
         self.db.give(held)
         out
     }
-    pub drop! := (&mut self) {
+    pub drop := (&mut self) {
         if self.held is Some(_) {
             // A connection on which this fails says so itself, and watches nothing anymore.
-            _ = self.rollback!()
+            _ = self.rollback()
         }
     }
 }
 over := () -> errors.Error { errors.Usage("this transaction is over already") }
 
 wire.Wire(S: tls.Transport) {
-    unwatch! := (&mut self) -> Result((), errors.Error) {
+    unwatch := (&mut self) -> Result((), errors.Error) {
         mut args := encode.Args.new()
-        args.add!(&"UNWATCH")
-        got := self.ask_args!(&args)?
+        args.add(&"UNWATCH")
+        got := self.ask_args(&args)?
         got is Failed(line) => {
-            self.spoil!(&"`UNWATCH` was refused")
+            self.spoil(&"`UNWATCH` was refused")
             Err(errors.refusal(&line))
         }
         Ok(())
     }
-    execute! := (&mut self, batch: &pipeline.Batch) -> Result(List(value.Value), errors.Error) {
+    execute := (&mut self, batch: &pipeline.Batch) -> Result(List(value.Value), errors.Error) {
         mut out: List(u8) = []
         mut multi := encode.Args.new()
-        multi.add!(&"MULTI")
+        multi.add(&"MULTI")
         multi.put(&mut out)
         mut ends: List(int) = [out.len()]
-        for end in &batch.ends { ends.push!(out.len() + end) }
-        out.extend!(&batch.bytes)
+        for end in &batch.ends { ends.push(out.len() + end) }
+        out.extend(&batch.bytes)
         mut exec := encode.Args.new()
-        exec.add!(&"EXEC")
+        exec.add(&"EXEC")
         exec.put(&mut out)
-        ends.push!(out.len())
+        ends.push(out.len())
         names: List(str) = List.repeat("EXEC", ends.len())
-        mut replies := self.trade!(&out, &ends, &names, "EXEC")?
-        Some(done) := replies.pop!() else => return Err(self.refuse!("`EXEC` was not answered"))
+        mut replies := self.trade(&out, &ends, &names, "EXEC")?
+        Some(done) := replies.pop() else => return Err(self.refuse("`EXEC` was not answered"))
         // The answer to `MULTI`, then one for each command: `QUEUED`, or why it cannot be.
         mut first: Option(errors.Error) = None
         for got in &replies {
@@ -97,13 +97,13 @@ wire.Wire(S: tls.Transport) {
         { done } is {
             Array(all) => {
                 if all.len() != batch.names.len() {
-                    return Err(self.refuse!("`EXEC` gave {all.len()} answers"))
+                    return Err(self.refuse("`EXEC` gave {all.len()} answers"))
                 }
                 Ok(all)
             }
             Null => Err(errors.Conflict)
             Failed(line) => Err(errors.refusal(&line))
-            _ => Err(self.refuse!("`EXEC` gave no list"))
+            _ => Err(self.refuse("`EXEC` gave no list"))
         }
     }
 }
@@ -115,9 +115,9 @@ pub(engine) new(S: tls.Transport) := (
     mut held := db.checkout()?
     if watch.len() > 0 {
         mut args := encode.Args.new()
-        args.add!(&"WATCH")
-        args.add!(watch)
-        got := held.ask_args!(&args)
+        args.add(&"WATCH")
+        args.add(watch)
+        got := held.ask_args(&args)
         if got is Ok(Failed(line)) {
             db.give(held)
             return Err(errors.refusal(&line))

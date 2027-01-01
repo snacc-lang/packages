@@ -11,31 +11,31 @@ use std.numbers
 // What goes on from one block to the next.
 State := (from: pace.Pace, run: int) {
     // The first coefficient.
-    first! := (
+    first := (
         &mut self
         scan: &frame.Scan
         dc: &huffman.Table
         part: &mut frame.Component
         at: int
     ) -> Option(str) {
-        size := self.from.data.symbol!(dc) is {
+        size := self.from.data.symbol(dc) is {
             Some(size) => size
             None => return Some("a code")
         }
         size > 15 => Some("the size of a difference")
-        part.last = (part.last + self.from.data.signed!(size)) % 65_536
+        part.last = (part.last + self.from.data.signed(size)) % 65_536
         part.coefficients[at] = coefficient(part.last * bits.shl(1, scan.low))
         None
     }
 
     // One more bit of it.
-    again! := (&mut self, scan: &frame.Scan, part: &mut frame.Component, at: int) {
-        if self.from.data.take!(1) == 0 { return }
+    again := (&mut self, scan: &frame.Scan, part: &mut frame.Component, at: int) {
+        if self.from.data.take(1) == 0 { return }
         part.coefficients[at] = coefficient(int(part.coefficients[at]) + bits.shl(1, scan.low))
     }
 
     // A band of the others, the first time.
-    band! := (
+    band := (
         &mut self
         scan: &frame.Scan
         ac: &huffman.Table
@@ -48,7 +48,7 @@ State := (from: pace.Pace, run: int) {
         }
         mut k := scan.from
         while k <= scan.to {
-            found := self.from.data.symbol!(ac) is {
+            found := self.from.data.symbol(ac) is {
                 Some(found) => found
                 None => return Some("a code")
             }
@@ -57,7 +57,7 @@ State := (from: pace.Pace, run: int) {
             if size == 0 {
                 if zeros < 15 {
                     // So many blocks, this one among them, have nothing more.
-                    self.run = bits.shl(1, zeros) + self.from.data.take!(zeros) - 1
+                    self.run = bits.shl(1, zeros) + self.from.data.take(zeros) - 1
                     break
                 }
                 k += 16
@@ -65,7 +65,7 @@ State := (from: pace.Pace, run: int) {
             }
             k += zeros
             if k > scan.to { return Some("a run past the end of a band") }
-            value := self.from.data.signed!(size) * bits.shl(1, scan.low)
+            value := self.from.data.signed(size) * bits.shl(1, scan.low)
             part.coefficients[at + int(format.zigzag[k])] = coefficient(value)
             k += 1
         }
@@ -73,8 +73,8 @@ State := (from: pace.Pace, run: int) {
     }
 
     // One more bit for a coefficient that already is not 0.
-    sharpen! := (&mut self, part: &mut frame.Component, at: int, step: int) {
-        if self.from.data.take!(1) == 0 { return }
+    sharpen := (&mut self, part: &mut frame.Component, at: int, step: int) {
+        if self.from.data.take(1) == 0 { return }
         value := int(part.coefficients[at])
         magnitude := { value < 0 => -value, value }
         if bits.and(magnitude, step) != 0 { return }
@@ -82,7 +82,7 @@ State := (from: pace.Pace, run: int) {
     }
 
     // A band of the others, one bit more.
-    refine! := (
+    refine := (
         &mut self
         scan: &frame.Scan
         ac: &huffman.Table
@@ -97,7 +97,7 @@ State := (from: pace.Pace, run: int) {
         mut rest := bits.and(order.seen(&part.coefficients, at), band)
         if self.run == 0 {
             while k <= scan.to {
-                found := self.from.data.symbol!(ac) is {
+                found := self.from.data.symbol(ac) is {
                     Some(found) => found
                     None => return Some("a code")
                 }
@@ -106,9 +106,9 @@ State := (from: pace.Pace, run: int) {
                 mut value := 0
                 if size != 0 {
                     if size != 1 { return Some("a refinement of more than one bit") }
-                    value = { self.from.data.take!(1) == 1 => step, -step }
+                    value = { self.from.data.take(1) == 1 => step, -step }
                 } else if zeros != 15 {
-                    self.run = bits.shl(1, zeros) + self.from.data.take!(zeros)
+                    self.run = bits.shl(1, zeros) + self.from.data.take(zeros)
                     break
                 }
                 // Past `zeros` coefficients that are 0, sharpening all others on the way.
@@ -121,7 +121,7 @@ State := (from: pace.Pace, run: int) {
                     zeros -= next - k
                     k = next
                     if k > scan.to { break }
-                    self.sharpen!(part, at + int(format.zigzag[k]), step)
+                    self.sharpen(part, at + int(format.zigzag[k]), step)
                     rest = bits.and(rest, rest -% 1)
                     k += 1
                 }
@@ -134,7 +134,7 @@ State := (from: pace.Pace, run: int) {
         }
         if self.run > 0 {
             while rest != 0 {
-                self.sharpen!(part, at + int(format.zigzag[numbers.trailing_zeros(rest)]), step)
+                self.sharpen(part, at + int(format.zigzag[numbers.trailing_zeros(rest)]), step)
                 rest = bits.and(rest, rest -% 1)
             }
             self.run -= 1
@@ -142,7 +142,7 @@ State := (from: pace.Pace, run: int) {
         None
     }
 
-    block! := (
+    block := (
         &mut self
         tables: &frame.Tables
         scan: &frame.Scan
@@ -153,15 +153,15 @@ State := (from: pace.Pace, run: int) {
         // The tables that a scan needs were looked for before it began.
         if scan.from == 0 {
             if scan.high > 0 {
-                self.again!(scan, part, at)
+                self.again(scan, part, at)
                 return None
             }
             Some(dc) := &tables.dc[member.dc] else => return Some("a table")
-            return self.first!(scan, dc, part, at)
+            return self.first(scan, dc, part, at)
         }
         Some(ac) := &tables.ac[member.ac] else => return Some("a table")
-        scan.high == 0 => self.band!(scan, ac, part, at)
-        self.refine!(scan, ac, part, at)
+        scan.high == 0 => self.band(scan, ac, part, at)
+        self.refine(scan, ac, part, at)
     }
 }
 
@@ -184,7 +184,7 @@ pub decode := (
     for member in &scan.members { of.parts[member.part].last = 0 }
     for row in 0..down {
         for column in 0..across {
-            if state.from.unit!()? {
+            if state.from.unit()? {
                 state.run = 0
                 for member in &scan.members { of.parts[member.part].last = 0 }
             }
@@ -194,7 +194,7 @@ pub decode := (
                 for j in 0..high {
                     for i in 0..wide {
                         to := ((row * high + j) * part.wide + column * wide + i) * 64
-                        if state.block!(tables, scan, member, part, to) is Some(what) {
+                        if state.block(tables, scan, member, part, to) is Some(what) {
                             return Err(state.from.fault("{what} that the data cannot have"))
                         }
                     }
@@ -202,5 +202,5 @@ pub decode := (
             }
         }
     }
-    state.from.finish!()
+    state.from.finish()
 }

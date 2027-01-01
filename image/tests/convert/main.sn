@@ -11,14 +11,14 @@ use std.lists
 Raw := (width: int, height: int, channels: int, depth: int, data: List(u8)) {
     made(P) := (&self, by: (int) -> P) -> image.Picture(P) {
         mut out: List(P) = []
-        for i in 0..self.width * self.height { out.push!(by(i)) }
+        for i in 0..self.width * self.height { out.push(by(i)) }
         image.Picture(self.width, self.height, out)
     }
 }
 
 word := (out: &mut List(u8), v: u16) {
-    out.push!(u8.truncate(u32(v) / 256))
-    out.push!(u8.truncate(v))
+    out.push(u8.truncate(u32(v) / 256))
+    out.push(u8.truncate(v))
 }
 
 // The pixels of a picture as 16-bit RGBA.
@@ -51,7 +51,7 @@ decode := (src: &List(u8)) -> Result(List(u8), str) {
     all: image.Animation(image.Rgba(u16)) = image.parse_frames(src).map_err((why) { why.str() })?
     first := &all.frames[0].picture
     mut out: List(u8) = []
-    out.push_str!("{first.width} {first.height} {all.frames.len()}\n")
+    out.push_str("{first.width} {first.height} {all.frames.len()}\n")
     for frame in &all.frames { words(&mut out, &frame.picture) }
     Ok(out)
 }
@@ -94,7 +94,7 @@ unraw := (src: &List(u8)) -> Raw {
     mut numbers: List(int) = [0]
     while src[at] != '\n' {
         if src[at] == ' ' {
-            numbers.push!(0)
+            numbers.push(0)
         } else {
             numbers[numbers.len() - 1] = numbers[numbers.len() - 1] * 10 + int(src[at] - '0')
         }

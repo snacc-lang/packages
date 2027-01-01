@@ -35,23 +35,23 @@ pub Window := (
         None
     }
     // Takes more bytes of the document; none of them say that it ends.
-    pub push! := (&mut self, piece: &List(u8)) {
+    pub push := (&mut self, piece: &List(u8)) {
         if piece.len() == 0 { self.ended = True }
         if self.bad is Some(_) { return }
         if self.form == Unknown {
-            self.pending.extend!(piece)
+            self.pending.extend(piece)
             if self.pending.len() < 4 and not self.ended { return }
-            start := self.sniff!()
+            start := self.sniff()
             mut first: List(u8) = []
-            first.extend_slice!(&self.pending, start, self.pending.len())
+            first.extend_slice(&self.pending, start, self.pending.len())
             self.pending = []
-            self.decode!(&first)
+            self.decode(&first)
         } else if self.pending.len() > 0 {
             mut both := replace(&mut self.pending, [])
-            both.extend!(piece)
-            self.decode!(&both)
+            both.extend(piece)
+            self.decode(&both)
         } else {
-            self.decode!(piece)
+            self.decode(piece)
         }
         if self.ended and self.pending.len() > 0 and self.bad is None {
             self.bad = Some({
@@ -61,7 +61,7 @@ pub Window := (
         }
     }
     // The encoding by the first bytes, and how many of them are a mark.
-    sniff! := (&mut self) -> int {
+    sniff := (&mut self) -> int {
         first := &self.pending
         size := first.len()
         if size >= 3 and first[0] == 0xEF and first[1] == 0xBB and first[2] == 0xBF {
@@ -90,15 +90,15 @@ pub Window := (
         }
         0
     }
-    decode! := (&mut self, piece: &List(u8)) {
+    decode := (&mut self, piece: &List(u8)) {
         self.form is Utf16(big, _) => {
-            self.widened!(piece, big)
+            self.widened(piece, big)
             return
         }
-        self.narrow!(piece)
+        self.narrow(piece)
     }
     // UTF-16 into UTF-8, and then the same checks as for that.
-    widened! := (&mut self, piece: &List(u8), big: bool) {
+    widened := (&mut self, piece: &List(u8), big: bool) {
         mut out: List(u8) = []
         mut at := 0
         mut broken := False
@@ -119,20 +119,20 @@ pub Window := (
                 code = 0x10000 + (code - 0xD800) * 1024 + low - 0xDC00
                 size = 4
             }
-            if not out.push_rune!(code) { panic("a code point of UTF-16 is one of Unicode") }
+            if not out.push_rune(code) { panic("a code point of UTF-16 is one of Unicode") }
             at += size
         }
         left: List(u8) = []
         mut rest := left
-        rest.extend_slice!(piece, at, piece.len())
-        self.narrow!(&out)
+        rest.extend_slice(piece, at, piece.len())
+        self.narrow(&out)
         self.pending = rest
         if broken and self.bad is None { self.bad = Some(errors.Problem.BadUtf16) }
     }
     // Checks UTF-8 and the characters, and makes `\r\n` and `\r` into `\n`.
-    narrow! := (&mut self, piece: &List(u8)) {
+    narrow := (&mut self, piece: &List(u8)) {
         size := piece.len()
-        self.held.reserve!(size)
+        self.held.reserve(size)
         mut from := 0
         mut at := 0
         if self.returned and size > 0 {
@@ -144,21 +144,21 @@ pub Window := (
             if at >= size { break }
             c := piece[at]
             if c == '\r' {
-                self.held.extend_slice!(piece, from, at)
-                self.held.push!('\n')
+                self.held.extend_slice(piece, from, at)
+                self.held.push('\n')
                 at += 1
                 if at == size { self.returned = True } else if piece[at] == '\n' { at += 1 }
                 from = at
                 continue
             }
             if c < 0x20 {
-                self.held.extend_slice!(piece, from, at)
+                self.held.extend_slice(piece, from, at)
                 self.bad = Some(errors.Problem.Forbidden(int(c)))
                 return
             }
             need := { c >= 0xF0 => 4, c >= 0xE0 => 3, 2 }
             if c < 0xC2 or c >= 0xF5 {
-                self.held.extend_slice!(piece, from, at)
+                self.held.extend_slice(piece, from, at)
                 self.bad = Some(errors.Problem.BadUtf8)
                 return
             }
@@ -171,11 +171,11 @@ pub Window := (
                 got += 1
             }
             if got < need {
-                self.held.extend_slice!(piece, from, at)
+                self.held.extend_slice(piece, from, at)
                 // Cut by the end of this piece: the rest may follow.
                 if at + got == size {
                     self.pending = []
-                    self.pending.extend_slice!(piece, at, size)
+                    self.pending.extend_slice(piece, at, size)
                 } else {
                     self.bad = Some(errors.Problem.BadUtf8)
                 }
@@ -183,35 +183,35 @@ pub Window := (
             }
             short := (need == 3 and code < 0x800) or (need == 4 and code < 0x10000)
             if short or code > 0x10FFFF or (code >= 0xD800 and code <= 0xDFFF) {
-                self.held.extend_slice!(piece, from, at)
+                self.held.extend_slice(piece, from, at)
                 self.bad = Some(errors.Problem.BadUtf8)
                 return
             }
             if not chars.is_char(code) {
-                self.held.extend_slice!(piece, from, at)
+                self.held.extend_slice(piece, from, at)
                 self.bad = Some(errors.Problem.Forbidden(code))
                 return
             }
             at += need
         }
-        self.held.extend_slice!(piece, from, size)
+        self.held.extend_slice(piece, from, size)
     }
 
     // Lets go of what is behind `at`, once it is much.
-    pub compact! := (&mut self) {
+    pub compact := (&mut self) {
         if self.at < 64 * 1024 or self.at * 2 < self.held.len() { return }
-        (line, column) := self.position!(self.at)
+        (line, column) := self.position(self.at)
         self.line = line
         self.column = column
         mut kept: List(u8) = []
-        kept.extend_slice!(&self.held, self.at, self.held.len())
+        kept.extend_slice(&self.held, self.at, self.held.len())
         self.held = kept
         self.gone += self.at
         self.at = 0
         self.counted = (at = 0, line = line, column = column)
     }
     // The line and column of the byte at `to`, counted on from the last one that was asked for.
-    pub position! := (&mut self, to: int) -> (int, int) {
+    pub position := (&mut self, to: int) -> (int, int) {
         if to < self.counted.at { self.counted = (at = 0, line = self.line, column = self.column) }
         mut line := self.counted.line
         mut column := self.counted.column
@@ -230,9 +230,9 @@ pub Window := (
         (line, column)
     }
     // The error for a fault at a byte of what is held, with its line.
-    pub error! := (&mut self, at: int, problem: errors.Problem, path: str = "") -> errors.Error {
+    pub error := (&mut self, at: int, problem: errors.Problem, path: str = "") -> errors.Error {
         to := numbers.min(at, self.held.len())
-        (line, column) := self.position!(to)
+        (line, column) := self.position(to)
         mut start := to
         while start > 0 and self.held[start - 1] != '\n' and to - start < 60 { start -= 1 }
         while start < to and self.held[start] >= 0x80 and self.held[start] < 0xC0 { start += 1 }

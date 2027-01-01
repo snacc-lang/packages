@@ -140,7 +140,7 @@ pub read := (
         trail.aliased -= 1
         return Ok(out)
     }
-    trail.enter!(node.start, walk.size(node))?
+    trail.enter(node.start, walk.size(node))?
     fitting(node)?
     out: Value = {
         node.kind is {
@@ -154,24 +154,24 @@ pub read := (
             }
             Sequence(items, _) => {
                 mut list: List(Value) = []
-                for item in items { list.push!(read(all, item, trail)?) }
+                for item in items { list.push(read(all, item, trail)?) }
                 Array(list)
             }
             Mapping(_, _) => {
                 mut map: maps.Map(Value, Value) = maps.Map.new()
-                for pair in &trail.pairs!(all, at)? {
+                for pair in &trail.pairs(all, at)? {
                     if pair.through { trail.aliased += 1 }
                     key := read(all, pair.key, trail)?
                     one := read(all, pair.value, trail)?
                     if pair.through { trail.aliased -= 1 }
-                    map.set!(&key, one)
+                    map.set(&key, one)
                 }
                 Object(map)
             }
             Alias(_, _) => panic("an alias was followed")
         }
     }
-    trail.leave!()
+    trail.leave()
     node.tag is Some(tag) and not known(tag) => Ok(Tagged(tag.copy(), out))
     Ok(out)
 }

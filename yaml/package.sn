@@ -74,7 +74,7 @@ pub parse_all(T) := (
     mut out: List(T) = []
     for i in 0..tree.documents.len() {
         typed.read(&tree.all, tree.documents[i].root, &mut trail) is {
-            Ok(one) => out.push!(one)
+            Ok(one) => out.push(one)
             Err(fault) => return Err(fault.in_item(i).placed(src))
         }
     }
@@ -90,7 +90,7 @@ pub print(T) := (value: &T, depth: int = 128) -> Result(str, PrintError) {
 // The documents of a stream, with `---` between them.
 pub print_all(T) := (values: &List(T), depth: int = 128) -> Result(str, PrintError) {
     mut parts: List(str) = []
-    for one in values { parts.push!(print(one, depth)?) }
+    for one in values { parts.push(print(one, depth)?) }
     Ok(parts.join("---\n"))
 }
 // Any value as one of YAML.

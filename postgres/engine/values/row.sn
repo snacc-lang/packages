@@ -27,7 +27,7 @@ pub plan(R) := (columns: &List(statements.Column)) -> Result(Plan(R), str) {
         mut by_name := False
         for f in @v.fields {
             if @(f.name == "") {
-                out.push!(number)
+                out.push(number)
             } else {
                 by_name = True
                 name := @record.name(f.attr(), f.name)
@@ -47,7 +47,7 @@ pub plan(R) := (columns: &List(statements.Column)) -> Result(Plan(R), str) {
                         "no column for the field `{name}` of {R.name}; the columns are {names.join(", ")}"
                     )
                 }
-                out.push!(found)
+                out.push(found)
             }
             number += 1
         }

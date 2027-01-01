@@ -86,25 +86,25 @@ test "samples of cacophony and snow" {
         for i in 0..steps {
             (payload, wire) := (bytes(&one.messages[i][0]), bytes(&one.messages[i][1]))
             if i % 2 == 0 {
-                first.write!(&payload) == wire
-                second.read!(&wire) == Ok(payload)
+                first.write(&payload) == wire
+                second.read(&wire) == Ok(payload)
             } else {
-                second.write!(&payload) == wire
-                first.read!(&wire) == Ok(payload)
+                second.write(&payload) == wire
+                first.read(&wire) == Ok(payload)
             }
         }
-        mut a := first.finish!()?
-        mut b := second.finish!()?
+        mut a := first.finish()?
+        mut b := second.finish()?
         a.hash == b.hash
         if one.hash != "" { a.hash == bytes(&one.hash) }
         for i in steps..one.messages.len() {
             (payload, wire) := (bytes(&one.messages[i][0]), bytes(&one.messages[i][1]))
             if i % 2 == 0 {
-                a.sender.seal!(&payload) == wire
-                b.receiver.open!(&wire) == Ok(payload)
+                a.sender.seal(&payload) == wire
+                b.receiver.open(&wire) == Ok(payload)
             } else {
-                b.sender.seal!(&payload) == wire
-                a.receiver.open!(&wire) == Ok(payload)
+                b.sender.seal(&payload) == wire
+                a.receiver.open(&wire) == Ok(payload)
             }
         }
     }

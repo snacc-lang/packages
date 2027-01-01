@@ -23,7 +23,7 @@ main := (sys: System) -> Result {
 
     mut tx := db.begin()?
     _ = db.exec("update person set nick = $2 where id = $1", &(1, "al"))?
-    tx.commit!()?
+    tx.commit()?
     Ok(())
 }
 ```
@@ -39,7 +39,7 @@ main := (sys: System) -> Result {
 | `rows(sql, params)` | one by one as they come: `for row in rows { person := row? }` |
 | `run(script)` | several statements, no values |
 | `prepare(sql)`, `postgres.query(sql)` | a statement that is kept, or typed |
-| `pipeline()` | `add!`, then `run!` or `send!` |
+| `pipeline()` | `add`, then `run` or `send` |
 | `begin(isolation, write)` | a transaction; inside of one, a savepoint |
 | `copy_in(sql, &reader)`, `copy_out(sql, &writer)` | `copy` as a stream |
 | `listen`, `notify`, `notification(wait)` | notifications |
@@ -70,7 +70,7 @@ Parameters are one value or a tuple, by place: `&7`, `&(7, "a")`. A row is a val
 - **TLS is on, and the certificate is checked.** Give the client the roots that vouch for the server. `tls = .Off` (`sslmode=disable`) turns TLS off; there is no mode that encrypts without checking.
 - **Passwords go by SCRAM-SHA-256**, bound to the certificate where the server offers it. MD5 is refused, and so is a server that asks for the password as it is unless you say `cleartext = True`.
 - **One call at a time.** While rows are read or a pipeline is answered, another call is `Error.Busy`.
-- **A transaction that is dropped is rolled back.** Commit with `commit!`.
+- **A transaction that is dropped is rolled back.** Commit with `commit`.
 - **Nothing reconnects by itself.** After a broken connection every call says so. A pool throws it away and makes a new one.
 - **A pool keeps what a session set.** `set` and `listen` stay for whoever comes next.
 - **Every wait has an end,** 30 seconds unless `timeout` says otherwise. The server is then told to cancel.

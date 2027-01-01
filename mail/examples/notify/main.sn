@@ -30,7 +30,7 @@ main := (sys: System) -> Result {
     roots := x509.Roots.system(&sys.fs)?
     client := mail.Client(&sys.net, &sys.random, &sys.clock, roots = Some(&roots))
     mut server := client.connect(address)?
-    receipt := server.send!(&it.outgoing(&sys.random, &sys.clock)?)?
+    receipt := server.send(&it.outgoing(&sys.random, &sys.clock)?)?
     sys.stdout.print("sent: {receipt.reply}")
     server.close()?
     Ok(())

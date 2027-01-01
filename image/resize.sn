@@ -62,25 +62,25 @@ weights := (from: int, to: int, filter: Filter) -> resample.Weights {
         for at in low..high {
             w := filter.weight((f64(at) + 0.5 - middle) / stretch)
             sum += w
-            out.all.push!(f32(w))
+            out.all.push(f32(w))
         }
         if sum != 0.0 {
             for at in begin..out.all.len() { out.all[at] = f32(f64(out.all[at]) / sum) }
         }
-        out.first.push!(low)
-        out.start.push!(out.all.len())
+        out.first.push(low)
+        out.start.push(out.all.len())
     }
     out
 }
 
 nearest(P) := (from: &Picture(P), width: int, height: int) -> Picture(P) {
     mut out: List(P) = []
-    out.reserve!(width * height)
+    out.reserve(width * height)
     mut columns: List(int) = []
-    for x in 0..width { columns.push!((2 * x + 1) * from.width / (2 * width)) }
+    for x in 0..width { columns.push((2 * x + 1) * from.width / (2 * width)) }
     for y in 0..height {
         row := (2 * y + 1) * from.height / (2 * height) * from.width
-        for x in &columns { out.push!(from.pixels[row + x].copy()) }
+        for x in &columns { out.push(from.pixels[row + x].copy()) }
     }
     Picture(width, height, out)
 }

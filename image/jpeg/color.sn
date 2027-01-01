@@ -22,9 +22,9 @@ pub widened := (
     if not smooth {
         line := y / down * (plane.wide * 8)
         if across == 1 {
-            out.clear!()
-            out.extend_slice!(&plane.samples, line, line + width)
-            for _ in width..room { out.push!(0) }
+            out.clear()
+            out.extend_slice(&plane.samples, line, line + width)
+            for _ in width..room { out.push(0) }
             return
         }
         for x in 0..width {

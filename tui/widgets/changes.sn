@@ -10,7 +10,7 @@ Change := (from: int, gone: str, new: str, before: int, after: int)
 // `at` is how many of them are in the text now. Those behind were taken back.
 pub(widgets) Changes := (all: List(Change) = [], at: int = 0) {
     // One text became another.
-    pub(widgets) note! := (&mut self, old: &str, new: &str, before: int, after: int) {
+    pub(widgets) note := (&mut self, old: &str, new: &str, before: int, after: int) {
         most := numbers.min(old.len(), new.len())
         mut from := 0
         while from < most and old[from] == new[from] { from += 1 }
@@ -39,11 +39,11 @@ pub(widgets) Changes := (all: List(Change) = [], at: int = 0) {
                 return
             }
         }
-        self.all.push!(one)
+        self.all.push(one)
         self.at += 1
     }
     // The text and the cursor one change `back`, or one on.
-    pub(widgets) step! := (&mut self, text: &str, back: bool) -> Option((str, int)) {
+    pub(widgets) step := (&mut self, text: &str, back: bool) -> Option((str, int)) {
         i := { back => self.at - 1, self.at }
         one := self.all.get(i)?
         (gone, new, at) := {

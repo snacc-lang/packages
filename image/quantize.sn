@@ -61,8 +61,8 @@ pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
         seen.find(&id) is {
             Some(at) => all[seen.values()[at]].count += 1
             None => {
-                seen.set!(id, all.len())
-                all.push!(Entry(c, 1))
+                seen.set(id, all.len())
+                all.push(Entry(c, 1))
             }
         }
     }
@@ -79,7 +79,7 @@ pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
         range := boxes[pick].copy()
         mut part := all.slice(range.from, range.to)
         which := split.which
-        part.sort_on!((e) { channel(&e.color, which) })
+        part.sort_on((e) { channel(&e.color, which) })
         mut total := 0
         for e in &part { total += e.count }
         mut before := 0
@@ -91,18 +91,18 @@ pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
         }
         for i in 0..part.len() { all[range.from + i] = part[i].copy() }
         boxes[pick] = (from = range.from, to = range.from + cut)
-        boxes.push!((from = range.from + cut, to = range.to))
+        boxes.push((from = range.from + cut, to = range.to))
     }
     mut chosen: maps.Map(u64, Rgba(u16)) = maps.Map.new()
     for range in &boxes {
         color := mean(&all, range.from, range.to)
-        for i in range.from..range.to { chosen.set!(key(&all[i].color), color.copy()) }
+        for i in range.from..range.to { chosen.set(key(&all[i].color), color.copy()) }
     }
     mut out: List(P) = []
-    out.reserve!(from.pixels.len())
+    out.reserve(from.pixels.len())
     for pixel in &from.pixels {
         c := pixel.rgba()
-        out.push!(P.of(chosen.get(&key(&c)).expect("every color was counted")))
+        out.push(P.of(chosen.get(&key(&c)).expect("every color was counted")))
     }
     Picture(from.width, from.height, out)
 }

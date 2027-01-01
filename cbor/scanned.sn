@@ -38,7 +38,7 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
     peek := (&self) -> u8 { self.src.get(self.at).or(0) }
     is_at := (&self, what: &str) -> bool { self.src.starts_with(what, self.at) }
     // Goes behind blanks and comments.
-    space! := (&mut self) -> Result((), problem.Fault) {
+    space := (&mut self) -> Result((), problem.Fault) {
         while self.src.get(self.at) is Some(c) {
             if c.is_space() { self.at += 1, continue }
             end := c is {
@@ -60,14 +60,14 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
         }
         Ok(())
     }
-    wants! := (&mut self, what: &str) -> Result((), problem.Fault) {
-        self.space!()?
+    wants := (&mut self, what: &str) -> Result((), problem.Fault) {
+        self.space()?
         not self.is_at(what) => Err(self.fault(self.at, "`{what}`"))
         self.at += what.len()
         Ok(())
     }
     // `_`, and what stands directly behind it.
-    mark! := (&mut self) -> Result(Mark, problem.Fault) {
+    mark := (&mut self) -> Result(Mark, problem.Fault) {
         self.peek() != '_' => Ok(Short)
         self.at += 1
         c := self.peek()
@@ -84,7 +84,7 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
         Ok(Open)
     }
     // A major type with its number, as `mark` wants it.
-    lead! := (
+    lead := (
         &mut self
         from: int
         major: int
@@ -108,65 +108,65 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
         wire.lead_as(out, major, n, more)
         Ok(())
     }
-    deeper! := (&mut self) -> Result((), problem.Fault) {
+    deeper := (&mut self) -> Result((), problem.Fault) {
         self.left <= 0 => Err(problem.Fault.new(self.at, problem.TooDeep(self.depth)))
         self.left -= 1
         Ok(())
     }
     // An item with nothing behind it.
-    whole! := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
-        self.item!(out)?
-        self.space!()?
+    whole := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
+        self.item(out)?
+        self.space()?
         self.at < self.src.len() => Err(self.fault(self.at, "the end"))
         Ok(())
     }
     // The next item, behind what is in `out`.
-    item! := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
-        self.space!()?
+    item := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
+        self.space()?
         from := self.at
         c := self.peek()
         c is {
-            '[' => self.many!(4, "]", out)
-            '\{' => self.many!(5, "\}", out)
-            '(' => self.pieces!(out)
+            '[' => self.many(4, "]", out)
+            '\{' => self.many(5, "\}", out)
+            '(' => self.pieces(out)
             _ => {
-                if c.is_digit() or c == '-' { return self.number!(out) }
+                if c.is_digit() or c == '-' { return self.number(out) }
                 if c == '"' or c == '\'' or c == '<' or self.is_prefixed() {
-                    return self.string!(out)
+                    return self.string(out)
                 }
                 if not c.is_letter() { return Err(self.fault(from, "an item")) }
-                self.word!(out)
+                self.word(out)
             }
         }
     }
     // Items with commas between them, up to `close`.
-    items! := (
+    items := (
         &mut self
         close: &str
         is_map: bool
         out: &mut List(u8)
     ) -> Result(int, problem.Fault) {
-        self.deeper!()?
+        self.deeper()?
         mut count := 0
-        self.space!()?
+        self.space()?
         while not self.is_at(close) {
             if count > 0 {
                 if self.peek() != ',' { return Err(self.fault(self.at, "`,` or `{close}`")) }
                 self.at += 1
             }
-            self.item!(out)?
+            self.item(out)?
             if is_map {
-                self.wants!(":")?
-                self.item!(out)?
+                self.wants(":")?
+                self.item(out)?
             }
             count += 1
-            self.space!()?
+            self.space()?
         }
         self.at += close.len()
         self.left += 1
         Ok(count)
     }
-    many! := (
+    many := (
         &mut self
         major: int
         close: &str
@@ -174,30 +174,30 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
     ) -> Result((), problem.Fault) {
         from := self.at
         self.at += 1
-        mark := self.mark!()?
+        mark := self.mark()?
         mut inside: List(u8) = []
-        count := self.items!(close, major == 5, &mut inside)?
+        count := self.items(close, major == 5, &mut inside)?
         if mark is Open {
             wire.lead_as(out, major, 0, 31)
-            out.extend!(&inside)
-            out.push!(0xFF)
+            out.extend(&inside)
+            out.push(0xFF)
             return Ok(())
         }
-        self.lead!(from, major, u64(count), &mark, out)?
-        out.extend!(&inside)
+        self.lead(from, major, u64(count), &mark, out)?
+        out.extend(&inside)
         Ok(())
     }
     // `(_ h'01', h'02')`: a string in several pieces.
-    pieces! := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
+    pieces := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
         not self.is_at("(_") => Err(self.fault(self.at, "an item"))
         self.at += 2
         mut inside: List(u8) = []
         mut major := 0
         while {
-            self.space!()?
+            self.space()?
             from := self.at
             start := inside.len()
-            self.string!(&mut inside)?
+            self.string(&mut inside)?
             kind := int(inside[start]) / 32
             // `float''` is no string, though it is written as one.
             is_string := kind == 2 or kind == 3
@@ -208,15 +208,15 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
                 ))
             }
             major = kind
-            self.space!()?
+            self.space()?
             if self.is_at(")") { break }
             if self.peek() != ',' { return Err(self.fault(self.at, "`,` or `)`")) }
             self.at += 1
         }
         self.at += 1
         wire.lead_as(out, major, 0, 31)
-        out.extend!(&inside)
-        out.push!(0xFF)
+        out.extend(&inside)
+        out.push(0xFF)
         Ok(())
     }
     // The letters and digits that come next.
@@ -229,40 +229,40 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
         name != "" and self.src.get(self.at + name.len()) == Some('\'')
     }
     // Text, or bytes in any of their forms.
-    string! := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
+    string := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
         from := self.at
         mut major := 2
         mut all: List(u8) = []
         if self.is_at("<<") {
             self.at += 2
-            _ = self.items!(">>", False, &mut all)?
+            _ = self.items(">>", False, &mut all)?
         } else if self.peek() == '"' {
             major = 3
-            all = self.quoted!()?
+            all = self.quoted()?
         } else if self.peek() == '\'' {
-            all = self.quoted!()?
+            all = self.quoted()?
         } else if self.is_prefixed() {
             prefix := self.name()
             self.at += prefix.len()
-            text := str.from(&self.quoted!()?)
-            if prefix == "float" { return self.raw!(from, &text, out) }
+            text := str.from(&self.quoted()?)
+            if prefix == "float" { return self.raw(from, &text, out) }
             all = coded.parse(&prefix, &text).map_err((why) { problem.Fault.new(from, why) })?
         } else {
             return Err(self.fault(from, "a text or bytes"))
         }
-        mark := self.mark!()?
+        mark := self.mark()?
         if mark is Open {
             if all.len() > 0 { return Err(mark.misfit(from)) }
             wire.lead_as(out, major, 0, 31)
-            out.push!(0xFF)
+            out.push(0xFF)
             return Ok(())
         }
-        self.lead!(from, major, u64(all.len()), &mark, out)?
-        out.extend!(&all)
+        self.lead(from, major, u64(all.len()), &mark, out)?
+        out.extend(&all)
         Ok(())
     }
     // `float'7e01'`: a float by its bits, such as one of the many that are no number.
-    raw! := (&mut self, from: int, text: &str, out: &mut List(u8)) -> Result((), problem.Fault) {
+    raw := (&mut self, from: int, text: &str, out: &mut List(u8)) -> Result((), problem.Fault) {
         all := coded.parse("h", text).map_err((why) { problem.Fault.new(from, why) })?
         size := all.len() is {
             2 => 1
@@ -273,12 +273,12 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
                 problem.Expected("2, 4 or 8 bytes in `float''`", "{all.len()}")
             ))
         }
-        out.push!(0xF8 + u8(size))
-        out.extend!(&all)
+        out.push(0xF8 + u8(size))
+        out.extend(&all)
         Ok(())
     }
     // What stands between quotes, from the first to behind the last.
-    quoted! := (&mut self) -> Result(List(u8), problem.Fault) {
+    quoted := (&mut self) -> Result(List(u8), problem.Fault) {
         quote := self.peek()
         from := self.at
         self.at += 1
@@ -291,21 +291,21 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
             self.at += 1
             if c == quote { break }
             if c == '\\' {
-                code := self.escape!(at)?
+                code := self.escape(at)?
                 // Every one of them is a scalar value.
-                out.push_str!(str.from_rune(code).or(""))
+                out.push_str(str.from_rune(code).or(""))
             } else if c == '\r' {
                 // A line can end in one way or the other, and the text is the same.
                 continue
             } else if (c < 0x20 and c != '\n') {
                 return Err(problem.Fault.new(at, problem.Control(c)))
             } else {
-                out.push!(c)
+                out.push(c)
             }
         }
         Ok(out)
     }
-    escape! := (&mut self, at: int) -> Result(int, problem.Fault) {
+    escape := (&mut self, at: int) -> Result(int, problem.Fault) {
         c := self.peek()
         self.at += 1
         c is {
@@ -327,39 +327,39 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
                     if not is_scalar { return Err(problem.Fault.new(at, problem.BadEscape)) }
                     return Ok(found)
                 }
-                high := self.four!(at)?
+                high := self.four(at)?
                 if high < 0xD800 or high > 0xDFFF { return Ok(high) }
                 lone := problem.Fault.new(at, problem.LoneSurrogate)
                 if high >= 0xDC00 or not self.is_at("\\u") { return Err(lone) }
                 self.at += 2
-                low := self.four!(at)?
+                low := self.four(at)?
                 if low < 0xDC00 or low > 0xDFFF { return Err(lone) }
                 Ok(0x1_0000 + (high - 0xD800) * 1024 + low - 0xDC00)
             }
             _ => Err(problem.Fault.new(at, problem.BadEscape))
         }
     }
-    four! := (&mut self, at: int) -> Result(int, problem.Fault) {
+    four := (&mut self, at: int) -> Result(int, problem.Fault) {
         short := problem.Fault.new(at, problem.ShortEscape(4))
         self.at + 4 > self.src.len() => Err(short)
         Ok(two) := hex.parse(&self.src.slice(self.at, self.at + 4)) else => return Err(short)
         self.at += 4
         Ok(int(two[0]) * 256 + int(two[1]))
     }
-    word! := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
+    word := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
         from := self.at
         word := self.name()
         self.at += word.len()
         word is {
-            "false" => out.push!(0xF4)
-            "true" => out.push!(0xF5)
-            "null" => out.push!(0xF6)
-            "undefined" => out.push!(0xF7)
-            "NaN" => return self.float!(from, f64.nan(), out)
-            "Infinity" => return self.float!(from, f64.inf(), out)
+            "false" => out.push(0xF4)
+            "true" => out.push(0xF5)
+            "null" => out.push(0xF6)
+            "undefined" => out.push(0xF7)
+            "NaN" => return self.float(from, f64.nan(), out)
+            "Infinity" => return self.float(from, f64.inf(), out)
             "simple" => {
-                self.wants!("(")?
-                self.space!()?
+                self.wants("(")?
+                self.space()?
                 at := self.at
                 digits := self.name()
                 self.at += digits.len()
@@ -371,20 +371,20 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
                         problem.Expected("a number below 24 or above 31", digits)
                     ))
                 }
-                self.wants!(")")?
+                self.wants(")")?
             }
             _ => return Err(problem.Fault.new(from, problem.Expected("an item", "`{word}`")))
         }
         Ok(())
     }
     // A number, or a tag with what stands in it.
-    number! := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
+    number := (&mut self, out: &mut List(u8)) -> Result((), problem.Fault) {
         from := self.at
         is_below := self.peek() == '-'
         if is_below { self.at += 1 }
         if self.is_at("Infinity") {
             self.at += 8
-            return self.float!(from, -f64.inf(), out)
+            return self.float(from, -f64.inf(), out)
         }
         base := {
             self.is_at("0x") => 16
@@ -416,33 +416,33 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
                 from
                 problem.Expected("a number that a float holds", digits)
             ))
-            return self.float!(from, { is_below => -x, x }, out)
+            return self.float(from, { is_below => -x, x }, out)
         }
         Some(size) := big.Int.parse(&digits, base) else => return Err(no)
-        mark := self.mark!()?
+        mark := self.mark()?
         if self.peek() == '(' and not is_below and base == 10 {
             tag := small(&size).ok_or(
                 problem.Fault.new(from, problem.OutOfRange(digits, "a tag"))
             )?
-            self.lead!(from, 6, tag, &mark, out)?
+            self.lead(from, 6, tag, &mark, out)?
             self.at += 1
-            self.deeper!()?
-            self.item!(out)?
+            self.deeper()?
+            self.item(out)?
             self.left += 1
-            return self.wants!(")")
+            return self.wants(")")
         }
         major := { is_below and not size.is_zero() => 1, 0 }
         number := { major == 1 => size - big.Int.new(1), size }
-        small(&number) is Some(n) => self.lead!(from, major, n, &mark, out)
+        small(&number) is Some(n) => self.lead(from, major, n, &mark, out)
         // One that is too large for an integer is its bytes under tag 2 or 3.
         not (mark is Short) => Err(mark.misfit(from))
-        out.push!(0xC2 + u8(major))
+        out.push(0xC2 + u8(major))
         wire.data(out, &number.bytes())
         Ok(())
     }
     // In the shortest form, or in the one of `_1` to `_3`, if it holds the number.
-    float! := (&mut self, from: int, x: f64, out: &mut List(u8)) -> Result((), problem.Fault) {
-        mark := self.mark!()?
+    float := (&mut self, from: int, x: f64, out: &mut List(u8)) -> Result((), problem.Fault) {
+        mark := self.mark()?
         more := mark is {
             Short => wire.width(x)
             Wide(size) => 24 + size
@@ -463,7 +463,7 @@ pub parse := (src: &str, depth: int) -> Result(List(u8), problem.Error) {
     mut out: List(u8) = []
     got := {
         not src.is_utf8() => Err(problem.Fault.new(0, problem.BadUtf8))
-        it.whole!(&mut out)
+        it.whole(&mut out)
     }
     got.map_err((fault) { fault.placed(src) })?
     Ok(out)

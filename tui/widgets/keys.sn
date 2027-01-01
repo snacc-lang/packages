@@ -24,8 +24,8 @@ pub Keys := (
             (first, second) := (wide(key), wide(does))
             if used + between + first + 1 + second > area.width { return }
             used += between
-            used += frame.write!(area.x + used, area.y, key, self.key)
-            used += 1 + frame.write!(area.x + used + 1, area.y, does, self.style)
+            used += frame.write(area.x + used, area.y, key, self.key)
+            used += 1 + frame.write(area.x + used + 1, area.y, does, self.style)
         }
     }
 }

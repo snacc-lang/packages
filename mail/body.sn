@@ -41,68 +41,68 @@ pub Node := One(Leaf) | Many(kind: kind.Kind, boundary: str, parts: List(Node)) 
             One(leaf) => {
                 typed(&mut head, &leaf.kind, &leaf.way)
                 for one in &leaf.more { one.write(&mut head) }
-                out.extend!(&head.out)
-                out.push_str!("\r\n")
-                out.extend!(&leaf.lines)
+                out.extend(&head.out)
+                out.push_str("\r\n")
+                out.extend(&leaf.lines)
             }
             Many(kind, boundary, parts) => {
                 typed(&mut head, kind, { self.is_wide() => "8bit", "7bit" })
-                out.extend!(&head.out)
+                out.extend(&head.out)
                 for one in parts {
-                    out.push_str!("\r\n--{boundary}\r\n")
+                    out.push_str("\r\n--{boundary}\r\n")
                     one.write(out)
                 }
-                out.push_str!("\r\n--{boundary}--\r\n")
+                out.push_str("\r\n--{boundary}--\r\n")
             }
         }
     }
 }
 typed := (to: &mut fold.Writer, kind: &kind.Kind, way: &str) {
-    to.begin!("Content-Type")
+    to.begin("Content-Type")
     kind.write(to)
-    to.end!()
-    to.begin!("Content-Transfer-Encoding")
-    to.word!(way)
-    to.end!()
+    to.end()
+    to.begin("Content-Transfer-Encoding")
+    to.word(way)
+    to.end()
 }
 Extra {
     write := (&self, to: &mut fold.Writer) {
         self is {
             Attached(name) => {
-                to.begin!("Content-Disposition")
-                to.word!("attachment")
+                to.begin("Content-Disposition")
+                to.word("attachment")
                 params.write(to, "filename", name)
             }
             Inline => {
-                to.begin!("Content-Disposition")
-                to.word!("inline")
+                to.begin("Content-Disposition")
+                to.word("inline")
             }
             Shown(id) => {
-                to.begin!("Content-ID")
-                to.word!("<{id}>")
+                to.begin("Content-ID")
+                to.word("<{id}>")
             }
         }
-        to.end!()
+        to.end()
     }
 }
 
 // Everything of a message behind its own headers.
 pub of := (it: &message.Message, source: &random.Source) -> Result(Node, MessageError) {
     mut ways: List(Node) = []
-    if it.text is Some(text) { ways.push!(written("plain", text)) }
+    if it.text is Some(text) { ways.push(written("plain", text)) }
     if it.html is Some(html) {
         mut page := [written("html", html)]
         for one in &it.pictures {
             lines := transfer.base64_lines(&one.bytes)
             more := [Inline, Shown(one.id)]
-            page.push!(One(Leaf(one.kind.copy(), "base64", lines, more)))
+            page.push(One(Leaf(one.kind.copy(), "base64", lines, more)))
         }
-        ways.push!(joined("related", page, source))
+        ways.push(joined("related", page, source))
     }
-    if ways.len() == 0 and it.files.len() == 0 { ways.push!(written("plain", "")) }
+    if ways.len() == 0 and it.files.len() == 0 { ways.push(written("plain", "")) }
     mut all: List(Node) = []
-    if ways.len() > 0 { all.push!(joined("alternative", ways, source)) }
-    for one in &it.files { all.push!(attached(one)?) }
+    if ways.len() > 0 { all.push(joined("alternative", ways, source)) }
+    for one in &it.files { all.push(attached(one)?) }
     Ok(joined("mixed", all, source))
 }
 written := (sub: str, text: &str) -> Node {
@@ -113,7 +113,7 @@ written := (sub: str, text: &str) -> Node {
 joined := (sub: str, parts: List(Node), source: &random.Source) -> Node {
     mut all := parts
     all.len() == 1 and not (sub == "mixed" and all[0] is One(leaf) and leaf.more.len() > 0) =>
-        all.pop!().expect("there is one")
+        all.pop().expect("there is one")
     // `=_` stands in no base64 and no quoted-printable, and nobody can guess the rest.
     boundary := "=_{hex.print(&source.bytes(16))}"
     Many(kind.multipart(sub, boundary), boundary, all)

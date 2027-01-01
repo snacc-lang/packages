@@ -108,11 +108,11 @@ pub Signer := priv (domain: str, selector: str, key: SigningKey) {
             count := block.spans.count((one) { src.slice(one.from, one.end).lower() == name })
             if name == "from" and count != 1 { return Err(From(count)) }
             extra := { closed.has(name) => 1, 0 }
-            for _ in 0..count + extra { names.push!(name.copy()) }
+            for _ in 0..count + extra { names.push(name.copy()) }
         }
         hash := sha2.sha256(&canon.Relaxed.body(&src, block.body)).bytes()
         mut to := fold.Writer.new()
-        to.begin!("DKIM-Signature")
+        to.begin("DKIM-Signature")
         for word in [
             "v=1;"
             "a={self.key.name()};"
@@ -120,19 +120,19 @@ pub Signer := priv (domain: str, selector: str, key: SigningKey) {
             "d={self.domain};"
             "s={self.selector};"
             "t={now / time.second};"
-        ] { to.word!(&word) }
+        ] { to.word(&word) }
         for i in 0..names.len() {
-            to.word!("{ i == 0 => "h=", "" }{names[i]}{ i + 1 == names.len() => ";", ":" }")
+            to.word("{ i == 0 => "h=", "" }{names[i]}{ i + 1 == names.len() => ";", ":" }")
         }
-        to.word!("bh={base64.print(&hash)};")
-        to.word!("b=")
+        to.word("bh={base64.print(&hash)};")
+        to.word("b=")
         mut bytes := canon.chosen(&src, &canon.Relaxed, &block.spans, &names)
-        bytes.extend!(&unended(&str.from(&to.out), &canon.Relaxed))
+        bytes.extend(&unended(&str.from(&to.out), &canon.Relaxed))
         text := base64.print(&self.key.sign(&bytes))
         for at in (0..text.len()).step_by(64) {
-            to.word!(text.view(at, numbers.min(at + 64, text.len())))
+            to.word(text.view(at, numbers.min(at + 64, text.len())))
         }
-        to.end!()
+        to.end()
         Ok(it.behind(to.done()))
     }
     pub str := (&self) -> str { "{self.selector}._domainkey.{self.domain}" }
@@ -147,16 +147,16 @@ unended := (header: &str, form: &canon.Form) -> List(u8) {
     form.header(&plain, &headers.Span(0, colon, colon + 1, plain.len()), &mut out)
     // Only the line end goes: a blank in front of it was signed. In the simple form it can have
     // gone with the value.
-    if str.from(&out).ends_with("\r\n") { out.truncate!(out.len() - 2) }
+    if str.from(&out).ends_with("\r\n") { out.truncate(out.len() - 2) }
     out
 }
 without_value := (value: &str) -> str {
     mut out: List(str) = []
     for part in value.split(";") {
         if part.cut("=") is Some((name, _)) and name.trim() == "b" {
-            out.push!("{name}=")
+            out.push("{name}=")
         } else {
-            out.push!(part.copy())
+            out.push(part.copy())
         }
     }
     out.join(";")
@@ -236,7 +236,7 @@ pub Signature := (
         }
         sha2.sha256(&lines).bytes() != decoded(&self.tags, "bh")? => Err(Body)
         mut told := canon.chosen(&src, &head, &block.spans, &self.headers)
-        told.extend!(&unended(&src.slice(self.at.from, self.at.to), &head))
+        told.extend(&unended(&src.slice(self.at.from, self.at.to), &head))
         signature := decoded(&self.tags, "b")?
         host := {
             self.tags.dense("i").or("").cut_last("@") is Some((_, host)) => host.lower()
@@ -311,7 +311,7 @@ pub signatures := (bytes: &List(u8)) -> List(Result(Signature, SignatureError)) 
     for one in &block.spans {
         if out.len() == 10 { break }
         if src.slice(one.from, one.end).lower() != "dkim-signature" { continue }
-        out.push!(read(&src.slice(one.value, one.to), one))
+        out.push(read(&src.slice(one.value, one.to), one))
     }
     out
 }

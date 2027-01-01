@@ -28,16 +28,16 @@ pub pieces := (src: &str) -> List(Piece) {
         }
         if c == '"' {
             (text, end, closed) := quoted(src, at)
-            out.push!(Piece(Quoted(text), from, end, spaced, closed))
+            out.push(Piece(Quoted(text), from, end, spaced, closed))
             at = end
         } else if c == '(' {
             (text, end, closed) := comment(src, at)
-            out.push!(Piece(Comment(text), from, end, spaced, closed))
+            out.push(Piece(Comment(text), from, end, spaced, closed))
             at = end
         } else if c == '[' {
             end := src.find("]", at)
             to := end.or(src.len())
-            out.push!(Piece(
+            out.push(Piece(
                 Literal(src.slice(at + 1, to))
                 from
                 at_most(to + 1, src)
@@ -47,10 +47,10 @@ pub pieces := (src: &str) -> List(Piece) {
             at = at_most(to + 1, src)
         } else if is_atom(c) {
             while at < src.len() and is_atom(src[at]) { at += 1 }
-            out.push!(Piece(Atom(src.slice(from, at)), from, at, spaced))
+            out.push(Piece(Atom(src.slice(from, at)), from, at, spaced))
         } else {
             at += 1
-            out.push!(Piece(Sign(c), from, at, spaced))
+            out.push(Piece(Sign(c), from, at, spaced))
         }
         spaced = c == '('
     }
@@ -67,11 +67,11 @@ pub quoted := (src: &str, at: int) -> (str, int, bool) {
         c := src[i]
         if c == '"' { return (str.from(&out), i + 1, True) }
         if c == '\\' and i + 1 < src.len() {
-            out.push!(src[i + 1])
+            out.push(src[i + 1])
             i += 2
             continue
         }
-        if c != '\r' and c != '\n' { out.push!(c) }
+        if c != '\r' and c != '\n' { out.push(c) }
         i += 1
     }
     (str.from(&out), src.len(), False)
@@ -84,7 +84,7 @@ comment := (src: &str, at: int) -> (str, int, bool) {
     while i < src.len() {
         c := src[i]
         if c == '\\' and i + 1 < src.len() {
-            out.push!(src[i + 1])
+            out.push(src[i + 1])
             i += 2
             continue
         }
@@ -93,7 +93,7 @@ comment := (src: &str, at: int) -> (str, int, bool) {
             depth -= 1
             if depth == 0 { return (str.from(&out), i + 1, True) }
         }
-        if c != '\r' and c != '\n' { out.push!(c) }
+        if c != '\r' and c != '\n' { out.push(c) }
         i += 1
     }
     (str.from(&out), src.len(), False)

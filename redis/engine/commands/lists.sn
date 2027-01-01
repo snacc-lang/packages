@@ -43,14 +43,14 @@ pub brpop(V) := (
 }
 popped(R) := (verb: str, keys: List(str), wait: call.Wait) -> call.Command(R) {
     mut args := encode.Args.new()
-    args.add!(&(verb, keys))
+    args.add(&(verb, keys))
     // 0 is for ever, so no wait at all is the command that does not block.
     seconds := wait is {
         For(longer) => f64(numbers.max(longer, time.millisecond)) / f64(time.second)
         Not => 0.001
         Forever => 0.0
     }
-    args.add!(&seconds)
+    args.add(&seconds)
     call.made(args, wait = wait)
 }
 

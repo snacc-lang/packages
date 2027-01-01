@@ -24,11 +24,11 @@ State := (
     // Where the part stands that was decoded to a message, since the bytes in it have no place.
     outer: Option(int) = None
 ) {
-    note! := (&mut self, at: int, what: incoming.Fault) {
-        self.flaws.push!(incoming.Flaw(self.outer.or(at), what))
+    note := (&mut self, at: int, what: incoming.Fault) {
+        self.flaws.push(incoming.Flaw(self.outer.or(at), what))
     }
     // So many bytes of a message could become a hundred times as many here.
-    add! := (&mut self, count: int) -> Result((), incoming.LimitError) {
+    add := (&mut self, count: int) -> Result((), incoming.LimitError) {
         self.headers += count
         self.headers > self.limits.headers => Err(incoming.LimitError.Headers(self.limits.headers))
         Ok(())
@@ -69,7 +69,7 @@ message := (
     mut date: Option(zones.Time) = None
     if all.raw("Date") is Some(text) {
         date = moments.parse(&text)
-        if date is None { state.note!(from, incoming.Fault.Value("Date", words.read(&text))) }
+        if date is None { state.note(from, incoming.Fault.Value("Date", words.read(&text))) }
     }
     subject := all.get("Subject").or("")
     Ok(incoming.Incoming(
@@ -89,7 +89,7 @@ message := (
     ))
 }
 twice := (all: &headers.Headers, names: &List(str), at: int, state: &mut State) {
-    for name in names { if all.count(name) > 1 { state.note!(at, incoming.Fault.Twice(name)) } }
+    for name in names { if all.count(name) > 1 { state.note(at, incoming.Fault.Twice(name)) } }
 }
 people := (
     all: &headers.Headers
@@ -100,11 +100,11 @@ people := (
     mut out: List(address.Address) = []
     Some(raw) := all.raw(name) else => return Ok(out)
     found := address.found(&raw)
-    state.add!(found.len())?
+    state.add(found.len())?
     for one in found {
-        if one.address is Some(who) { out.push!(who) }
+        if one.address is Some(who) { out.push(who) }
         if one.problem is Some(why) {
-            state.note!(at, incoming.Fault.Address(name.copy(), one.text.copy(), why))
+            state.note(at, incoming.Fault.Address(name.copy(), one.text.copy(), why))
         }
     }
     Ok(out)
@@ -117,9 +117,9 @@ named := (
 ) -> Result(List(str), incoming.LimitError) {
     Some(raw) := all.raw(name) else => return Ok([])
     (out, is_odd) := ids.read(&raw)
-    state.add!(out.len())?
+    state.add(out.len())?
     if is_odd or out.len() == 0 {
-        state.note!(at, incoming.Fault.Value(name.copy(), words.clean(&raw)))
+        state.note(at, incoming.Fault.Value(name.copy(), words.clean(&raw)))
     }
     Ok(out)
 }
@@ -139,12 +139,12 @@ one := (
     state.count > state.limits.parts => Err(incoming.LimitError.Count(state.limits.parts))
     Some(block) := headers.split(src, from, to, state.limits.headers - state.headers) else =>
         return Err(incoming.LimitError.Headers(state.limits.headers))
-    state.add!(block.spans.len())?
+    state.add(block.spans.len())?
     block.spans.any((one) { one.to - one.from > state.limits.header }) =>
         Err(incoming.LimitError.Header(state.limits.header))
-    if block.fold is Some(at) { state.note!(at, incoming.Fault.Fold) }
-    if block.odd is Some(at) { state.note!(at, incoming.Fault.NoHeader) }
-    if returns(src, from, block.body) is Some(at) { state.note!(at, incoming.Fault.Return) }
+    if block.fold is Some(at) { state.note(at, incoming.Fault.Fold) }
+    if block.odd is Some(at) { state.note(at, incoming.Fault.NoHeader) }
+    if returns(src, from, block.body) is Some(at) { state.note(at, incoming.Fault.Return) }
     all := headers.fields(src, &block)
     twice(&all, &headers.described, from, state)
     plain := kind.Kind.parse(otherwise).expect("a type")
@@ -153,7 +153,7 @@ one := (
             kind.read(&raw) is {
                 Some(what) => what
                 None => {
-                    state.note!(from, incoming.Fault.Value("Content-Type", words.read(&raw)))
+                    state.note(from, incoming.Fault.Value("Content-Type", words.read(&raw)))
                     plain
                 }
             }
@@ -161,14 +161,14 @@ one := (
         plain
     }
     (place, name, params) := placed(&all, &what)
-    state.add!(what.count() + params)?
+    state.add(what.count() + params)?
     id := named(&all, "Content-ID", from, state)?
     way := {
         all.raw("Content-Transfer-Encoding") is Some(raw) => {
             transfer.Encoding.find(raw.trim()) is {
                 Some(way) => way
                 None => {
-                    state.note!(from, incoming.Fault.Encoding(words.read(&raw).trim().copy()))
+                    state.note(from, incoming.Fault.Encoding(words.read(&raw).trim().copy()))
                     transfer.Encoding.Plain
                 }
             }
@@ -228,23 +228,23 @@ within := (
         pieces := ranges(src, from, to, what.param("boundary").or("").trim_end(), state)
         if pieces.len() > 0 {
             if not (way is Plain) {
-                state.note!(from, incoming.Fault.Wrapped(way.name()))
+                state.note(from, incoming.Fault.Wrapped(way.name()))
             }
             otherwise := { what.name() == "multipart/digest" => "message/rfc822", "text/plain" }
             mut parts: List(incoming.Part) = []
             for (start, end) in pieces {
-                parts.push!(one(src, start, end, otherwise, depth + 1, state)?)
+                parts.push(one(src, start, end, otherwise, depth + 1, state)?)
             }
             return Ok(incoming.Content.Parts(parts))
         }
-        state.note!(from, incoming.Fault.NoParts)
+        state.note(from, incoming.Fault.NoParts)
     }
     is_message := what.name() == "message/rfc822" or what.name() == "message/global"
     is_message and way is Plain =>
         Ok(incoming.Content.Message(message(src, from, to, depth + 1, state)?))
     (bytes, is_odd) := way.read(src.view(from, to))
     if is_odd {
-        state.note!(from, incoming.Fault.Coded(way.name()))
+        state.note(from, incoming.Fault.Coded(way.name()))
     }
     not is_message => Ok(incoming.Content.Bytes(bytes))
     // RFC 2046, 5.2.1 wants none of this, and some programs do it.
@@ -270,15 +270,15 @@ ranges := (src: &str, from: int, to: int, boundary: &str, state: &mut State) -> 
         next := headers.line_end(src, found + 1, to)
         rest := src.view(found + sign.len(), next).trim_end()
         if rest == "" or rest == "--" {
-            if start is Some(begin) { out.push!((begin, before(src, begin, found + 1))) }
+            if start is Some(begin) { out.push((begin, before(src, begin, found + 1))) }
             start = { rest == "" => Some(next), None }
             if rest == "--" { return out }
         }
         at = next - 1
     }
     if start is Some(begin) {
-        out.push!((begin, to))
-        state.note!(begin, incoming.Fault.NoEnd)
+        out.push((begin, to))
+        state.note(begin, incoming.Fault.NoEnd)
     }
     out
 }

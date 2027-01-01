@@ -11,29 +11,29 @@ use std.time
 pub programs := (sys: &System) -> Result {
     sh := sys.process.program("/bin/sh")?
     mut one := ctf.start(&sh)?
-    one.send_line!("echo out; echo err >&2; exit 3")?
-    must.same("both outputs", &one.rest!()?, &"out\nerr\n")?
-    must.same("its exit code", &one.status!()?, &Some(3))?
+    one.send_line("echo out; echo err >&2; exit 3")?
+    must.same("both outputs", &one.rest()?, &"out\nerr\n")?
+    must.same("its exit code", &one.status()?, &Some(3))?
     mut crash := ctf.start(&sh, ["-c", "printf last; kill -SEGV $$"])?
-    must.same("a crash", &crash.status!()?, &Some(139))?
-    must.same("its last words", &crash.rest!()?, &"last")?
+    must.same("a crash", &crash.status()?, &Some(139))?
+    must.same("its last words", &crash.rest()?, &"last")?
     must.same(
         "what ended it"
-        &{ crash.read!() is { Err(why) => why.str(), Ok(_) => "" } }
+        &{ crash.read() is { Err(why) => why.str(), Ok(_) => "" } }
         &"it ended by signal 11 before anything, and nothing came"
     )?
-    must.hold("nobody is there to send to", crash.send!("x") is Err(ctf.Error.Io(_)))?
+    must.hold("nobody is there to send to", crash.send("x") is Err(ctf.Error.Io(_)))?
 
     mut silent := ctf.start(&sh, ["-c", "printf so; exec sleep 60"])?
     silent.options.timeout = 300 * time.millisecond
     began := sys.clock.steady()
-    said := silent.until!("> ") is { Err(why) => why.str(), Ok(_) => "" }
+    said := silent.until("> ") is { Err(why) => why.str(), Ok(_) => "" }
     must.same("a timeout", &said, &"waited 300 ms for \"> \", and this came: \"so\"")?
     took := sys.clock.steady() - began
     must.hold("it took {took} ns", took >= 300 * time.millisecond and took < 20 * time.second)?
 
     // It takes what fits into the pipe, and nobody waits for ever.
-    deaf := silent.send!("x".repeat(1_000_000)) is {
+    deaf := silent.send("x".repeat(1_000_000)) is {
         Err(ctf.Error.Unsent(sent, 1_000_000, _)) => sent > 0
         _ => False
     }
@@ -45,50 +45,50 @@ pub programs := (sys: &System) -> Result {
         ["-c", "echo $WORD"]
         how = process.Options(env = patch, stdin = "")
     )?
-    must.same("the environment", &asked.line!()?, &"given")
+    must.same("the environment", &asked.line()?, &"given")
 }
 pub terminals := (sys: &System) -> Result {
     sh := sys.process.program("/bin/sh")?
     mut one := ctf.terminal(&sh, ["-c", "test -t 1 && stty size && cat"], size = (100, 30))?
-    must.same("the size", &one.line!()?, &"30 100")?
-    one.send_line!("twice")?
-    must.same("what is typed is shown", &one.line!()?, &"twice")?
-    must.same("and comes back", &one.line!()?, &"twice")?
-    must.same("its exit code", &one.status!()?, &Some(0))?
+    must.same("the size", &one.line()?, &"30 100")?
+    one.send_line("twice")?
+    must.same("what is typed is shown", &one.line()?, &"twice")?
+    must.same("and comes back", &one.line()?, &"twice")?
+    must.same("its exit code", &one.status()?, &Some(0))?
     // A payload with all the bytes that are keys else.
     mut bare := ctf.terminal(&sh, ["-c", "echo ready; exec cat"], raw = True)?
-    _ = bare.line!()?
-    bare.send!("\x03\x04\x7F\r\n\x11\x1A")?
-    must.same("as it is", &bare.exact!(7)?, &"\x03\x04\x7F\r\n\x11\x1A")
+    _ = bare.line()?
+    bare.send("\x03\x04\x7F\r\n\x11\x1A")?
+    must.same("as it is", &bare.exact(7)?, &"\x03\x04\x7F\r\n\x11\x1A")
 }
 // Somebody at a terminal, which this program hands over to a shell that has one of its own.
 pub relayed := (sys: &System) -> Result {
     mut one := ctf.terminal(&sys.process.current()?, ["relay"], size = (91, 33))?
-    _ = one.until!("33 91\r\n")?
-    one.send!("\x03")?
-    _ = one.until!("interrupted\r\n")?
-    one.send!("\x1D")?
-    must.hold("Ctrl-] ends it", one.rest!()?.ends_with("Quit(rest = [], sent = True)\r\n"))
+    _ = one.until("33 91\r\n")?
+    one.send("\x03")?
+    _ = one.until("interrupted\r\n")?
+    one.send("\x1D")?
+    must.hold("Ctrl-] ends it", one.rest()?.ends_with("Quit(rest = [], sent = True)\r\n"))
 }
 pub relay := (sys: &System) -> Result {
     line := "trap 'echo interrupted' INT; while :; do stty size; sleep 0.1; done"
     mut one := ctf.terminal(&sys.process.program("/bin/sh")?, ["-c", line])?
-    ended := one.relay!(&sys.stdin, &sys.stdout, &sys.tasks)?
+    ended := one.relay(&sys.stdin, &sys.stdout, &sys.tasks)?
     sys.stdout.print("{ended}")
     Ok(())
 }
 // Somebody at a terminal, who types into this program, which hands it over to a shell.
 pub handed := (sys: &System) -> Result {
     mut one := ctf.terminal(&sys.process.current()?, ["shell"])?
-    _ = one.until!("ready\r\n")?
-    one.send_line!("echo $((6 * 7))")?
-    _ = one.until!("42\r\n")?
-    one.send_line!("exit 5")?
-    must.same("a shell that ends", &one.rest!()?, &"exit 5\r\nended with Some(5)\r\n")?
+    _ = one.until("ready\r\n")?
+    one.send_line("echo $((6 * 7))")?
+    _ = one.until("42\r\n")?
+    one.send_line("exit 5")?
+    must.same("a shell that ends", &one.rest()?, &"exit 5\r\nended with Some(5)\r\n")?
     mut other := ctf.terminal(&sys.process.current()?, ["shell"])?
-    _ = other.until!("ready\r\n")?
-    other.send!("\x04")?
-    must.hold("the end of the input", other.rest!()?.ends_with("ended with Some(0)\r\n"))?
+    _ = other.until("ready\r\n")?
+    other.send("\x04")?
+    must.hold("the end of the input", other.rest()?.ends_with("ended with Some(0)\r\n"))?
     // And from a file, where the answer comes after the end of the input.
     got := sys.process.current()?.capture(
         &["shell"]
@@ -99,8 +99,8 @@ pub handed := (sys: &System) -> Result {
 pub shell := (sys: &System) -> Result {
     mut one := ctf.start(&sys.process.program("/bin/sh")?)?
     sys.stdout.print("ready")
-    one.interactive!(&sys.stdin, &sys.stdout, &sys.tasks)?
-    sys.stdout.print("ended with {one.status!()?}")
+    one.interactive(&sys.stdin, &sys.stdout, &sys.tasks)?
+    sys.stdout.print("ended with {one.status()?}")
     Ok(())
 }
 // The log goes to a real stream, so a copy of this program writes it.
@@ -119,11 +119,11 @@ pub log := (sys: &System) -> Result {
     options := ctf.Options(log = Some(ctf.Log(&sys.stderr)))
     // A shell may read ahead, so what comes second is not surely for the program that it starts.
     mut one := ctf.start(&sys.process.program("/bin/sh")?, ["-c", "cat"], options = options)?
-    one.send_line!("one")?
-    _ = one.line!()?
+    one.send_line("one")?
+    _ = one.line()?
     one.options.log = Some(ctf.Log(&sys.stderr, .Hex))
-    one.send_line!("a\x00")?
-    _ = one.line!()?
+    one.send_line("a\x00")?
+    _ = one.line()?
     Ok(())
 }
 
@@ -164,22 +164,22 @@ pub connections := (sys: &System) -> Result {
 }
 serve(S: ctf.End) := (one: ctf.Tube(S)) -> Result {
     mut line := one
-    line.send!("name: ")?
-    name := line.line!()?
-    line.send_line!("hello {name}")?
+    line.send("name: ")?
+    name := line.line()?
+    line.send_line("hello {name}")?
     // It waits for the end of what is sent.
-    must.same("the rest", &line.rest!()?, &"bye")?
-    line.send!("the end")?
-    line.finish!()?
+    must.same("the rest", &line.rest()?, &"bye")?
+    line.send("the end")?
+    line.finish()?
     Ok(())
 }
 asked := (one: ctf.Tube) -> Result {
     mut line := one
-    line.send_line!("ann", after = "name: ")?
-    must.same("the answer", &line.line!()?, &"hello ann")?
-    must.hold("silence", line.read!(Some(20 * time.millisecond)) is Err(ctf.Error.TimedOut(..)))?
-    line.send!("bye")?
-    line.finish!()?
-    must.same("what comes after that", &line.rest!()?, &"the end")?
-    must.same("no program", &line.status!()?, &None)
+    line.send_line("ann", after = "name: ")?
+    must.same("the answer", &line.line()?, &"hello ann")?
+    must.hold("silence", line.read(Some(20 * time.millisecond)) is Err(ctf.Error.TimedOut(..)))?
+    line.send("bye")?
+    line.finish()?
+    must.same("what comes after that", &line.rest()?, &"the end")?
+    must.same("no program", &line.status()?, &None)
 }

@@ -44,7 +44,7 @@ pub Database := priv (
     pub(engine) new := (conn: handles.Conn) -> Database {
         Database(conn, c.Memory.new(slots + 1), [], [])
     }
-    pub drop! := (&mut self) {
+    pub drop := (&mut self) {
         for i in 0..slots {
             kept := raw.fetch_add(self.slot(i), 0)
             if kept != 0 { _ = linked.finalize(handles.Stmt(kept)) }
@@ -134,7 +134,7 @@ pub Database := priv (
     }
 
     // Starts a transaction, or a savepoint inside of one. It is rolled back when it is dropped
-    // without `commit!`.
+    // without `commit`.
     pub begin := (
         &self
         mode: transaction.Mode = .Immediate
@@ -157,14 +157,14 @@ pub Database := priv (
     }
 
     // From now on SQL can call `run` by this name, with any number of values.
-    pub add_function! := (&mut self, name: str, run: any Function) -> Result((), errors.Error) {
-        self.scalars.push!([run])
+    pub add_function := (&mut self, name: str, run: any Function) -> Result((), errors.Error) {
+        self.scalars.push([run])
         at := bytes.items(&self.scalars[self.scalars.len() - 1])
         functions.scalar(self.conn, &name, at)
     }
     // The same with a function over the rows of a group.
-    pub add_aggregate! := (&mut self, name: str, run: any Aggregate) -> Result((), errors.Error) {
-        self.groups.push!([run])
+    pub add_aggregate := (&mut self, name: str, run: any Aggregate) -> Result((), errors.Error) {
+        self.groups.push([run])
         at := bytes.items(&self.groups[self.groups.len() - 1])
         functions.aggregate(self.conn, &name, at)
     }
@@ -197,8 +197,8 @@ test "nothing of SQLite is left, in whatever order things are dropped" {
     for _ in 0..50 {
         mut db := sample.people()?
         linked.memory_used() > before
-        db.add_function!("times", sample.Double(2))?
-        db.add_aggregate!("joined", sample.Joined(","))?
+        db.add_function("times", sample.Double(2))?
+        db.add_aggregate("joined", sample.Joined(","))?
         other := db.prepare("select full_name from person")?
         kept := db.prepare("select joined(full_name) from person")?
         none := ()

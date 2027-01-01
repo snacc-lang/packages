@@ -21,14 +21,14 @@ pub Rows(T) := priv (
     cells: row.Cells
 ) {
     // The next row, or why there is none; `None` at the end.
-    pub next! := (&mut self) -> Option(Result(T, errors.Error)) {
+    pub next := (&mut self) -> Option(Result(T, errors.Error)) {
         // The wire is read where it is: moving it out and back for each row costs more than the
         // row.
         mut failed: Option(errors.Error) = None
         if &mut self.wire is Some(held) {
-            failed = { held.step_row!(&self.sql, True) } is {
+            failed = { held.step_row(&self.sql, True) } is {
                 Ok(Row(frame)) => {
-                    held.cells!(&frame, self.prepared.columns.len(), &mut self.cells) is {
+                    held.cells(&frame, self.prepared.columns.len(), &mut self.cells) is {
                         Err(error) => Some(error)
                         Ok(_) => {
                             read: Result(T, str) = self.plan.read(
@@ -64,11 +64,11 @@ pub Rows(T) := priv (
         }
     }
     // Reads what is left, so that the connection can be used again.
-    pub drop! := (&mut self) {
+    pub drop := (&mut self) {
         Some(found) := replace(&mut self.wire, None) else => return
         mut held := { found }
         // What fails in the rest is kept as a notice; a broken wire stays marked.
-        if held.ready!(&self.sql) is Err(error) { held.unheard!(&error) }
+        if held.ready(&self.sql) is Err(error) { held.unheard(&error) }
         self.db.give(held)
     }
 }
@@ -98,7 +98,7 @@ begin(T, P) := (
     sql: &str
     params: &P
 ) -> Result((statements.Prepared, row.Plan(T)), errors.Error) {
-    prepared := held.prepare!(sql)?
+    prepared := held.prepare(sql)?
     not prepared.gives => Err(errors.Column(
         "the statement gives no rows: run it with `exec`"
         sql.copy()
@@ -106,6 +106,6 @@ begin(T, P) := (
     plan: row.Plan(T) = row.plan(&prepared.columns).map_err((why) {
         errors.Column(why, sql.copy())
     })?
-    running := held.start!(sql, params)?
+    running := held.start(sql, params)?
     Ok((running, plan))
 }

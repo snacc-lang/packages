@@ -126,12 +126,12 @@ pub Steps := (more: List(i32), by: List(u32), less: List(i16)) {
             step := int(one) * 8
             less := (most + step - 1) / step
             // Half a step to round. The rest is what `divided` has too much.
-            out.more.push!(i32(step / 2 + less * step - 1) - above)
-            out.by.push!(u32((bits.shl(1, 32) + step - 1) / step))
-            out.less.push!(i16(less))
+            out.more.push(i32(step / 2 + less * step - 1) - above)
+            out.by.push(u32((bits.shl(1, 32) + step - 1) / step))
+            out.less.push(i16(less))
         }
         // `divided` also looks at what is behind each of them.
-        out.by.push!(0)
+        out.by.push(0)
         out
     }
 }

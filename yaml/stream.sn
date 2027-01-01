@@ -17,37 +17,37 @@ pub read := (src: &str, depth: int) -> Result(nodes.Tree, fault.Fault) {
     // Whether a directive may stand here: at the start, and behind `...`.
     mut ended := True
     while {
-        from.to_content!()
+        from.to_content()
         if from.eof() { break }
         if from.marker('.') {
             from.at += 3
-            from.end_line!()?
+            from.end_line()?
             ended = True
             continue
         }
-        from.handles.clear!()
-        from.anchors.clear!()
+        from.handles.clear()
+        from.anchors.clear()
         mut versioned := False
         mut directed := False
         while from.at == from.line and from.peek() == '%' {
             if not ended { return Err(from.expected("`...` in front of a directive")) }
-            from.directive!(&mut versioned)?
+            from.directive(&mut versioned)?
             directed = True
         }
         opened := from.marker('-')
         if directed and not opened { return Err(from.expected("`---` behind the directives")) }
         if not opened and not ended { return Err(from.expected("`---` or the end")) }
         if opened { from.at += 3 }
-        root := from.block!(-1, block.Before.Marker)?
+        root := from.block(-1, block.Before.Marker)?
         closed := from.marker('.')
         if closed {
             from.at += 3
-            from.end_line!()?
+            from.end_line()?
         } else if not from.eof() and not from.marker('-') {
             return Err(from.expected("the end of the document"))
         }
         ended = closed
-        documents.push!(nodes.Document(root, opened, closed))
+        documents.push(nodes.Document(root, opened, closed))
     }
     Ok(nodes.Tree(replace(&mut from.all, []), documents, replace(&mut from.comments, [])))
 }

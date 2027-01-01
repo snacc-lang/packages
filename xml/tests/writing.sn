@@ -13,12 +13,12 @@ atom := "http://www.w3.org/2005/Atom"
 
 test "a tree that was built" {
     mut root := xml.Element.new("feed", atom)
-    root.set!("lang", "en", xml.xml_space)
+    root.set("lang", "en", xml.xml_space)
     mut entry := xml.Element.new("entry", atom)
-    entry.set!("kind", "a<\"b\n", "urn:other")
-    entry.push_text!("1 < 2 & 3 ]]> \r")
-    root.push!(entry)
-    root.push!(xml.Element.new("plain"))
+    entry.set("kind", "a<\"b\n", "urn:other")
+    entry.push_text("1 < 2 & 3 ]]> \r")
+    root.push(entry)
+    root.push(xml.Element.new("plain"))
     text := xml.print(&root)?
     text == "<feed xmlns=\"{atom}\" xml:lang=\"en\"><entry xmlns:ns1=\"urn:other\" ns1:kind=\"a&lt;&quot;b&#xA;\">1 &lt; 2 &amp; 3 ]]&gt; &#xD;</entry><plain xmlns=\"\"/></feed>"
     back: xml.Element = xml.parse(text)?
@@ -44,10 +44,10 @@ test "what has no XML is refused" {
         ("\xEF\xBF\xBE", "the characters U+FFFE and U+FFFF have no place in XML")
     ] {
         mut element := xml.Element.new("a")
-        element.push_text!(text)
+        element.push_text(text)
         said(xml.print(&element)) == why
         mut other := xml.Element.new("a")
-        other.set!("b", text)
+        other.set("b", text)
         said(xml.print(&other)) == why
     }
     for node in [
@@ -58,11 +58,11 @@ test "what has no XML is refused" {
         xml.Node.Doctype("<!DOCTYPE a><b/>")
     ] {
         mut element := xml.Element.new("a")
-        element.nodes.push!(node.copy())
+        element.nodes.push(node.copy())
         xml.print(&element) is Err(_)
     }
     mut two := xml.Element.new("a", "u", "p")
-    two.set!("b", "", "v", "p")
+    two.set("b", "", "v", "p")
     said(xml.print(&two)) == "the prefix `p` would need two namespaces in one tag"
     mut twice := xml.Element.new("a")
     twice.attributes = [
@@ -83,10 +83,10 @@ test "the canonical form" {
 test "written piece by piece" {
     out := testing.output()
     mut to := xml.writer(&out, indent = 1)
-    to.start!(&xml.Tag(xml.Name("urlset", "urn:s")))?
-    for i in 0..3 { to.write!(&Url("https://example.org/{i}"))? }
-    to.end!()?
-    to.finish!()?
+    to.start(&xml.Tag(xml.Name("urlset", "urn:s")))?
+    for i in 0..3 { to.write(&Url("https://example.org/{i}"))? }
+    to.end()?
+    to.finish()?
     out.str() == "<urlset xmlns=\"urn:s\">\n <url xmlns=\"\">\n  <loc>https://example.org/0</loc>\n </url>\n <url xmlns=\"\">\n  <loc>https://example.org/1</loc>\n </url>\n <url xmlns=\"\">\n  <loc>https://example.org/2</loc>\n </url>\n</urlset>"
 }
 @xml.Key("url")
@@ -95,24 +95,24 @@ Url := (loc: str)
 test "a writer says what is not whole" {
     out := testing.output()
     mut to := xml.writer(&out)
-    to.start!(&xml.Tag(xml.Name("a")))?
-    to.finish!() is Err(Unwritable(why)) and why.why == "an element is not closed"
+    to.start(&xml.Tag(xml.Name("a")))?
+    to.finish() is Err(Unwritable(why)) and why.why == "an element is not closed"
     mut other := xml.writer(&out)
-    other.end!() is Err(_)
-    other.text!("x") is Err(_)
+    other.end() is Err(_)
+    other.text("x") is Err(_)
     full := testing.output(most = 10)
     mut third := xml.writer(&full)
-    third.start!(&xml.Tag(xml.Name("a")))?
-    third.text!("x".repeat(100))?
-    third.end!()?
-    third.finish!() is Err(Io(_))
+    third.start(&xml.Tag(xml.Name("a")))?
+    third.text("x".repeat(100))?
+    third.end()?
+    third.finish() is Err(Io(_))
 }
 test "events go through a writer as they came" {
     text := "<?pi?><a xmlns=\"u\" b=\"c\"><d/>e<!--f--></a>"
     out := testing.output()
     mut to := xml.writer(&out)
     mut events := xml.scan(text)
-    while events.next!() is Some(got) { to.write!(&got?)? }
-    to.finish!()?
+    while events.next() is Some(got) { to.write(&got?)? }
+    to.finish()?
     out.str() == "<?pi?><a xmlns=\"u\" b=\"c\"><d/>e<!--f--></a>"
 }

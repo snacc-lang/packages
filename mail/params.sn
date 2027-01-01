@@ -67,10 +67,10 @@ push := (parts: &mut List(Part), name: &str, value: str) {
             and digits.len() < 5
             and int.parse(digits) is Some(place)
             and place >= 0 {
-        parts.push!(Part(first, place, coded, value))
+        parts.push(Part(first, place, coded, value))
         return
     }
-    parts.push!(Part(base, { coded => whole, plain }, coded, value))
+    parts.push(Part(base, { coded => whole, plain }, coded, value))
 }
 // Each name with its value. One in every script goes before its parts, and those before a plain
 // one.
@@ -92,7 +92,7 @@ joined := (parts: List(Part)) -> List(Param) {
             // Only later parts of something that never began.
             extended(&all.sorted_on((one) { one.place }))
         }
-        out.push!(Param(name.copy(), value))
+        out.push(Param(name.copy(), value))
     }
     out
 }
@@ -113,7 +113,7 @@ extended := (parts: &List(Part)) -> str {
             charset = charsets.Charset.find(name)
             text = value
         }
-        if one.coded { percent(text, &mut bytes) } else { bytes.push_str!(text) }
+        if one.coded { percent(text, &mut bytes) } else { bytes.push_str(text) }
         next += 1
     }
     (text, _) := charset.or(.Utf8).read(&bytes)
@@ -123,10 +123,10 @@ percent := (text: &str, out: &mut List(u8)) {
     mut at := 0
     while at < text.len() {
         if text[at] == '%' and transfer.pair(text, at + 1) is Some(byte) {
-            out.push!(byte)
+            out.push(byte)
             at += 3
         } else {
-            out.push!(text[at])
+            out.push(text[at])
             at += 1
         }
     }
@@ -136,14 +136,14 @@ percent := (text: &str, out: &mut List(u8)) {
 short := 60
 // Writes `; name=value` in ASCII. A value of another script, or a long one, goes in parts.
 pub write := (to: &mut fold.Writer, name: &str, value: &str) {
-    to.join!(";")
+    to.join(";")
     is_plain := problem.is_printable(value) and not value.has("=?")
     if value != "" and value.find_by((c) { not is_token(c) }) is None and value.len() <= short {
-        to.word!("{name}={value}")
+        to.word("{name}={value}")
         return
     }
     if is_plain and value.len() <= short {
-        to.word!("{name}={address.quote(value)}")
+        to.word("{name}={address.quote(value)}")
         return
     }
     mut parts: List(str) = []
@@ -151,19 +151,19 @@ pub write := (to: &mut fold.Writer, name: &str, value: &str) {
     for one in value.chars() {
         more := urls.escape(one)
         if held.len() + more.len() > 50 {
-            parts.push!(str.from(&held))
+            parts.push(str.from(&held))
             held = []
         }
-        held.push_str!(&more)
+        held.push_str(&more)
     }
-    parts.push!(str.from(&held))
+    parts.push(str.from(&held))
     if parts.len() == 1 {
-        to.word!("{name}*=utf-8''{parts[0]}")
+        to.word("{name}*=utf-8''{parts[0]}")
         return
     }
     for i in 0..parts.len() {
-        if i > 0 { to.join!(";") }
-        to.word!("{name}*{i}*={ i == 0 => "utf-8''", "" }{parts[i]}")
+        if i > 0 { to.join(";") }
+        to.word("{name}*{i}*={ i == 0 => "utf-8''", "" }{parts[i]}")
     }
 }
 // RFC 2045, 5.1.
@@ -195,8 +195,8 @@ test "parameters that are read" {
 test "parameters that are written" {
     write_one := (value: str) -> str {
         mut to := fold.Writer.new()
-        to.begin!("Content-Disposition")
-        to.word!("attachment")
+        to.begin("Content-Disposition")
+        to.word("attachment")
         write(&mut to, "filename", &value)
         str.from(&to.out).slice(20, to.out.len())
     }

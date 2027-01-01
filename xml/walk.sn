@@ -15,9 +15,9 @@ pub document := (to: &mut printer.Printer, of: &tree.Document) -> Result((), err
 // What can stand beside the root.
 beside := (to: &mut printer.Printer, node: &tree.Node) -> Result((), errors.PrintError) {
     node is {
-        Comment(text) => to.comment!(&text)
-        Instruction(target, data) => to.instruction!(&target, &data)
-        Doctype(text) => to.doctype!(&text)
+        Comment(text) => to.comment(&text)
+        Instruction(target, data) => to.instruction(&target, &data)
+        Doctype(text) => to.doctype(&text)
         Element(_) => Err(errors.PrintError("", "a document has one root element"))
         Text(_) => Err(errors.PrintError("", "text stands only in an element"))
     }
@@ -43,19 +43,19 @@ pub element := (to: &mut printer.Printer, of: &tree.Element) -> Result((), error
         }
     }
     tag := name.Tag(of.name.copy(), of.attributes.copy(), of.declares.copy())
-    to.start!(&tag, mixed = texts)?
+    to.start(&tag, mixed = texts)?
     for node in &of.nodes {
         node is {
             Element(child) => element(to, &child)?
-            Text(text) => if not relaid { to.text!(&text)? }
-            Comment(text) => to.comment!(&text)?
-            Instruction(target, data) => to.instruction!(&target, &data)?
+            Text(text) => if not relaid { to.text(&text)? }
+            Comment(text) => to.comment(&text)?
+            Instruction(target, data) => to.instruction(&target, &data)?
             Doctype(_) => return Err(
                 errors.PrintError("", "a DOCTYPE stands in front of the root element")
             )
         }
     }
-    to.end!()
+    to.end()
 }
 is_blank := (text: &str) -> bool {
     for i in 0..text.len() { if not chars.is_space(text[i]) { return False } }

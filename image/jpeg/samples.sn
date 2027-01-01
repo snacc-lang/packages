@@ -24,7 +24,7 @@ assembled(P: Pixel) := (file: &mut markers.File) -> Picture(P) {
     parts := &frame.parts
     width := frame.width
     mut out: List(P) = []
-    out.reserve!(width * frame.height)
+    out.reserve(width * frame.height)
     if parts.len() == 1 {
         for y in 0..frame.height {
             sheet.add(&parts[0].samples, y * parts[0].wide * 8, width, &gray, &mut out)

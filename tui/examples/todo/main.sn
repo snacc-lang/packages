@@ -16,56 +16,56 @@ Board := (
     adding: bool = False
 ) {
     // Whether the program goes on.
-    update! := (&mut self, event: &tui.Event) -> bool {
+    update := (&mut self, event: &tui.Event) -> bool {
         Typed(press) := event else => return True
         press == tui.Press(terminal.Char("c"), ctrl = True) => False
         self.adding => {
-            self.typed!(press)
+            self.typed(press)
             True
         }
-        _ = self.picked.press!(press, self.todos.len())
+        _ = self.picked.press(press, self.todos.len())
         &press.key is {
             terminal.Escape => return False
-            terminal.Enter => self.toggle!()
-            terminal.Delete => self.delete!()
+            terminal.Enter => self.toggle()
+            terminal.Delete => self.delete()
             terminal.Char(c) => c is {
                 "q" => return False
-                " " => self.toggle!()
+                " " => self.toggle()
                 "a" => { self.adding = True }
-                "d" => self.delete!()
+                "d" => self.delete()
                 _ => ()
             }
             _ => ()
         }
         True
     }
-    typed! := (&mut self, press: &terminal.Press) {
+    typed := (&mut self, press: &terminal.Press) {
         &press.key is {
             terminal.Escape => {
-                _ = self.field.take!()
+                _ = self.field.take()
                 self.adding = False
             }
             terminal.Enter => {
-                title := self.field.take!().trim().copy()
+                title := self.field.take().trim().copy()
                 if title != "" {
-                    self.todos.push!(Todo(title))
-                    self.picked.move!(self.todos.len(), self.todos.len())
+                    self.todos.push(Todo(title))
+                    self.picked.move(self.todos.len(), self.todos.len())
                 }
                 self.adding = False
             }
-            _ => { _ = self.field.press!(press) }
+            _ => { _ = self.field.press(press) }
         }
     }
-    toggle! := (&mut self) {
+    toggle := (&mut self) {
         if self.picked.at < self.todos.len() {
             self.todos[self.picked.at].done = not self.todos[self.picked.at].done
         }
     }
-    delete! := (&mut self) {
-        if self.picked.at < self.todos.len() { _ = self.todos.remove!(self.picked.at) }
-        self.picked.move!(0, self.todos.len())
+    delete := (&mut self) {
+        if self.picked.at < self.todos.len() { _ = self.todos.remove(self.picked.at) }
+        self.picked.move(0, self.todos.len())
     }
-    view! := (&mut self, frame: &mut tui.Frame) {
+    view := (&mut self, frame: &mut tui.Frame) {
         parts := frame.area().rows(&[.Fixed(1), .Fill(1), .Fixed(3), .Fixed(1)])
         done := self.todos.count((one) { one.done })
         tui.Gauge(done, self.todos.len(), "{done} of {self.todos.len()}").draw(
@@ -97,10 +97,10 @@ main := (sys: System) -> Result((), io.Error) {
     mut board := Board([Todo("try snacc", True), Todo("write a terminal program")])
     while {
         mut frame := screen.frame()
-        board.view!(&mut frame)
-        screen.show!(frame)?
-        Some(event) := screen.next!()? else => continue
-        if not board.update!(&event) { return Ok(()) }
+        board.view(&mut frame)
+        screen.show(frame)?
+        Some(event) := screen.next()? else => continue
+        if not board.update(&event) { return Ok(()) }
     }
 }
 
@@ -109,18 +109,18 @@ typed := (key: terminal.Key) -> tui.Event { .Typed(tui.Press(key)) }
 test "a todo is added, done and deleted" {
     mut board := Board()
     mut frame := tui.Frame.new(30, 9)
-    board.view!(&mut frame)
+    board.view(&mut frame)
     frame.str().find("nothing to do") is Some(_)
     for key in [terminal.Char("a"), terminal.Paste("milk"), terminal.Enter, terminal.Char(" ")] {
-        board.update!(&typed(key))
+        board.update(&typed(key))
     }
     board.todos == [Todo("milk", True)]
     mut next := tui.Frame.new(30, 9)
-    board.view!(&mut next)
+    board.view(&mut next)
     next.str() == use "screen.txt"
-    board.update!(&typed(terminal.Char("d")))
+    board.update(&typed(terminal.Char("d")))
     board.todos == []
-    not board.update!(&typed(terminal.Char("q")))
+    not board.update(&typed(terminal.Char("q")))
 }
 test "no window is too small" {
     mut board := Board([Todo("語語語 a long title", True)], adding = True)
@@ -128,7 +128,7 @@ test "no window is too small" {
     for width in 0..12 {
         for height in 0..10 {
             mut frame := tui.Frame.new(width, height)
-            board.view!(&mut frame)
+            board.view(&mut frame)
         }
     }
 }

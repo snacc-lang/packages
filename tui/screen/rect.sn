@@ -26,7 +26,7 @@ pub Rect := (x: int, y: int, width: int, height: int) {
         mut out: List(Rect) = []
         mut at := self.y
         for height in divide(self.height, sizes, gap) {
-            out.push!(Rect(self.x, numbers.min(at, self.bottom()), self.width, height))
+            out.push(Rect(self.x, numbers.min(at, self.bottom()), self.width, height))
             at = plus(at, plus(height, gap))
         }
         out
@@ -36,7 +36,7 @@ pub Rect := (x: int, y: int, width: int, height: int) {
         mut out: List(Rect) = []
         mut at := self.x
         for width in divide(self.width, sizes, gap) {
-            out.push!(Rect(numbers.min(at, self.right()), self.y, width, self.height))
+            out.push(Rect(numbers.min(at, self.right()), self.y, width, self.height))
             at = plus(at, plus(width, gap))
         }
         out
@@ -89,7 +89,7 @@ divide := (whole: int, sizes: &List(Size), gap: int) -> List(int) {
         given := numbers.clamp(asked, 0, left)
         left -= given
         weights += weight
-        out.push!(given)
+        out.push(given)
     }
     mut shared := left
     for (i, size) in sizes.enumerate() {

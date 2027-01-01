@@ -18,7 +18,7 @@ turned := {
             for k in 0..4 {
                 if bits.shr(some, k) % 2 == 1 { all += bits.shl(u64(1), places[four * 4 + k]) }
             }
-            out.push!(all)
+            out.push(all)
         }
     }
     out

@@ -14,13 +14,13 @@ pub locks := (dir: &fs.Dir) -> Result(str) {
     mut out: List(str) = []
     mut held := first.begin()?
     _ = first.exec("insert into t values(1)")?
-    out.push!({ second.begin() is Err(why) => "busy {why.is_busy()}", "began" })
+    out.push({ second.begin() is Err(why) => "busy {why.is_busy()}", "began" })
     // A reader goes on while a writer has not committed.
     n: int = second.one("select count(*) from t")?
-    out.push!(n.str())
-    held.commit!()?
+    out.push(n.str())
+    held.commit()?
     after: int = second.one("select count(*) from t")?
-    out.push!(after.str())
+    out.push(after.str())
     Ok(out.join("; "))
 }
 // Tasks with a connection each, and tasks that share one.
@@ -34,7 +34,7 @@ pub tasked := (all: &tasks.Tasks, dir: &fs.Dir) -> Result(str) {
         for n in 0..25 {
             mut tx := db.begin()?
             _ = db.exec("insert into t values(?, ?)", (who, n))?
-            tx.commit!()?
+            tx.commit()?
         }
         Ok(())
     }) {

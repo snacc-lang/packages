@@ -22,13 +22,13 @@ pub Declarations := (
     lists: maps.Map(str, List(Declared)) = maps.Map.new()
 ) {
     // Takes what the DTD adds from what it may add.
-    pub spend! := (&mut self, count: int, what: str) -> Result((), errors.Problem) {
+    pub spend := (&mut self, count: int, what: str) -> Result((), errors.Problem) {
         count > self.left => Err(errors.Problem.Unapplied(what))
         self.left -= count
         Ok(())
     }
     // Appends what `&name;` stands for, in the content or, with `quoted`, in an attribute.
-    pub put! := (
+    pub put := (
         &mut self
         out: &mut List(u8)
         name: &str
@@ -36,7 +36,7 @@ pub Declarations := (
         deep: int = 0
     ) -> Result((), errors.Problem) {
         standard(name) is Some(c) => {
-            out.push!(c)
+            out.push(c)
             Ok(())
         }
         Some(entity) := self.entities.get(name) else => Err(errors.Problem.Entity(name.copy()))
@@ -48,7 +48,7 @@ pub Declarations := (
         }
         // An entity that holds itself would go on until nothing is left.
         deep == 16 => Err(errors.Problem.TooDeep(16))
-        self.spend!(text.len() + 1, "declares an entity that the document uses")?
+        self.spend(text.len() + 1, "declares an entity that the document uses")?
         bytes := text.bytes()
         mut at := 0
         while at < bytes.len() {
@@ -58,7 +58,7 @@ pub Declarations := (
                 return Err(errors.Problem.Markup(name.copy()))
             }
             if c != '&' {
-                out.push!({ quoted and chars.is_space(c) => ' ', c })
+                out.push({ quoted and chars.is_space(c) => ' ', c })
                 at += 1
                 continue
             }
@@ -66,7 +66,7 @@ pub Declarations := (
                 return Err(errors.Problem.Broken("an entity holds a `&` that begins no reference"))
             found is {
                 Code(code) => push_code(out, code)
-                Named(inner) => self.put!(out, &inner, quoted, deep + 1)?
+                Named(inner) => self.put(out, &inner, quoted, deep + 1)?
             }
             at = after
         }
@@ -86,12 +86,12 @@ standard := (name: &str) -> Option(u8) {
 // The value of a list of words: one space between them, and none around.
 pub single_spaced := (value: &str) -> str {
     mut kept: List(str) = []
-    for word in value.split(" ") { if word != "" { kept.push!(word) } }
+    for word in value.split(" ") { if word != "" { kept.push(word) } }
     kept.join(" ")
 }
 
 pub push_code := (out: &mut List(u8), code: int) {
-    if not out.push_rune!(code) { panic("a character of XML is a code point") }
+    if not out.push_rune(code) { panic("a character of XML is a code point") }
 }
 
 pub Reference := Code(int) | Named(str)

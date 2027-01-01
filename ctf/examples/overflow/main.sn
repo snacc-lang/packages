@@ -12,15 +12,15 @@ main := (sys: System) -> Result {
 
     // One run with a pattern says how far the return address is from the name.
     mut first := ctf.start(&program)?
-    first.send!(ctf.cyclic(200), after = "name: ")?
-    _ = first.until!("crashed at ")?
-    Some(offset) := ctf.cyclic_find(ctf.address(first.line!()?)?) else =>
+    first.send(ctf.cyclic(200), after = "name: ")?
+    _ = first.until("crashed at ")?
+    Some(offset) := ctf.cyclic_find(ctf.address(first.line()?)?) else =>
         return Err("it crashed somewhere else")
     sys.stdout.print("the return address is {offset} bytes behind the name")
 
     mut second := ctf.start(&program)?
-    second.send!(ctf.flat([ctf.At(offset), elf.symbol("win")?]), after = "name: ")?
-    _ = second.line!()?
-    sys.stdout.print(second.line!()?)
+    second.send(ctf.flat([ctf.At(offset), elf.symbol("win")?]), after = "name: ")?
+    _ = second.line()?
+    sys.stdout.print(second.line()?)
     Ok(())
 }

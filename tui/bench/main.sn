@@ -39,7 +39,7 @@ measure := (
     while {
         piece := screen.read(65536)?
         if piece.len() == 0 { break }
-        said.extend!(&piece)
+        said.extend(&piece)
     }
     mut rest := str.from(&said)
     for what in ["full", "cell"] {
@@ -62,8 +62,8 @@ counted := 300
 fill := (frame: &mut tui.Frame, turn: int) {
     for y in 0..frame.height {
         mut line: List(u8) = []
-        for x in 0..frame.width { line.push!(u8.truncate('a' + ((x + y + turn) % 26))) }
-        _ = frame.write!(0, y, &str.from(&line), tui.Style(fg = .Index(u8(1 + y % 6))))
+        for x in 0..frame.width { line.push(u8.truncate('a' + ((x + y + turn) % 26))) }
+        _ = frame.write(0, y, &str.from(&line), tui.Style(fg = .Index(u8(1 + y % 6))))
     }
 }
 
@@ -79,19 +79,19 @@ child := (sys: &System) -> Result((), io.Error) {
                 began := sys.clock.steady()
                 mut frame := screen.frame()
                 fill(&mut frame, { is_whole => turn, 0 })
-                if not is_whole { _ = frame.write!(100, 30, { turn % 2 == 0 => "X", "Y" }) }
+                if not is_whole { _ = frame.write(100, 30, { turn % 2 == 0 => "X", "Y" }) }
                 middle := sys.clock.steady()
-                screen.show!(frame)?
+                screen.show(frame)?
                 ended := sys.clock.steady()
                 if turn >= warm {
-                    drawn.push!(middle - began)
-                    shown.push!(ended - middle)
+                    drawn.push(middle - began)
+                    shown.push(ended - middle)
                 }
             }
-            drawn.sort!()
-            shown.sort!()
+            drawn.sort()
+            shown.sort()
             half := counted / 2
-            said.push!("times {what} draw {drawn[half] / 1000} us show {shown[half] / 1000} us")
+            said.push("times {what} draw {drawn[half] / 1000} us show {shown[half] / 1000} us")
             sys.stdout.write(&"\x1B]0;{what}\x07".bytes())?
         }
     }

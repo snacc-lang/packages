@@ -32,13 +32,13 @@ pub read := (raw: &str) -> (List(str), bool) {
             break
         }
         id := words.dense(raw.view(from + 1, to))
-        if is_known(&id) { out.push!(id) } else { is_odd = True }
+        if is_known(&id) { out.push(id) } else { is_odd = True }
         at = to + 1
     }
     rest := raw.view(at, raw.len()).trim()
     if rest != "" {
         is_odd = True
-        if out.len() == 0 and rest.has("@") and is_known(rest) { out.push!(rest.copy()) }
+        if out.len() == 0 and rest.has("@") and is_known(rest) { out.push(rest.copy()) }
     }
     (out, is_odd)
 }

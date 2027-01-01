@@ -39,11 +39,11 @@ made := (count: int, size: int, letters: &str) -> List(u8) {
     mut word := [0]
     while out.len() < count {
         if size % word.len() == 0 {
-            for one in numbers_of(&word, count - out.len()) { out.push!(letters[one]) }
+            for one in numbers_of(&word, count - out.len()) { out.push(letters[one]) }
         }
         period := word.len()
-        for i in period..size { word.push!(word[i - period]) }
-        while word.len() > 0 and word[word.len() - 1] == letters.len() - 1 { _ = word.pop!() }
+        for i in period..size { word.push(word[i - period]) }
+        while word.len() > 0 and word[word.len() - 1] == letters.len() - 1 { _ = word.pop() }
         if word.len() == 0 { break }
         word[word.len() - 1] += 1
     }

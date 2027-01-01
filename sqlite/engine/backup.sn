@@ -19,11 +19,11 @@ pub Backup := priv (
 ) {
     // Copies so many pages, or all that are left, and says whether it is done. Between two steps
     // others can write to the source, and then the copy starts over.
-    pub step! := (&mut self, pages: int = -1) -> Result(bool, errors.Error) {
+    pub step := (&mut self, pages: int = -1) -> Result(bool, errors.Error) {
         not self.open => Err(errors.Parameter("this backup is over already", ""))
         code := int(linked.backup_step(self.copy, i32(pages)))
         if code == 101 {
-            self.finish!()?
+            self.finish()?
             return Ok(True)
         }
         code == 0 => Ok(False)
@@ -35,7 +35,7 @@ pub Backup := priv (
     }
     // All pages of the source.
     pub pages := (&self) -> int { { self.open => int(linked.backup_pages(self.copy)), 0 } }
-    finish! := (&mut self) -> Result((), errors.Error) {
+    finish := (&mut self) -> Result((), errors.Error) {
         not self.open => Ok(())
         self.open = False
         code := int(linked.backup_finish(self.copy))
@@ -43,7 +43,7 @@ pub Backup := priv (
         Err(errors.plain(code))
     }
     // One that is dropped before it is done leaves the other database as it was.
-    pub drop! := (&mut self) { _ = self.finish!() }
+    pub drop := (&mut self) { _ = self.finish() }
 }
 pub(engine) new := (
     from: &database.Database
@@ -64,7 +64,7 @@ test "a database is copied page by page" {
     copy := opening.memory()?
     {
         mut going := db.backup(&copy)?
-        while not going.step!(1)? {
+        while not going.step(1)? {
             if going.remaining() >= going.pages() { panic("nothing was copied") }
         }
     }

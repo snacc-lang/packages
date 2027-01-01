@@ -29,12 +29,12 @@ pub Scram := (binding: Binding, nonce: str, user: str, first: str = "", expected
         }
     }
     // The message that begins.
-    pub start! := (&mut self) -> List(u8) {
+    pub start := (&mut self) -> List(u8) {
         self.first = "n={self.user},r={self.nonce}"
         "{self.header()}{self.first}".bytes()
     }
     // The answer to the server's first: the proof. `rounds` are what is taken of the server.
-    pub prove! := (
+    pub prove := (
         &mut self
         password: &str
         answer: &List(u8)
@@ -54,7 +54,7 @@ pub Scram := (binding: Binding, nonce: str, user: str, first: str = "", expected
             "the server asks for {times} rounds of SCRAM, and {rounds.least} to {rounds.most} are taken (`limits.rounds`)"
         ))
         mut bound := self.header().bytes()
-        if self.binding is Certificate(hash) { bound.extend!(hash) }
+        if self.binding is Certificate(hash) { bound.extend(hash) }
         without := "c={base64.print(&bound)},r={nonce}"
         said := "{self.first},{text},{without}".bytes()
 
@@ -63,7 +63,7 @@ pub Scram := (binding: Binding, nonce: str, user: str, first: str = "", expected
         stored := sha2.sha256(&client).bytes()
         signature := mac(&stored, &said)
         mut proof: List(u8) = []
-        for i in 0..client.len() { proof.push!(bits.xor(client[i], signature[i])) }
+        for i in 0..client.len() { proof.push(bits.xor(client[i], signature[i])) }
         server := mac(&salted_password, &"Server Key".bytes())
         self.expected = mac(&server, &said)
         Ok("{without},p={base64.print(&proof)}".bytes())
@@ -90,13 +90,13 @@ mac := (key: &List(u8), bytes: &List(u8)) -> List(u8) {
 pbkdf2 := (password: &List(u8), salt: &List(u8), rounds: int) -> List(u8) {
     base := hmac.Hasher.new(sha2.Sha256.new, password)
     mut step := base.again()
-    step.push!(salt)
-    step.push!(&[0, 0, 0, 1])
+    step.push(salt)
+    step.push(&[0, 0, 0, 1])
     mut last := step.finish().bytes()
     mut out := last.copy()
     for _ in 1..rounds {
         mut next := base.again()
-        next.push!(&last)
+        next.push(&last)
         last = next.finish().bytes()
         for i in 0..out.len() { out[i] = bits.xor(out[i], last[i]) }
     }
@@ -110,8 +110,8 @@ usual := (least = 4_096, most = 1_000_000)
 
 test "the exchange of RFC 7677" {
     mut one := example()
-    str.from(&one.start!()) == "n,,n=user,r=rOprNGfwEbeRWgbNEkqO"
-    proof := one.prove!(&"pencil", &answered.bytes(), usual)?
+    str.from(&one.start()) == "n,,n=user,r=rOprNGfwEbeRWgbNEkqO"
+    proof := one.prove(&"pencil", &answered.bytes(), usual)?
     str.from(
         &proof
     ) == "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
@@ -130,8 +130,8 @@ test "what a server may not answer" {
         "m=x,r=rOprNGfwEbeRWgbNEkqOx,s=W22Z,i=4096"
     ] {
         mut one := example()
-        _ = one.start!()
-        one.prove!(&"pencil", &bad.bytes(), usual) is Err(_)
+        _ = one.start()
+        one.prove(&"pencil", &bad.bytes(), usual) is Err(_)
     }
     // Nothing is proved before the exchange.
     example().check(&"v=".bytes()) is Err(_)

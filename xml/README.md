@@ -18,7 +18,7 @@ Feed := (title: str, entry: List(Entry))
 titles := (text: str) -> Result(List(str)) {
     feed: Feed = xml.parse(text)?
     mut out: List(str) = []
-    for one in &feed.entry { out.push!(one.title) }
+    for one in &feed.entry { out.push(one.title) }
     Ok(out)
 }
 ```
@@ -28,11 +28,11 @@ titles := (text: str) -> Result(List(str)) {
 | | |
 |---|---|
 | `parse(text)` | `Result(T, xml.Error)`: a record, an `xml.Element` (the root) or an `xml.Document` |
-| `reader(&stream)`, `scan(text)` | `Reader`, whose `next!` gives one `Event` after the other and holds one piece at a time |
-| `events.read!(tag)`, `events.skip!()` | inside a stream: the element of this `Start` as a record or `Element`, or past it |
+| `reader(&stream)`, `scan(text)` | `Reader`, whose `next` gives one `Event` after the other and holds one piece at a time |
+| `events.read(tag)`, `events.skip()` | inside a stream: the element of this `Start` as a record or `Element`, or past it |
 | `print(&value, indent = 0)` | `Result(str, xml.PrintError)`, compact, or laid out |
 | `canonical(&value, comments = False)` | Canonical XML 1.0 of a whole document |
-| `writer(&stream)` | `start!`, `write!`, `text!`, `end!`, `finish!`, for what is too large to build |
+| `writer(&stream)` | `start`, `write`, `text`, `end`, `finish`, for what is too large to build |
 | `from(&element)` | a record out of a tree |
 
 A large file, record by record:
@@ -46,10 +46,10 @@ Url := (loc: str)
 count(R: io.Reader) := (file: &R) -> Result(int) {
     mut events := xml.reader(file)
     mut seen := 0
-    while events.next!() is Some(got) {
+    while events.next() is Some(got) {
         got? is {
             Start(tag) and tag.name.local == "url" => {
-                url: Url = events.read!(tag)?
+                url: Url = events.read(tag)?
                 if url.loc != "" { seen += 1 }
             }
             _ => ()
@@ -66,7 +66,7 @@ tree, for records and for the canonical form, so `child("entry")` does not find 
 say `child("entry", ns)`. Without `ns` it means no namespace.
 
 The tree has `attr(name, ns)`, `child(name, ns)`, `children(name, ns)`, `elements()`, `text()`,
-`set!`, `push!` and `push_text!`. There is no path language: two calls are as short as a path.
+`set`, `push` and `push_text`. There is no path language: two calls are as short as a path.
 
 ## Records
 

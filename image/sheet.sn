@@ -26,10 +26,10 @@ pub Sheet := (width: int, height: int, layout: Layout, data: List(u8)) {
         step := self.layout.channels() * wide
         keep := layout.channels() * wide
         mut data: List(u8) = []
-        data.reserve!(self.width * self.height * keep)
+        data.reserve(self.width * self.height * keep)
         mut at := 0
         while at < self.data.len() {
-            data.extend_slice!(&self.data, at, at + keep)
+            data.extend_slice(&self.data, at, at + keep)
             at += step
         }
         Sheet(self.width, self.height, layout, data)
@@ -47,7 +47,7 @@ pub Sheet := (width: int, height: int, layout: Layout, data: List(u8)) {
     pub picture(P: Pixel) := (&self) -> Picture(P) {
         count := self.width * self.height
         mut out: List(P) = []
-        out.reserve!(count)
+        out.reserve(count)
         add(&self.data, 0, count, &self.layout, &mut out)
         Picture(self.width, self.height, out)
     }
@@ -72,7 +72,7 @@ pub add(P: Pixel) := (
             g := { color => u16(data[at + 1]) * 257, r }
             b := { color => u16(data[at + 2]) * 257, r }
             a := { alpha => u16(data[at + step - 1]) * 257, 65_535 }
-            out.push!(P.of(Rgba(r, g, b, a)))
+            out.push(P.of(Rgba(r, g, b, a)))
         }
         return
     }
@@ -84,7 +84,7 @@ pub add(P: Pixel) := (
         g := { color => word(at + 2), r }
         b := { color => word(at + 4), r }
         a := { alpha => word(at + step - 2), 65_535 }
-        out.push!(P.of(Rgba(r, g, b, a)))
+        out.push(P.of(Rgba(r, g, b, a)))
     }
 }
 
@@ -103,19 +103,19 @@ direct(P) := (
             if not layout.color or layout.alpha { return False }
             for i in 0..count {
                 at := from + i * 3
-                out.push!(Rgb(data[at], data[at + 1], data[at + 2]))
+                out.push(Rgb(data[at], data[at + 1], data[at + 2]))
             }
         }
         Rgba(u8) => {
             if not layout.color or not layout.alpha { return False }
             for i in 0..count {
                 at := from + i * 4
-                out.push!(Rgba(data[at], data[at + 1], data[at + 2], data[at + 3]))
+                out.push(Rgba(data[at], data[at + 1], data[at + 2], data[at + 3]))
             }
         }
         Gray(u8) => {
             if layout.color or layout.alpha { return False }
-            for i in 0..count { out.push!(Gray(data[from + i])) }
+            for i in 0..count { out.push(Gray(data[from + i])) }
         }
         _ => return False
     }
@@ -131,19 +131,19 @@ pub add_words(P: Pixel) := (line: &List(u32), count: int, out: &mut List(P)) {
         Rgb(u8) => {
             for i in 0..count {
                 word := line[i]
-                out.push!(Rgb(byte(word, 0), byte(word, 1), byte(word, 2)))
+                out.push(Rgb(byte(word, 0), byte(word, 1), byte(word, 2)))
             }
         }
         Rgba(u8) => {
             for i in 0..count {
                 word := line[i]
-                out.push!(Rgba(byte(word, 0), byte(word, 1), byte(word, 2), byte(word, 3)))
+                out.push(Rgba(byte(word, 0), byte(word, 1), byte(word, 2), byte(word, 3)))
             }
         }
         _ => {
             for i in 0..count {
                 word := line[i]
-                out.push!(P.of(Rgba(
+                out.push(P.of(Rgba(
                     byte(word, 0).deep()
                     byte(word, 1).deep()
                     byte(word, 2).deep()
@@ -219,20 +219,20 @@ plain(P) := (pixels: &List(P), out: &mut List(u8)) -> bool {
     P is {
         Rgb(u8) => {
             for p in pixels {
-                out.push!(p.r)
-                out.push!(p.g)
-                out.push!(p.b)
+                out.push(p.r)
+                out.push(p.g)
+                out.push(p.b)
             }
         }
         Rgba(u8) => {
             for p in pixels {
-                out.push!(p.r)
-                out.push!(p.g)
-                out.push!(p.b)
-                out.push!(p.a)
+                out.push(p.r)
+                out.push(p.g)
+                out.push(p.b)
+                out.push(p.a)
             }
         }
-        Gray(u8) => { for p in pixels { out.push!(p.v) } }
+        Gray(u8) => { for p in pixels { out.push(p.v) } }
         _ => return False
     }
     True
@@ -242,11 +242,11 @@ pub of(P: Pixel) := (from: &Picture(P)) -> Sheet {
     layout := P.layout()
     checked(from)
     mut data: List(u8) = []
-    data.reserve!(from.pixels.len() * layout.channels() * layout.depth / 8)
+    data.reserve(from.pixels.len() * layout.channels() * layout.depth / 8)
     wide := layout.depth == 16
     put := (to: &mut List(u8), v: u16) {
-        to.push!(u8.truncate(v / 256))
-        if wide { to.push!(u8.truncate(v)) }
+        to.push(u8.truncate(v / 256))
+        if wide { to.push(u8.truncate(v)) }
     }
     plain(&from.pixels, &mut data) => Sheet(from.width, from.height, layout, data)
     for pixel in &from.pixels {

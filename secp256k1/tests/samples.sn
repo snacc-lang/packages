@@ -157,7 +157,7 @@ test "every signature gives its key back" {
         public.verifies_hash(&hash, &signature)
         id := public.recovery_id(&hash, &signature)?
         secp256k1.PublicKey.recover(&hash, &signature, id) == Some(key.public())
-        seen.push!(id)
+        seen.push(id)
     }
     // Both kinds of y came up.
     seen.has(0) and seen.has(1)

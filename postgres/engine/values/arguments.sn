@@ -27,10 +27,10 @@ one(T) := (
         "parameter ${place + 1}: {why}"
     })?
     if format is Some(how) {
-        out.formats.push!(how)
+        out.formats.push(how)
         binary.put(&mut out.body, start, u32(out.body.len() - start - 4), binary.Big)
     } else {
-        out.formats.push!(1)
+        out.formats.push(1)
         binary.put(&mut out.body, start, u32.max(), binary.Big)
     }
     out.count += 1

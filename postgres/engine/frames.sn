@@ -9,42 +9,42 @@ use std.lists
 
 // Messages that are put together to be sent.
 pub Out := (bytes: List(u8) = [], from: int = 0) {
-    // A message with this tag, until `end!`.
-    pub begin! := (&mut self, tag: u8) {
-        self.bytes.push!(tag)
-        self.open!()
+    // A message with this tag, until `end`.
+    pub begin := (&mut self, tag: u8) {
+        self.bytes.push(tag)
+        self.open()
     }
     // The two first messages of a connection have no tag.
-    pub open! := (&mut self) {
+    pub open := (&mut self) {
         self.from = self.bytes.len()
-        self.int32!(0)
+        self.int32(0)
     }
-    pub end! := (&mut self) {
+    pub end := (&mut self) {
         size := self.bytes.len() - self.from
         binary.put(&mut self.bytes, self.from, u32(size), binary.Big)
     }
     // A message that is only its tag, such as `Sync`.
-    pub empty! := (&mut self, tag: u8) {
-        self.begin!(tag)
-        self.end!()
+    pub empty := (&mut self, tag: u8) {
+        self.begin(tag)
+        self.end()
     }
-    pub byte! := (&mut self, value: u8) { self.bytes.push!(value) }
-    pub int16! := (&mut self, value: int) {
+    pub byte := (&mut self, value: u8) { self.bytes.push(value) }
+    pub int16 := (&mut self, value: int) {
         binary.push(&mut self.bytes, u16.truncate(value), binary.Big)
     }
-    pub int32! := (&mut self, value: int) {
+    pub int32 := (&mut self, value: int) {
         binary.push(&mut self.bytes, u32.truncate(value), binary.Big)
     }
     // A string with its 0. Whoever takes it from outside refuses a 0 inside first.
-    pub text! := (&mut self, value: &str) {
-        self.bytes.push_str!(value)
-        self.bytes.push!(0)
+    pub text := (&mut self, value: &str) {
+        self.bytes.push_str(value)
+        self.bytes.push(0)
     }
-    pub raw! := (&mut self, value: &List(u8)) { self.bytes.extend!(value) }
+    pub raw := (&mut self, value: &List(u8)) { self.bytes.extend(value) }
     // A length and then that many bytes, as values of parameters are sent.
-    pub sized! := (&mut self, value: &List(u8)) {
-        self.int32!(value.len())
-        self.bytes.extend!(value)
+    pub sized := (&mut self, value: &List(u8)) {
+        self.int32(value.len())
+        self.bytes.extend(value)
     }
 }
 
@@ -53,57 +53,57 @@ pub Cursor := (bytes: &List(u8), at: int, end: int) {
     pub of := (bytes: &List(u8)) -> Cursor { Cursor(bytes, 0, bytes.len()) }
     pub left := (&self) -> int { self.end - self.at }
     // Where the next `count` bytes begin.
-    pub take! := (&mut self, count: int) -> Result(int, errors.Error) {
+    pub take := (&mut self, count: int) -> Result(int, errors.Error) {
         count < 0 or count > self.left() => Err(short())
         self.at += count
         Ok(self.at - count)
     }
-    pub byte! := (&mut self) -> Result(u8, errors.Error) {
-        from := self.take!(1)?
+    pub byte := (&mut self) -> Result(u8, errors.Error) {
+        from := self.take(1)?
         Ok(self.bytes[from])
     }
-    pub uint16! := (&mut self) -> Result(int, errors.Error) {
-        from := self.take!(2)?
+    pub uint16 := (&mut self) -> Result(int, errors.Error) {
+        from := self.take(2)?
         out: u16 = binary.read(self.bytes, from, binary.Big)
         Ok(int(out))
     }
-    pub int16! := (&mut self) -> Result(int, errors.Error) {
-        from := self.take!(2)?
+    pub int16 := (&mut self) -> Result(int, errors.Error) {
+        from := self.take(2)?
         out: u16 = binary.read(self.bytes, from, binary.Big)
         Ok({ out >= 0x8000 => int(out) - 0x1_0000, int(out) })
     }
-    pub int32! := (&mut self) -> Result(int, errors.Error) {
-        from := self.take!(4)?
+    pub int32 := (&mut self) -> Result(int, errors.Error) {
+        from := self.take(4)?
         out: i32 = binary.read(self.bytes, from, binary.Big)
         Ok(int(out))
     }
-    pub uint32! := (&mut self) -> Result(u32, errors.Error) {
-        from := self.take!(4)?
+    pub uint32 := (&mut self) -> Result(u32, errors.Error) {
+        from := self.take(4)?
         Ok(binary.read(self.bytes, from, binary.Big))
     }
     // Where `count` values lie, each behind its length, and NULL as `(-1, -1)`. One pass with one
     // result: a call and a `Result` for each length cost more than reading it.
-    pub values! := (&mut self, count: int, out: &mut List((int, int))) -> Result((), errors.Error) {
+    pub values := (&mut self, count: int, out: &mut List((int, int))) -> Result((), errors.Error) {
         mut at := self.at
-        out.reserve!(count)
+        out.reserve(count)
         for _ in 0..count {
             self.end - at < 4 => return Err(short())
             size: i32 = binary.read(self.bytes, at, binary.Big)
             at += 4
             if size == -1 {
-                out.push!((-1, -1))
+                out.push((-1, -1))
                 continue
             }
             length := int(size)
             length < 0 or length > self.end - at => return Err(short())
-            out.push!((at, at + length))
+            out.push((at, at + length))
             at += length
         }
         self.at = at
         Ok(())
     }
     // A string up to its 0.
-    pub text! := (&mut self) -> Result(str, errors.Error) {
+    pub text := (&mut self) -> Result(str, errors.Error) {
         mut to := self.at
         while to < self.end and self.bytes[to] != 0 { to += 1 }
         to == self.end => Err(short())
@@ -111,13 +111,13 @@ pub Cursor := (bytes: &List(u8), at: int, end: int) {
         self.at = to + 1
         Ok(out)
     }
-    pub rest! := (&mut self) -> List(u8) {
+    pub rest := (&mut self) -> List(u8) {
         out := self.bytes.slice(self.at, self.end)
         self.at = self.end
         out
     }
     // A count of things that take at least `each` bytes, refused when they cannot be there.
-    pub count! := (&mut self, count: int, each: int) -> Result(int, errors.Error) {
+    pub count := (&mut self, count: int, each: int) -> Result(int, errors.Error) {
         count < 0 or count > self.left() / each => Err(short())
         Ok(count)
     }
@@ -126,27 +126,27 @@ short := () -> errors.Error { errors.Protocol("a message ends too soon") }
 
 test "a message carries its own length" {
     mut out := Out()
-    out.begin!('Q')
-    out.text!(&"hi")
-    out.end!()
-    out.empty!('S')
+    out.begin('Q')
+    out.text(&"hi")
+    out.end()
+    out.empty('S')
     out.bytes == [81, 0, 0, 0, 7, 104, 105, 0, 83, 0, 0, 0, 4]
 }
 test "a cursor stops at the end" {
     bytes: List(u8) = [0, 1, 255, 255, 97, 0]
     mut at := Cursor.of(&bytes)
-    at.int16!()? == 1
-    at.int16!()? == -1
-    at.text!()? == "a"
-    at.byte!() is Err(_)
-    at.count!(1, 4) is Err(_)
-    at.take!(-1) is Err(_)
+    at.int16()? == 1
+    at.int16()? == -1
+    at.text()? == "a"
+    at.byte() is Err(_)
+    at.count(1, 4) is Err(_)
+    at.take(-1) is Err(_)
 }
 test "values behind their lengths" {
     read := (bytes: List(u8), count: int) -> Option(List((int, int))) {
         mut out: List((int, int)) = []
         mut at := Cursor.of(&bytes)
-        at.values!(count, &mut out) is { Ok(_) => Some(out), Err(_) => None }
+        at.values(count, &mut out) is { Ok(_) => Some(out), Err(_) => None }
     }
     read([0, 0, 0, 1, 7, 255, 255, 255, 255], 2) == Some([(4, 5), (-1, -1)])
     read([0, 0, 0, 2, 7], 1) == None

@@ -23,8 +23,8 @@ pub defined := (src: &source.Source, of: &layout.Layout) -> Result(List(Symbol),
             for at in &entries(src, table, src.place(24, 16))? {
                 one := symbol(src, at, names)? is { Some(one) => one, None => continue }
                 if seen.has((one.name, one.address)) { continue }
-                seen.set!((one.name, one.address), ())
-                out.push!(one)
+                seen.set((one.name, one.address), ())
+                out.push(one)
             }
         }
     }
@@ -99,10 +99,10 @@ pub got := (src: &source.Source, of: &layout.Layout) -> Result(List(Import), sou
             name := name_of(src, place, names)?
             if name == "" { continue }
             one := Import(name, src.wide_word(at, "a relocation")?)
-            if is_call { out.push!(one) } else { others.push!(one) }
+            if is_call { out.push(one) } else { others.push(one) }
         }
     }
-    out.extend!(&others)
+    out.extend(&others)
     Ok(out)
 }
 // The numbers of the relocations that fill a word of the GOT, for each processor: for calls, and

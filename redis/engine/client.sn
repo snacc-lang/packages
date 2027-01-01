@@ -83,7 +83,7 @@ pub Client := (
     ) -> Result(wire.Wire(link.Link), errors.Error) {
         mut out := wire.new(self.dial(to)?, to.limits, to.timeout.copy())
         if out.below is Secure(_) { out.window = Some(wire.record) }
-        out.greet!(to).map_err((why) { session.named(why, "HELLO") })?
+        out.greet(to).map_err((why) { session.named(why, "HELLO") })?
         Ok(out)
     }
 }

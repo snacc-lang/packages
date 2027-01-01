@@ -34,17 +34,17 @@ pub Menu := (
         len: int
         item: (int) -> Span
     ) {
-        selection.reveal!(len, area)
+        selection.reveal(len, area)
         if len == 0 and area.height > 0 {
-            _ = frame.write!(area.x, area.y, &self.empty, Style(dim = True), area.width)
+            _ = frame.write(area.x, area.y, &self.empty, Style(dim = True), area.width)
         }
         shown := numbers.min(area.height, len - selection.top)
         for row in 0..shown {
             i := selection.top + row
             one := item(i)
-            _ = frame.write!(area.x, area.y + row, &one.text, one.style, area.width)
+            _ = frame.write(area.x, area.y + row, &one.text, one.style, area.width)
             if i == selection.at {
-                frame.paint!(&Rect(area.x, area.y + row, area.width, 1), &self.chosen)
+                frame.paint(&Rect(area.x, area.y + row, area.width, 1), &self.chosen)
             }
         }
     }

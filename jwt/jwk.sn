@@ -83,8 +83,8 @@ pub KeySet := (keys: List(Jwk), skipped: List((id: Option(str), why: Error)) = [
                 Err(why) => (None, Err(Unread(why)))
             }
             { key } is {
-                Ok(it) => out.keys.push!(Jwk(id, it))
-                Err(why) => out.skipped.push!((id = id, why = why))
+                Ok(it) => out.keys.push(Jwk(id, it))
+                Err(why) => out.skipped.push((id = id, why = why))
             }
         }
         Ok(out)
@@ -93,7 +93,7 @@ pub KeySet := (keys: List(Jwk), skipped: List((id: Option(str), why: Error)) = [
     // `std.crypto.rsa` does not give out.
     pub print := (&self) -> Result(str, Error) {
         mut all: List(Written) = []
-        for one in &self.keys { all.push!(one.written()?) }
+        for one in &self.keys { all.push(one.written()?) }
         json.print(&(keys = all)).map_err((why) { Member("kid", "has to be text: {why}") })
     }
     // The key for a token: the one with its `kid`, if it has one, and of its algorithm. None when
@@ -195,8 +195,8 @@ Parts := (
     // The long form of SEC 1.
     point := (&self, size: int) -> Result(List(u8), Error) {
         mut out: List(u8) = [4]
-        out.extend!(&sized(&self.x, "x", size)?)
-        out.extend!(&sized(&self.y, "y", size)?)
+        out.extend(&sized(&self.x, "x", size)?)
+        out.extend(&sized(&self.y, "y", size)?)
         Ok(out)
     }
     verifier := (&self) -> Result(Verifier, Error) {
@@ -355,8 +355,8 @@ der := (numbers: &List(List(u8))) -> List(u8) {
         plain := one.skip_while((byte) { byte == 0 })
         mut body: List(u8) = []
         // A first bit that is set would make it negative.
-        if plain.len() == 0 or plain[0] >= 0x80 { body.push!(0) }
-        body.extend!(&plain)
+        if plain.len() == 0 or plain[0] >= 0x80 { body.push(0) }
+        body.extend(&plain)
         tagged(&mut inside, 0x02, &body)
     }
     mut out: List(u8) = []
@@ -364,17 +364,17 @@ der := (numbers: &List(List(u8))) -> List(u8) {
     out
 }
 tagged := (out: &mut List(u8), tag: u8, body: &List(u8)) {
-    out.push!(tag)
+    out.push(tag)
     mut size := body.len()
     if size < 0x80 {
-        out.push!(u8(size))
+        out.push(u8(size))
     } else {
         mut digits: List(u8) = []
-        while size > 0 { digits.push!(u8.truncate(size)), size /= 256 }
-        out.push!(0x80 + u8(digits.len()))
-        out.extend!(&digits.reversed())
+        while size > 0 { digits.push(u8.truncate(size)), size /= 256 }
+        out.push(0x80 + u8(digits.len()))
+        out.extend(&digits.reversed())
     }
-    out.extend!(body)
+    out.extend(body)
 }
 
 @json.Omitted

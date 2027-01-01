@@ -29,19 +29,19 @@ pub Block := (
         (right, bottom) := (area.right() - 1, area.bottom() - 1)
         (across, down) := (area.width - 2, area.height - 2)
         for (i, y) in [area.y, bottom].enumerate() {
-            _ = frame.write!(area.x, y, &signs[2 * i], self.style)
-            frame.fill!(&Rect(area.x + 1, y, across, 1), self.style, signs[4].copy())
-            _ = frame.write!(right, y, &signs[2 * i + 1], self.style)
+            _ = frame.write(area.x, y, &signs[2 * i], self.style)
+            frame.fill(&Rect(area.x + 1, y, across, 1), self.style, signs[4].copy())
+            _ = frame.write(right, y, &signs[2 * i + 1], self.style)
         }
         for x in [area.x, right] {
-            frame.fill!(&Rect(x, area.y + 1, 1, down), self.style, signs[5].copy())
+            frame.fill(&Rect(x, area.y + 1, 1, down), self.style, signs[5].copy())
         }
         room := area.width - 4
         if self.title != "" and room > 0 {
             used := numbers.min(wide(&self.title), room)
-            _ = frame.write!(area.x + 1, area.y, " ", self.style)
-            _ = frame.write!(area.x + 2, area.y, &self.title, self.heading, used)
-            _ = frame.write!(area.x + 2 + used, area.y, " ", self.style)
+            _ = frame.write(area.x + 1, area.y, " ", self.style)
+            _ = frame.write(area.x + 2, area.y, &self.title, self.heading, used)
+            _ = frame.write(area.x + 2 + used, area.y, " ", self.style)
         }
         area.inner(1, 1).inner(self.pad, 0)
     }
@@ -72,7 +72,7 @@ pub scrollbar := (
     at := numbers.clamp(top, 0, total - rows) * (rows - size) / (total - rows)
     sign := { frame.ascii => "#", "┃" }
     for i in 0..size {
-        _ = frame.write!(area.x + area.width - 1, area.y + at + i, sign, style)
+        _ = frame.write(area.x + area.width - 1, area.y + at + i, sign, style)
     }
 }
 

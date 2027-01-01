@@ -30,15 +30,15 @@ pub find := (name: &str) -> Found {
     for line in after.lines() {
         if line.starts_with("Z ") or line.starts_with("L ") { break }
         one := era(&line.words().strs())
-        if &one.by is eras.Named(rules) and not used.has(rules) { used.push!(rules.copy()) }
-        out.eras.push!(one)
+        if &one.by is eras.Named(rules) and not used.has(rules) { used.push(rules.copy()) }
+        out.eras.push(one)
     }
     // Those of one name can have others in between, as New Zealand and the Chatham Islands do.
     fronts := used.map((rules) { "R {rules} " })
     for line in text.lines() {
         if line.starts_with("Z ") { break }
         if fronts.any((front) { line.starts_with(front) }) {
-            out.rules.push!(rule(&line.words().strs()))
+            out.rules.push(rule(&line.words().strs()))
         }
     }
     out

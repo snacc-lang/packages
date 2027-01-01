@@ -8,5 +8,5 @@ pub Event :=
     // Only with `mouse`.
     Mouse(terminal.Pointer) |
     Resized(width: int, height: int) |
-    // The timer that `every!` or `after!` gave this number.
+    // The timer that `every` or `after` gave this number.
     Timer(int)

@@ -11,14 +11,14 @@ use std.strings
 // When two keys of a mapping are the same: `1` and `0x1` are, `1` and `"1"` are not. Every node
 // gets a number that equal nodes share, so this takes as long as the text is and no longer.
 
-// Of `of!`: the shapes that were seen, and the number of each node.
+// Of `of`: the shapes that were seen, and the number of each node.
 pub Numbers := (classes: maps.Set(str), known: maps.Map(int, int))
 
 Numbers {
     pub new := () -> Numbers { Numbers(maps.Set.new(), maps.Map.new()) }
-    pub of! := (&mut self, all: &List(nodes.Node), at: int) -> int {
+    pub of := (&mut self, all: &List(nodes.Node), at: int) -> int {
         node := &all[at]
-        node.kind is Alias(_, to) => self.of!(all, to)
+        node.kind is Alias(_, to) => self.of(all, to)
         self.known.get(&at) is Some(class) => class
         tag := node.tag.copy().or("")
         shape := {
@@ -26,26 +26,26 @@ Numbers {
                 Scalar(text, style) => "v{schema.identity(text, style, &node.tag)}"
                 Sequence(items, _) => {
                     mut out: List(str) = []
-                    for item in items { out.push!("{self.of!(all, item)}") }
+                    for item in items { out.push("{self.of(all, item)}") }
                     "[{tag} {out.join(",")}"
                 }
                 Mapping(items, _) => {
                     mut pairs: maps.Map(int, int) = maps.Map.new()
                     for i in 0..items.len() / 2 {
-                        key := self.of!(all, items[i * 2])
-                        pairs.set!(key, self.of!(all, items[i * 2 + 1]))
+                        key := self.of(all, items[i * 2])
+                        pairs.set(key, self.of(all, items[i * 2 + 1]))
                     }
                     mut order := pairs.keys().copy()
                     order = ordered(order)
                     mut out: List(str) = []
-                    for key in &order { out.push!("{key}:{pairs.get(key).or(&0)}") }
+                    for key in &order { out.push("{key}:{pairs.get(key).or(&0)}") }
                     "\{{tag} {out.join(",")}"
                 }
                 Alias(_, _) => ""
             }
         }
-        class := self.classes.intern!(shape)
-        self.known.set!(at, class)
+        class := self.classes.intern(shape)
+        self.known.set(at, class)
         class
     }
 }
@@ -76,7 +76,7 @@ pub check := (all: &List(nodes.Node)) -> Result((), fault.Fault) {
         mut seen: maps.Set(int) = maps.Set.new()
         for i in 0..count {
             key := items[i * 2]
-            if seen.push!(numbers.of!(all, key)) { continue }
+            if seen.push(numbers.of(all, key)) { continue }
             what := {
                 all[key].kind is {
                     Scalar(text, _) => problem.Problem.Duplicate(excerpt.brief(text))

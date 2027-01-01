@@ -56,9 +56,9 @@ pub Table := (
                 self.put(frame, &cells[i], area.y, &Span(column.name, self.heading), column, False)
             }
         }
-        selection.reveal!(len, &body)
+        selection.reveal(len, &body)
         if len == 0 and body.height > 0 {
-            _ = frame.write!(body.x, body.y, &self.empty, Style(dim = True), body.width)
+            _ = frame.write(body.x, body.y, &self.empty, Style(dim = True), body.width)
         }
         for y in 0..numbers.min(body.height, len - selection.top) {
             i := selection.top + y
@@ -72,7 +72,7 @@ pub Table := (
                 self.put(frame, &cells[c], body.y + y, &pieces[c], column, frame.ascii)
             }
             if i == selection.at {
-                frame.paint!(&Rect(body.x, body.y + y, body.width, 1), &self.chosen)
+                frame.paint(&Rect(body.x, body.y + y, body.width, 1), &self.chosen)
             }
         }
     }
@@ -89,7 +89,7 @@ pub Table := (
         short := layout.shorten(span.text, cell.width, column.cut, mark)
         free := numbers.max(cell.width - wide(&short), 0)
         left := { column.side == layout.Right => free, 0 }
-        _ = frame.write!(cell.x + left, y, &short, span.style, cell.width - left)
+        _ = frame.write(cell.x + left, y, &short, span.style, cell.width - left)
     }
 }
 

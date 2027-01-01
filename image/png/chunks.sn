@@ -54,7 +54,7 @@ word := (from: &List(u8), start: int, end: int) -> Option((str, int)) {
     mut out: List(u8) = []
     for at in start..end {
         from[at] == 0 => return Some((latin(&out, 0, out.len()), at + 1))
-        out.push!(from[at])
+        out.push(from[at])
     }
     None
 }
@@ -62,14 +62,14 @@ word := (from: &List(u8), start: int, end: int) -> Option((str, int)) {
 // Latin-1, which `tEXt` and `zTXt` are in, as UTF-8.
 latin := (from: &List(u8), start: int, end: int) -> str {
     mut out: List(u8) = []
-    out.reserve!(end - start)
+    out.reserve(end - start)
     for at in start..end {
         byte := from[at]
         if byte < 128 {
-            out.push!(byte)
+            out.push(byte)
         } else {
-            out.push!(192 + byte / 64)
-            out.push!(128 + byte % 64)
+            out.push(192 + byte / 64)
+            out.push(128 + byte % 64)
         }
     }
     str.from(&out)
@@ -119,7 +119,7 @@ text := (
 // All chunks, each with its check sum. The pixels stay packed.
 pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
     mut from := cursor.Cursor(src, 0, .Png)
-    _ = from.take!(8, "the signature")?
+    _ = from.take(8, "the signature")?
     for i in 0..8 {
         if src[i] != format.signature[i] { return Err(from.broken("no PNG signature")) }
     }
@@ -129,19 +129,19 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
     mut unpacked := 0
     while {
         place := from.at
-        length := from.be32!("the length of a chunk")?
+        length := from.be32("the length of a chunk")?
         bad := (what: str) -> Error { Error(Some(.Png), place, Broken(what)) }
         if length > 0x7FFF_FFFF { return Err(bad("a chunk of {length} bytes")) }
-        name := from.take!(4, "the name of a chunk")?
+        name := from.take(4, "the name of a chunk")?
         // Four letters, by the specification: the messages repeat the name, and whoever wrote the
         // file must not get to write to a terminal.
         for i in name..name + 4 {
             if not src[i].is_letter() { return Err(bad("the name of a chunk is not four letters")) }
         }
         kind := str.from(&src.slice(name, name + 4))
-        start := from.take!(length, "the `{kind}` chunk")?
+        start := from.take(length, "the `{kind}` chunk")?
         end := start + length
-        sum := from.be32!("the check sum of `{kind}`")?
+        sum := from.be32("the check sum of `{kind}`")?
         if int(crc32.of(src, from = name, to = end)) != sum {
             return Err(bad("the check sum of the `{kind}` chunk does not fit"))
         }
@@ -152,18 +152,18 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
         if kind == "IHDR" {
             if length != 13 { return Err(bad("`IHDR` of {length} bytes")) }
             mut head := cursor.Cursor(src, start, .Png)
-            file.width = head.be32!("IHDR")?
-            file.height = head.be32!("IHDR")?
-            depth := head.byte!("IHDR")?
-            code := head.byte!("IHDR")?
+            file.width = head.be32("IHDR")?
+            file.height = head.be32("IHDR")?
+            depth := head.byte("IHDR")?
+            code := head.byte("IHDR")?
             Some(color) := color_of(code) else => return Err(bad("color type {code}"))
             if not color.fits(depth) {
                 return Err(bad("color type {code} with {depth} bits"))
             }
             file.form = format.Form(color, depth)
-            if head.byte!("IHDR")? != 0 { return Err(bad("an unknown compression method")) }
-            if head.byte!("IHDR")? != 0 { return Err(bad("an unknown filter method")) }
-            lace := head.byte!("IHDR")?
+            if head.byte("IHDR")? != 0 { return Err(bad("an unknown compression method")) }
+            if head.byte("IHDR")? != 0 { return Err(bad("an unknown filter method")) }
+            lace := head.byte("IHDR")?
             if lace > 1 { return Err(bad("interlace method {lace}")) }
             file.interlaced = lace == 1
             // Room for the widest that these channels can become.
@@ -201,14 +201,14 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
                 return Err(bad("`IDAT` chunks with something between them"))
             }
             if file.at == 0 { file.at = place }
-            file.data.extend_slice!(src, start, end)
+            file.data.extend_slice(src, start, end)
         } else if kind == "IEND" {
             if length != 0 { return Err(bad("`IEND` with content")) }
             break
         } else if kind == "gAMA" {
             if length != 4 { return Err(bad("`gAMA` of {length} bytes")) }
             mut head := cursor.Cursor(src, start, .Png)
-            file.meta.gamma = Some(head.be32!("gAMA")?)
+            file.meta.gamma = Some(head.be32("gAMA")?)
         } else if kind == "sRGB" {
             if length != 1 or src[start] > 3 { return Err(bad("an `sRGB` chunk that is none")) }
             file.meta.srgb = Some(int(src[start]))
@@ -222,7 +222,7 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
             if unpacked > limits.bytes {
                 return Err(Error(Some(.Png), place, Large("bytes", unpacked, limits.bytes)))
             }
-            file.meta.text.push!(one)
+            file.meta.text.push(one)
         } else if src[name] >= 'A' and src[name] <= 'Z' {
             // A capital first letter says that the picture cannot be shown without the chunk.
             return Err(Error(Some(.Png), place, Unsupported("the critical chunk `{kind}`")))
@@ -236,7 +236,7 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
 
 test "a chunk name is letters, and no message repeats another byte" {
     mut file := format.signature.copy()
-    file.extend!(&[0, 0, 0, 9, 27, '[', '2', 'J'])
+    file.extend(&[0, 0, 0, 9, 27, '[', '2', 'J'])
     said := read(&file, &Limits()) is { Ok(_) => "read", Err(why) => why.str() }
     said == "PNG: byte 8: the name of a chunk is not four letters"
 }

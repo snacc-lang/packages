@@ -109,13 +109,13 @@ pub Window := (held: u64, count: int) {
 pub Bits := (src: &List(u8), at: int, now: Window, padded: int) {
     pub new := (src: &List(u8), at: int) -> Bits { Bits(src, at, Window(0, 0), 0) }
     // Goes on at `at`, with nothing of what was looked at before.
-    pub restart! := (&mut self, at: int) {
+    pub restart := (&mut self, at: int) {
         self.at = at
         self.now = Window(0, 0)
         self.padded = 0
     }
     // More than 56 bits, so that a code and the number behind it are there.
-    pub fill! := (&mut self) {
+    pub fill := (&mut self) {
         Window(held, count) := self.now
         if self.at + 8 <= self.src.len() {
             word: u64 = binary.read(self.src, self.at, .Big)
@@ -153,16 +153,16 @@ pub Bits := (src: &List(u8), at: int, now: Window, padded: int) {
     }
     // The next `count` bits as a number, at most 16.
     @Inline(Always)
-    pub take! := (&mut self, count: int) -> int {
+    pub take := (&mut self, count: int) -> int {
         count == 0 => 0
-        if self.now.count < count { self.fill!() }
+        if self.now.count < count { self.fill() }
         out := self.now.peek(count)
         self.now = self.now.behind(count)
         out
     }
     // The symbol of the next code, or `None` when no code begins like this.
-    pub symbol! := (&mut self, table: &Table) -> Option(int) {
-        if self.now.count < 16 { self.fill!() }
+    pub symbol := (&mut self, table: &Table) -> Option(int) {
+        if self.now.count < 16 { self.fill() }
         found := int(table.fast[self.now.peek(near)])
         if found != 0 {
             self.now = self.now.behind(found / 256)
@@ -179,13 +179,13 @@ pub Bits := (src: &List(u8), at: int, now: Window, padded: int) {
         None
     }
     // A number of `size` bits.
-    pub signed! := (&mut self, size: int) -> int { extended(self.take!(size), size) }
+    pub signed := (&mut self, size: int) -> int { extended(self.take(size), size) }
     // Whether more was read than the file has.
     pub overrun := (&self) -> bool { self.now.count < self.padded }
     // Where the data goes on when all that was looked ahead and not used is given up. `None` when
     // whole bytes of the file are left over.
-    pub rest! := (&mut self) -> Option(int) {
-        self.fill!()
+    pub rest := (&mut self) -> Option(int) {
+        self.fill()
         self.now.count - self.padded >= 8 => None
         Some(self.at)
     }

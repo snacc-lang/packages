@@ -31,12 +31,12 @@ pub(engine) of := (sql: &str) -> List(Option(str)) {
             end := word_end(sql, i + 1)
             // `?7` is the seventh, and `?` the one after the highest so far.
             n := { end == i + 1 => out.len() + 1, number(sql, i + 1, end) }
-            while out.len() < n { out.push!(None) }
+            while out.len() < n { out.push(None) }
             i = end
         } else if c is ':' | '@' | '$' and is_word(at(sql, i + 1)) {
             end := word_end(sql, i + 1)
             name := sql.slice(i + 1, end)
-            if not out.any((one) { one == Some(name) }) { out.push!(Some(name)) }
+            if not out.any((one) { one == Some(name) }) { out.push(Some(name)) }
             i = end
         } else if is_word(c) {
             // A `$` inside of a name is a part of it.
@@ -93,7 +93,7 @@ test "the parameters that are found in a text are those that SQLite finds" {
             mut theirs: List(Option(str)) = []
             for i in 1..int(linked.parameters(stmt)) + 1 {
                 full := linked.parameter(stmt, i32(i))
-                theirs.push!({
+                theirs.push({
                     full.is_null() => None
                     word := c.read_str(full)
                     word.starts_with("?") => None

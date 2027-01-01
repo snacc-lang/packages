@@ -27,7 +27,7 @@ pub Report := (
     sql: str = ""
 ) {
     // The field that the protocol marks with this letter.
-    pub(engine) set! := (&mut self, letter: u8, value: str) {
+    pub(engine) set := (&mut self, letter: u8, value: str) {
         letter is {
             'V' => self.severity = value
             'S' => if self.severity == "" { self.severity = value }
@@ -85,11 +85,11 @@ pub shown := (text: &str) -> str {
     while at < text.len() {
         control := text.control_len(at)
         if text[at] == '\n' {
-            out.push_str!(&"\n    ")
+            out.push_str(&"\n    ")
         } else if control > 0 {
-            for i in at..at + control { out.push_str!(&"\\x{hex(text[i])}") }
+            for i in at..at + control { out.push_str(&"\\x{hex(text[i])}") }
         } else {
-            out.push!(text[at])
+            out.push(text[at])
         }
         at += numbers.max(control, 1)
     }

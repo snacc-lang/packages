@@ -25,7 +25,7 @@ pub Reader := (
     pub new := (src: str, depth: int) -> Reader {
         mut out := Reader(src, depth, depth, anchors = maps.Map.new(), handles = maps.Map.new())
         if out.src.starts_with("\xEF\xBB\xBF") { out.at = 3 }
-        out.begin!()
+        out.begin()
         out
     }
     // The byte so many behind the next one, and 0 at the end: no text holds a 0.
@@ -41,7 +41,7 @@ pub Reader := (
     // Whether a tab is part of what stands in front of the line.
     pub tabbed := (&self) -> bool { self.first > self.line + self.indent }
     pub eof := (&self) -> bool { self.at >= self.src.len() }
-    begin! := (&mut self) {
+    begin := (&mut self) {
         self.line = self.at
         mut at := self.at
         while at < self.src.len() and self.src[at] == ' ' { at += 1 }
@@ -50,12 +50,12 @@ pub Reader := (
         self.first = at
     }
     // Takes a line end, which has to stand here.
-    pub newline! := (&mut self) {
+    pub newline := (&mut self) {
         if self.peek() == '\r' and self.peek(1) == '\n' { self.at += 2 } else { self.at += 1 }
-        self.begin!()
+        self.begin()
     }
     // Takes spaces and tabs, and says whether there was a tab.
-    pub blanks! := (&mut self) -> bool {
+    pub blanks := (&mut self) -> bool {
         mut tab := False
         while blank(self.peek()) {
             if self.peek() == '\t' { tab = True }
@@ -64,10 +64,10 @@ pub Reader := (
         tab
     }
     // A `#` starts a comment only with a blank or a line start in front of it.
-    pub comment! := (&mut self) {
+    pub comment := (&mut self) {
         if self.peek() != '#' { return }
         if self.at > self.line and not blank(self.src[self.at - 1]) { return }
-        self.comments.push!(self.at.copy())
+        self.comments.push(self.at.copy())
         while not ends(self.peek()) { self.at += 1 }
     }
     // Whether only blanks and a comment are left of the line.
@@ -78,21 +78,21 @@ pub Reader := (
         self.src[at] == '#' and (at == self.line or blank(self.src[at - 1]))
     }
     // Goes over blanks, comments and line ends to what comes next.
-    pub to_content! := (&mut self) {
+    pub to_content := (&mut self) {
         while {
-            _ = self.blanks!()
-            self.comment!()
+            _ = self.blanks()
+            self.comment()
             if self.peek() != '\n' and self.peek() != '\r' { break }
-            self.newline!()
+            self.newline()
         }
     }
     // The rest of the line has to be empty, and then comes what is next.
-    pub end_line! := (&mut self) -> Result((), fault.Fault) {
+    pub end_line := (&mut self) -> Result((), fault.Fault) {
         if not self.line_done() {
-            _ = self.blanks!()
+            _ = self.blanks()
             return Err(self.expected("the end of the line"))
         }
-        self.to_content!()
+        self.to_content()
         Ok(())
     }
     // Whether `---` or `...` stands here, which ends everything.
@@ -117,11 +117,11 @@ pub Reader := (
         }
         fault.Fault.std(self.at, problem.Expected(what, found))
     }
-    pub add! := (&mut self, node: nodes.Node) -> int {
-        self.all.push!(node)
+    pub add := (&mut self, node: nodes.Node) -> int {
+        self.all.push(node)
         self.all.len() - 1
     }
-    pub enter! := (&mut self) -> Result((), fault.Fault) {
+    pub enter := (&mut self) -> Result((), fault.Fault) {
         self.left == 0 => Err(self.fault(fault.Problem.Std(problem.TooDeep(self.depth))))
         self.left -= 1
         Ok(())

@@ -39,7 +39,7 @@ pub Tube(S: link.End = link.Link) := (
     options: Options
 ) {
     // What comes before this mark. The mark itself is taken too, and not given.
-    pub until! := (
+    pub until := (
         &mut self
         mark: &str
         timeout: Option(int) = None
@@ -47,56 +47,56 @@ pub Tube(S: link.End = link.Link) := (
         mut from := 0
         while {
             if bytes.find(&self.came, mark, self.at + from) is Some(place) {
-                out := self.take!(place - self.at)
+                out := self.take(place - self.at)
                 self.at += mark.len()
                 return Ok(out)
             }
             // The mark can have begun already.
             from = numbers.max(self.waiting() - mark.len() + 1, 0)
-            self.wait!(Mark(mark.copy()), &timeout)?
+            self.wait(Mark(mark.copy()), &timeout)?
         }
     }
     // The next line, without its end. With the usual `newline` a `\r` in front of it goes too.
-    pub line! := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
+    pub line := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
         newline := self.options.newline
-        out := self.until!(newline, timeout)?
+        out := self.until(newline, timeout)?
         newline == "\n" => Ok(out.strip_suffix("\r").or(out))
         Ok(out)
     }
     // Exactly so many bytes.
-    pub exact! := (&mut self, count: int, timeout: Option(int) = None) -> Result(str, Error) {
+    pub exact := (&mut self, count: int, timeout: Option(int) = None) -> Result(str, Error) {
         if count < 0 { panic("{count} bytes are asked for") }
-        while self.waiting() < count { self.wait!(Bytes(count), &timeout)? }
-        Ok(self.take!(count))
+        while self.waiting() < count { self.wait(Bytes(count), &timeout)? }
+        Ok(self.take(count))
     }
     // What is there, or the next that comes, however much it is.
-    pub read! := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
-        if self.waiting() == 0 { self.wait!(Anything, &timeout)? }
-        Ok(self.take!(self.waiting()))
+    pub read := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
+        if self.waiting() == 0 { self.wait(Anything, &timeout)? }
+        Ok(self.take(self.waiting()))
     }
     // All that comes until the other side ends.
-    pub rest! := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
+    pub rest := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
         while not self.is_over {
-            self.wait!(End, &timeout) is {
+            self.wait(End, &timeout) is {
                 Err(Ended(..)) => break
                 other => other?
             }
         }
-        Ok(self.take!(self.waiting()))
+        Ok(self.take(self.waiting()))
     }
     // All that comes until nothing came for so many nanoseconds, or the other side ended.
-    pub drain! := (&mut self, silence: int = 50 * time.millisecond) -> Result(str, Error) {
+    pub drain := (&mut self, silence: int = 50 * time.millisecond) -> Result(str, Error) {
         while {
-            self.wait!(Anything, &Some(silence)) is {
+            self.wait(Anything, &Some(silence)) is {
                 Err(Ended(..) | TimedOut(..)) => break
                 other => other?
             }
         }
-        Ok(self.take!(self.waiting()))
+        Ok(self.take(self.waiting()))
     }
     // What comes up to the first byte with which the pattern is found, however the bytes came. So
     // `\d+` is one digit, and `(\d+)\n` is a number.
-    pub find! := (
+    pub find := (
         &mut self
         pattern: &regex.Regex
         timeout: Option(int) = None
@@ -122,38 +122,38 @@ pub Tube(S: link.End = link.Link) := (
                 return Ok(out)
             }
             tried = src.len()
-            self.wait!(Pattern(pattern.str()), &timeout)?
+            self.wait(Pattern(pattern.str()), &timeout)?
         }
     }
 
     // Sends this, after the other side said `after`. What came up to there is gone: ask with
-    // `until!` to have it.
-    pub send! := (
+    // `until` to have it.
+    pub send := (
         &mut self
         data: &part.Part
         after: str = ""
         timeout: Option(int) = None
     ) -> Result((), Error) {
-        self.put!(part.bytes(data), after, timeout)
+        self.put(part.bytes(data), after, timeout)
     }
     // The same with the end of a line behind it.
-    pub send_line! := (
+    pub send_line := (
         &mut self
         data: &part.Part
         after: str = ""
         timeout: Option(int) = None
     ) -> Result((), Error) {
         mut all := part.bytes(data)
-        all.push_str!(self.options.newline)
-        self.put!(all, after, timeout)
+        all.push_str(self.options.newline)
+        self.put(all, after, timeout)
     }
-    put! := (
+    put := (
         &mut self
         all: List(u8)
         after: str
         timeout: Option(int)
     ) -> Result((), Error) {
-        _ = self.until!(after, timeout.copy())?
+        _ = self.until(after, timeout.copy())?
         if self.options.log is Some(log) { log.sent(&all) }
         most := timeout.or(self.options.timeout)
         mut at := 0
@@ -165,29 +165,29 @@ pub Tube(S: link.End = link.Link) := (
         Ok(())
     }
     // Says that nothing more is sent: the input of a program ends, and a connection is half closed.
-    pub finish! := (&mut self) -> Result((), Error) { self.far.finish!().map_err(Io) }
+    pub finish := (&mut self) -> Result((), Error) { self.far.finish().map_err(Io) }
 
     // What came and was not asked for yet. Waits for nothing.
     pub held := (&self) -> str { str.from_slice(&self.came, self.at, self.came.len()) }
     // Ends the input of the program, waits until it ends, and gives its exit code: 128 and the
     // signal where one ended it, so 139 is a segmentation fault. What it still says can be read
     // after that. None for a connection.
-    pub status! := (&mut self, timeout: Option(int) = None) -> Result(Option(int), Error) {
+    pub status := (&mut self, timeout: Option(int) = None) -> Result(Option(int), Error) {
         // One that has ended already takes no end of its input, and its code is there all the same.
-        if not self.is_over { _ = self.finish!() }
+        if not self.is_over { _ = self.finish() }
         while not self.is_over {
-            self.wait!(End, &timeout) is {
+            self.wait(End, &timeout) is {
                 Err(Ended(..)) => break
                 other => other?
             }
         }
-        self.far.status!().map_err(Io)
+        self.far.status().map_err(Io)
     }
 
     // Hands over to whoever sits at the terminal: what is typed is sent, and what comes is shown,
     // until the other side ends. When the input ends, by Ctrl-D or since it was a file, the other
     // side is told, and what still comes is shown until it ends or says nothing for the timeout.
-    pub interactive! := (
+    pub interactive := (
         &mut self
         input: &io.Reader
         output: &io.Writer
@@ -212,9 +212,9 @@ pub Tube(S: link.End = link.Link) := (
             self.is_over = True
             return Ok(())
         }
-        self.finish!()?
+        self.finish()?
         while {
-            self.read!() is {
+            self.read() is {
                 Ok(piece) => output.write(&piece.bytes()).map_err(Io)?
                 Err(Ended(..) | TimedOut(..)) => return Ok(())
                 Err(why) => return Err(why)
@@ -225,7 +225,7 @@ pub Tube(S: link.End = link.Link) := (
     // Hands the terminal of this program over, for a program that has one of its own: each key goes
     // there as it is, and so does the size of the window, until the other side ends or somebody
     // types `quit`, which is Ctrl-].
-    pub relay! := (
+    pub relay := (
         &mut self
         input: &io.Input
         output: &io.Output
@@ -242,14 +242,14 @@ pub Tube(S: link.End = link.Link) := (
 
     // How many bytes are there.
     waiting := (&self) -> int { self.came.len() - self.at }
-    take! := (&mut self, count: int) -> str {
+    take := (&mut self, count: int) -> str {
         out := str.from_slice(&self.came, self.at, self.at + count)
         self.at += count
         out
     }
     // Waits for more, and says what of it is there when nothing comes.
-    wait! := (&mut self, wanted: Wanted, timeout: &Option(int)) -> Result((), Error) {
-        self.is_over => Err(Ended(wanted, self.held(), self.far.ending!(0).map_err(Io)?))
+    wait := (&mut self, wanted: Wanted, timeout: &Option(int)) -> Result((), Error) {
+        self.is_over => Err(Ended(wanted, self.held(), self.far.ending(0).map_err(Io)?))
         self.waiting() >= self.options.most => Err(TooMuch(wanted, self.waiting(), self.held()))
         // What was given away makes room, and not at each call, which would move the rest again.
         if self.at > self.waiting() {
@@ -260,14 +260,14 @@ pub Tube(S: link.End = link.Link) := (
         self.far.receive(chunk, most).map_err(Io)? is {
             Piece(bytes) => {
                 if self.options.log is Some(log) { log.came(&bytes) }
-                self.came.extend!(&bytes)
+                self.came.extend(&bytes)
                 Ok(())
             }
             Quiet => Err(TimedOut(wanted, most, self.held()))
             Ended => {
                 self.is_over = True
                 // Its output ends a moment before it does.
-                Err(Ended(wanted, self.held(), self.far.ending!(farewell).map_err(Io)?))
+                Err(Ended(wanted, self.held(), self.far.ending(farewell).map_err(Io)?))
             }
         }
     }
@@ -301,7 +301,7 @@ shown(S: link.End) := (far: &S, to: &io.Writer) -> Result(Side, Error) {
     }
 }
 
-// What `find!` gives: what came before the match, and the groups of the match, of which 0 is all
+// What `find` gives: what came before the match, and the groups of the match, of which 0 is all
 // of it.
 pub Found := (before: str, groups: List(Option(str)), names: List(Option(str))) {
     of := (pattern: &regex.Regex, src: &str) -> Option(Found) {
@@ -310,8 +310,8 @@ pub Found := (before: str, groups: List(Option(str)), names: List(Option(str))) 
         mut groups: List(Option(str)) = []
         mut names: List(Option(str)) = []
         for i in 0..pattern.groups() {
-            groups.push!(all.get(i))
-            names.push!(pattern.name(i))
+            groups.push(all.get(i))
+            names.push(pattern.name(i))
         }
         Some(Found(src.slice(0, place.start), groups, names))
     }

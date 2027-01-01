@@ -57,7 +57,7 @@ pub PrivateKey := priv (
     signed := (&self, hash: &List(u8), drawn: &List(u8)) -> Signature {
         (first, second) := signing.sign(&self.secret, hash, drawn)
         mut out := modulus.falling(&first, key.size)
-        out.extend!(&modulus.falling(&second, key.size))
+        out.extend(&modulus.falling(&second, key.size))
         Signature(out)
     }
 }
@@ -126,16 +126,16 @@ pub Signature := priv (content: List(u8)) {
     // in any other way.
     pub from_der := (bytes: &List(u8)) -> Option(Signature) {
         mut all := der.Reader.from(bytes)
-        mut both := all.next!(der.sequence)?
-        mut out := both.number!(key.size)?
-        out.extend!(&both.number!(key.size)?)
+        mut both := all.next(der.sequence)?
+        mut out := both.number(key.size)?
+        out.extend(&both.number(key.size)?)
         both.is_done() and all.is_done() => Some(Signature(out))
         None
     }
     // As TLS and certificates have them, a sequence of two numbers.
     pub der := (&self) -> List(u8) {
         mut out := der.number(&self.content.slice(0, key.size))
-        out.extend!(&der.number(&self.content.slice(key.size, 2 * key.size)))
+        out.extend(&der.number(&self.content.slice(key.size, 2 * key.size)))
         der.value(der.sequence, &out)
     }
 }

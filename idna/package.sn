@@ -80,13 +80,13 @@ pub ascii := (name: &str, strict: bool = False) -> Result(str, Error) {
     mut out: List(str) = []
     for label in &labels(name, strict)? {
         if label.bytes().all((c) { c < 128 }) {
-            out.push!(label.copy())
+            out.push(label.copy())
         } else {
             // The mapping can make a label far longer than what was typed, and too long to encode.
             Some(wire) := punycode.print(label) else => return Err(
                 Error(Some(out.len() + 1), LongLabel)
             )
-            out.push!("xn--{wire}")
+            out.push("xn--{wire}")
         }
         if out[out.len() - 1].len() > most { return Err(Error(Some(out.len()), LongLabel)) }
     }
@@ -109,7 +109,7 @@ labels := (name: &str, strict: bool) -> Result(List(str), Error) {
     for code in &punycode.points(name) { mapping.put(&mut mapped, code) }
     mut parts: List(List(int)) = [[]]
     for code in &forms.composed(&mapped) {
-        if code == '.' { parts.push!([]) } else { parts[parts.len() - 1].push!(code) }
+        if code == '.' { parts.push([]) } else { parts[parts.len() - 1].push(code) }
     }
     count := parts.len()
     for i in 0..count {
@@ -132,7 +132,7 @@ texts := (parts: &List(List(int))) -> List(str) { parts.map(text) }
 text := (label: &List(int)) -> str {
     mut out: List(u8) = []
     // What is no character was refused before.
-    for code in label { _ = out.push_rune!(code) }
+    for code in label { _ = out.push_rune(code) }
     str.from(&out)
 }
 // Whether it begins with `xn--`.

@@ -43,7 +43,7 @@ alone(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
     mut text: List(u8) = []
     for node in &of.nodes {
         node is {
-            Text(piece) => text.push_str!(&piece)
+            Text(piece) => text.push_str(&piece)
             Element(child) => return Err(
                 fault(&child, errors.Problem.Unexpected("element `<{child.name}>` in a value"))
             )
@@ -158,7 +158,7 @@ field(F) := (
                     taken.nodes[i] = True
                     got: Result(I, Fault) = value(&child, skips)
                     { got } is {
-                        Ok(one) => out.push!(one)
+                        Ok(one) => out.push(one)
                         Err(wrong) => return Err(under("{key}[{out.len()}]", &wrong))
                     }
                 }
@@ -245,7 +245,7 @@ content(F) := (of: &tree.Element, taken: &mut Taken, own: Option(F)) -> Result(F
     mut text: List(u8) = []
     for node in &of.nodes {
         node is {
-            Text(piece) => text.push_str!(&piece)
+            Text(piece) => text.push_str(&piece)
             _ => ()
         }
     }
@@ -289,7 +289,7 @@ choice(F) := (
                     taken.nodes[i] = True
                     got: Result(I, Fault) = value(&child, skips)
                     { got } is {
-                        Ok(one) => out.push!(one)
+                        Ok(one) => out.push(one)
                         Err(wrong) => return Err(under(&child.name.local, &wrong))
                     }
                 }

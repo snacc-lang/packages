@@ -32,28 +32,28 @@ pub Connection := (
     priv slot: tasks.Shared(Slot)
 ) {
     // Says goodbye, unless the wire is somewhere else.
-    pub drop! := (&mut self) {
+    pub drop := (&mut self) {
         Some(found) := self.take() else => return
         mut wire := { found }
         if wire.broken is None {
-            wire.out.empty!('X')
-            _ = wire.flush!()
+            wire.out.empty('X')
+            _ = wire.flush()
         }
     }
 
     // Runs a statement that gives no rows, and says how many it changed.
     pub exec(P) := (&self, sql: &str, params: &P = &()) -> Result(int, errors.Error) {
-        self.with(sql, (wire) { wire.exec!(sql, params) })
+        self.with(sql, (wire) { wire.exec(sql, params) })
     }
     // All rows, each as an `R`.
     pub all(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(List(R2), errors.Error) {
-        self.with(sql, (wire) { wire.all!(sql, params) })
+        self.with(sql, (wire) { wire.all(sql, params) })
     }
     // The row, or `None` when there is none. More than one is an error.
     pub get(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(Option(R2), errors.Error) {
         mut found: List(R2) = self.all(sql, params)?
         found.len() > 1 => Err(errors.ManyRows(sql.copy()))
-        Ok(found.pop!())
+        Ok(found.pop())
     }
     // The only row, which has to be there.
     pub one(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(R2, errors.Error) {
@@ -73,14 +73,14 @@ pub Connection := (
     }
     // All statements of a script, with no values. Outside of a transaction they are one.
     pub run := (&self, script: &str) -> Result((), errors.Error) {
-        self.with(script, (wire) { wire.simple!(script) })
+        self.with(script, (wire) { wire.simple(script) })
     }
     // A statement that is prepared now, so that what is wrong with it is known now.
     pub prepare := (&self, sql: str) -> Result(statement.Statement, errors.Error) {
-        _ = self.with(&sql, (wire) { wire.prepare!(&sql) })?
+        _ = self.with(&sql, (wire) { wire.prepare(&sql) })?
         Ok(statement.new(self, sql))
     }
-    // A transaction, or a savepoint inside of one. Dropped without `commit!`, it is rolled back.
+    // A transaction, or a savepoint inside of one. Dropped without `commit`, it is rolled back.
     pub begin := (
         &self
         isolation: transaction.Isolation = .Default
@@ -92,11 +92,11 @@ pub Connection := (
     pub pipeline := (&self) -> pipeline.Pipeline { pipeline.new(self) }
     // Runs a `copy .. from stdin` and sends it all that `from` gives. How many rows it made.
     pub copy_in := (&self, sql: &str, from: &io.Reader) -> Result(int, errors.Error) {
-        self.with(sql, (wire) { wire.copy_in!(sql, from) })
+        self.with(sql, (wire) { wire.copy_in(sql, from) })
     }
     // Runs a `copy .. to stdout` and writes it all to `to`. How many rows there were.
     pub copy_out := (&self, sql: &str, to: &io.Writer) -> Result(int, errors.Error) {
-        self.with(sql, (wire) { wire.copy_out!(sql, to) })
+        self.with(sql, (wire) { wire.copy_out(sql, to) })
     }
 
     // From now on `notification` gets what is sent to this channel.
@@ -119,7 +119,7 @@ pub Connection := (
         wait: Option(int) = None
     ) -> Result(Option(wire.Notification), errors.Error) {
         mut held := self.checkout()?
-        out := held.notified_within!(wait)
+        out := held.notified_within(wait)
         self.give(held)
         out
     }
@@ -132,9 +132,9 @@ pub Connection := (
         size := 12 + self.key.secret.len()
         // `CancelRequest`: its length, 80877102, the process and its key.
         for number in [size, 80_877_102, self.key.process] {
-            for shift in [24, 16, 8, 0] { out.push!(u8.truncate(bits.shr(number, shift))) }
+            for shift in [24, 16, 8, 0] { out.push(u8.truncate(bits.shr(number, shift))) }
         }
-        out.extend!(&self.key.secret)
+        out.extend(&self.key.secret)
         below.write(&out).map_err((why) { errors.Io(why) })?
         // The server closes when it has seen it. What it says otherwise does not matter.
         _ = below.read(1)
@@ -142,7 +142,7 @@ pub Connection := (
     }
     // Asks the server for a sign of life.
     pub ping := (&self) -> Result((), errors.Error) {
-        self.with("", (wire) { wire.ping!() })
+        self.with("", (wire) { wire.ping() })
     }
     // False once the connection is of no use.
     pub is_open := (&self) -> bool {
@@ -183,13 +183,13 @@ pub Connection := (
         mut held := wire
         for name in self.slot.change((slot) { replace(&mut slot.owed, []) }) {
             // The connection is of no use when this fails, and the server rolls back then.
-            if held.finish!(&name, False) is Err(why) { held.spoil!(&why.str()) }
+            if held.finish(&name, False) is Err(why) { held.spoil(&why.str()) }
         }
         self.slot.change_with(held, (slot, back) { slot.wire = Some(back) })
     }
     // A savepoint to roll back when the wire is there again; now, when it is.
     pub(engine) owe := (&self, name: &str) {
-        self.slot.change((slot) { slot.owed.push!(name.copy()) })
+        self.slot.change((slot) { slot.owed.push(name.copy()) })
         if self.take() is Some(found) { self.give({ found }) }
     }
     // After a call that failed or took too long: the server is told to stop, and what it still
@@ -204,8 +204,8 @@ pub Connection := (
         // A cancel that does not arrive shows in the read that follows.
         if slow { _ = self.cancel() }
         if wire.awaiting > 0 and wire.broken is None {
-            _ = wire.ready!(sql)
-            if wire.awaiting > 0 { wire.spoil!(&"the server did not finish what it was asked") }
+            _ = wire.ready(sql)
+            if wire.awaiting > 0 { wire.spoil(&"the server did not finish what it was asked") }
         }
         slow => Err(errors.Timeout(sql.copy()))
         out

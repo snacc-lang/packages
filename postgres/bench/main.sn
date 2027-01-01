@@ -37,9 +37,9 @@ main := (sys: System) -> Result {
     at = sys.clock.steady()
     mut pipe := db.pipeline()
     for i in 0..100_000 {
-        pipe.add!("insert into bench values ($1, $2, $3)", &(i, "name", 1.5))?
+        pipe.add("insert into bench values ($1, $2, $3)", &(i, "name", 1.5))?
     }
-    _ = pipe.run!()?
+    _ = pipe.run()?
     sys.stdout.print("pipelined-insert x100k {took(&sys.clock, at)}")
 
     at = sys.clock.steady()
@@ -51,10 +51,10 @@ main := (sys: System) -> Result {
 
     at = sys.clock.steady()
     for _ in 0..10 {
-        for i in 0..10_000 { pipe.add!("select $1::int8 + 1", &i)? }
-        mut results := pipe.send!()?
+        for i in 0..10_000 { pipe.add("select $1::int8 + 1", &i)? }
+        mut results := pipe.send()?
         for i in 0..10_000 {
-            got: int = results.one!()?
+            got: int = results.one()?
             if got != i + 1 { panic("wrong") }
         }
     }
@@ -83,8 +83,8 @@ main := (sys: System) -> Result {
 
     mut lines: List(u8) = []
     for i in 0..1_000_000 {
-        lines.push_int!(i)
-        lines.push_str!(&"\tname\t1.5\n")
+        lines.push_int(i)
+        lines.push_str(&"\tname\t1.5\n")
     }
     text := str.from(&lines)
     at = sys.clock.steady()

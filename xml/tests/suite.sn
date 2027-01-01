@@ -136,7 +136,7 @@ without_doctype := (text: str) -> str {
 }
 collect := (of: &xml.Element, out: &mut List(xml.Element)) {
     for one in of.elements() {
-        if one.name.local == "TEST" { out.push!(one.copy()) } else { collect(one, out) }
+        if one.name.local == "TEST" { out.push(one.copy()) } else { collect(one, out) }
     }
 }
 // Whether a test is about XML 1.0 in its fifth edition and namespaces 1.0.
@@ -159,47 +159,47 @@ clark := (document: &xml.Document) -> str {
 }
 beside := (out: &mut List(u8), node: &xml.Node) {
     node is {
-        Instruction(target, data) => out.push_str!("<?{target} {data}?>")
+        Instruction(target, data) => out.push_str("<?{target} {data}?>")
         _ => ()
     }
 }
 element := (out: &mut List(u8), of: &xml.Element) {
-    out.push!('<')
-    out.push_str!(&of.name.str())
+    out.push('<')
+    out.push_str(&of.name.str())
     mut all: List((name: str, value: str)) = []
     for one in &of.declares {
         name := { one.prefix == "" => "xmlns", "xmlns:{one.prefix}" }
-        all.push!((name = name, value = one.ns.copy()))
+        all.push((name = name, value = one.ns.copy()))
     }
-    for one in &of.attributes { all.push!((name = one.name.str(), value = one.value.copy())) }
+    for one in &of.attributes { all.push((name = one.name.str(), value = one.value.copy())) }
     for one in &all.sorted_on((one) { one.name.copy() }) {
-        out.push_str!(" {one.name}=\"")
+        out.push_str(" {one.name}=\"")
         escaped(out, &one.value)
-        out.push!('"')
+        out.push('"')
     }
-    out.push!('>')
+    out.push('>')
     for node in &of.nodes {
         node is {
             Element(child) => element(out, &child)
             Text(text) => escaped(out, &text)
-            Instruction(target, data) => out.push_str!("<?{target} {data}?>")
+            Instruction(target, data) => out.push_str("<?{target} {data}?>")
             _ => ()
         }
     }
-    out.push_str!("</{of.name}>")
+    out.push_str("</{of.name}>")
 }
 escaped := (out: &mut List(u8), text: &str) {
     for i in 0..text.len() {
         c := text[i]
         c is {
-            '&' => out.push_str!("&amp;")
-            '<' => out.push_str!("&lt;")
-            '>' => out.push_str!("&gt;")
-            '"' => out.push_str!("&quot;")
-            '\t' => out.push_str!("&#9;")
-            '\n' => out.push_str!("&#10;")
-            '\r' => out.push_str!("&#13;")
-            _ => out.push!(c)
+            '&' => out.push_str("&amp;")
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '"' => out.push_str("&quot;")
+            '\t' => out.push_str("&#9;")
+            '\n' => out.push_str("&#10;")
+            '\r' => out.push_str("&#13;")
+            _ => out.push(c)
         }
     }
 }

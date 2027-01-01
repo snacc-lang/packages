@@ -16,7 +16,7 @@ about := package.About("snacc/ristretto255", version = "0.1.0", snacc = "0.1", l
 // A number modulo the order of the group.
 pub Scalar := priv (number: scalar.Scalar) {
     // Zeros over what it holds.
-    pub drop! := (&mut self) { self.number.wipe!() }
+    pub drop := (&mut self) { self.number.wipe() }
     // Any number below the order.
     pub random := (source: &random.Source) -> Scalar {
         Scalar(scalar.Scalar.from(drawn(source).reveal()))
@@ -39,7 +39,7 @@ pub Scalar := priv (number: scalar.Scalar) {
     pub from_int := (number: u64) -> Scalar {
         mut bytes: List(u8) = []
         binary.push(&mut bytes, number)
-        for _ in 0..56 { bytes.push!(0) }
+        for _ in 0..56 { bytes.push(0) }
         Scalar(scalar.Scalar.from(&bytes))
     }
     // Its 32 bytes, the low one first, to keep it or to send it. They are a secret there too, and
@@ -71,7 +71,7 @@ pub Scalar := priv (number: scalar.Scalar) {
 // An element of the group.
 pub Element := priv (place: point.Point) {
     // Zeros over what it holds.
-    pub drop! := (&mut self) { self.place.wipe!() }
+    pub drop := (&mut self) { self.place.wipe() }
     // What changes nothing when it is added.
     pub neutral := () -> Element { Element(point.Point.neutral()) }
     // The generator, so many times.
@@ -176,9 +176,9 @@ expanded := (message: &List(u8), domain: &List(u8)) -> Secret(List(u8)) {
 }
 digest := (parts: List(&List(u8))) -> Secret(List(u8)) {
     mut hasher := sha2.Sha512.new()
-    for part in &parts { hasher.push!(part) }
+    for part in &parts { hasher.push(part) }
     out := Secret.from(hasher.finish().bytes())
-    hasher.wipe!()
+    hasher.wipe()
     out
 }
 test "small numbers and the other side of 0" {

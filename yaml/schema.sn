@@ -81,9 +81,9 @@ pub spelled := (text: &str) -> str {
     for i in 0..text.len() {
         c := text[i]
         if c == '+' and i == 0 { continue }
-        if c == '.' and (out.len() == 0 or not out[out.len() - 1].is_digit()) { out.push!('0') }
-        out.push!(c)
-        if c == '.' and not (text.get(i + 1) is Some(next) and next.is_digit()) { out.push!('0') }
+        if c == '.' and (out.len() == 0 or not out[out.len() - 1].is_digit()) { out.push('0') }
+        out.push(c)
+        if c == '.' and not (text.get(i + 1) is Some(next) and next.is_digit()) { out.push('0') }
     }
     str.from(&out)
 }

@@ -25,11 +25,11 @@ pub Scan(R, S: tls.Transport = link.Link) := priv (
     over: bool
 ) {
     // The next item, asking the server for more as it is needed. It ends after an error.
-    pub next! := (&mut self) -> Option(Result(R, errors.Error)) {
+    pub next := (&mut self) -> Option(Result(R, errors.Error)) {
         width := { self.verb == "HSCAN" or self.verb == "ZSCAN" => 2, 1 }
         while self.at + width > self.found.len() {
             if self.over { return None }
-            if self.more!() is Err(why) {
+            if self.more() is Err(why) {
                 self.over = True
                 return Some(Err(why))
             }
@@ -41,11 +41,11 @@ pub Scan(R, S: tls.Transport = link.Link) := priv (
         self.at += width
         Some(connection.read(&item, self.verb.copy()))
     }
-    more! := (&mut self) -> Result((), errors.Error) {
+    more := (&mut self) -> Result((), errors.Error) {
         mut args := encode.Args.new()
-        args.add!(&self.verb)
-        if self.key is Some(key) { args.add!(key) }
-        args.add!(&(self.cursor.copy(), "MATCH", self.pattern.copy(), "COUNT", self.count))
+        args.add(&self.verb)
+        if self.key is Some(key) { args.add(key) }
+        args.add(&(self.cursor.copy(), "MATCH", self.pattern.copy(), "COUNT", self.count))
         ask: call.Command((str, List(value.Value))) = call.made(args)
         (cursor, found) := self.source is {
             One(db) => db.run(ask)?

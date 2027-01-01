@@ -15,7 +15,7 @@ Style := style.Style
 
 // The program keeps it between two pictures. A new width goes through all lines once.
 pub Page := (
-    // What `push!` adds to.
+    // What `push` adds to.
     priv lines: List(str) = []
     style: Style = Style()
     // Without it a long line is cut at the edge.
@@ -28,14 +28,14 @@ pub Page := (
     // With the lines of a text.
     pub new := (text: str = "", style: Style = Style(), wrap: bool = True) -> Page {
         mut out := Page(style = style, wrap = wrap)
-        if text != "" { for line in text.lines() { out.push!(line.str()) } }
+        if text != "" { for line in text.lines() { out.push(line.str()) } }
         out
     }
     // One more line at the end.
-    pub push! := (&mut self, line: str) {
-        self.starts.push!(self.count)
+    pub push := (&mut self, line: str) {
+        self.starts.push(self.count)
         self.count += self.rows(&line)
-        self.lines.push!(line)
+        self.lines.push(line)
     }
     // A line as it was given, and how many there are.
     pub line := (&self, i: int) -> &str { &self.lines[i] }
@@ -44,7 +44,7 @@ pub Page := (
     pub height := (&self) -> int { self.count }
     pub row := (&self, line: int) -> int { self.starts[line] }
     // Draws the rows from where `scroll` is, which it keeps inside them.
-    pub draw! := (&mut self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) {
+    pub draw := (&mut self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) {
         if area.width <= 0 { return }
         if area.width != self.width and self.wrap {
             // The line on top stays there.
@@ -57,14 +57,14 @@ pub Page := (
             }
             if scroll.top > 0 and on_top < self.lines.len() { scroll.top = self.starts[on_top] }
         }
-        scroll.reveal!(self.count, area)
+        scroll.reveal(self.count, area)
         mut i := self.at(scroll.top)
         mut y := 0
         while y < area.height and i < self.lines.len() {
             for (n, row) in self.wrapped(&self.lines[i]).enumerate() {
                 if self.starts[i] + n < scroll.top { continue }
                 if y == area.height { break }
-                _ = frame.write!(area.x, area.y + y, row, self.style, area.width)
+                _ = frame.write(area.x, area.y + y, row, self.style, area.width)
                 y += 1
             }
             i += 1
@@ -97,25 +97,25 @@ test "a page grows, keeps its place at a new width, and shows what `Text` does" 
     mut at := scroll.Scroll()
     for width in [9, 4, 1, 30, 6] {
         mut one := Frame.new(width, 5)
-        page.draw!(&mut one, &one.area(), &mut at)
+        page.draw(&mut one, &one.area(), &mut at)
         mut other := Frame.new(width, 5)
         text.Text("one two\nthree four five\n\nsix", top = at.top).draw(&mut other, &other.area())
             == page.height()
         one.str() == other.str()
-        at.move!(1, page.height())
+        at.move(1, page.height())
     }
-    page.push!("seven eight")
+    page.push("seven eight")
     mut one := Frame.new(6, 2)
-    page.draw!(&mut one, &one.area(), &mut at)
-    at.move!(99, page.height())
-    page.draw!(&mut one, &one.area(), &mut at)
+    page.draw(&mut one, &one.area(), &mut at)
+    at.move(99, page.height())
+    page.draw(&mut one, &one.area(), &mut at)
     one.str() == "seven\neight" and at.top == page.row(4)
 }
 test "a page that is not wrapped has a row for each line" {
     mut page := Page.new(wrap = False)
-    for i in 0..1000 { page.push!("line {i} that is long") }
+    for i in 0..1000 { page.push("line {i} that is long") }
     mut at := scroll.Scroll(top = 500)
     mut one := Frame.new(8, 2)
-    page.draw!(&mut one, &one.area(), &mut at)
+    page.draw(&mut one, &one.area(), &mut at)
     one.str() == "line 500\nline 501"
 }

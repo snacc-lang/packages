@@ -127,7 +127,7 @@ only_there := (text: &str, path: &str, new: &str) -> bool {
     mut parts: List(str) = []
     if path.len() > 0 {
         for part in &path.slice(1, path.len()).split("/") {
-            parts.push!(part.replace("~1", "/").replace("~0", "~"))
+            parts.push(part.replace("~1", "/").replace("~0", "~"))
         }
     }
     all.len() == old.len() and changed(&old[0], &all[0], &parts, 0, &yaml.Value.String(new.copy()))
@@ -182,7 +182,7 @@ test "any mix of signs is read or refused" {
     testing.counterexample(
         (chosen: &List(u8)) {
             mut out: List(u8) = []
-            for one in chosen { out.push_str!(&parts[int(one) % parts.len()]) }
+            for one in chosen { out.push_str(&parts[int(one) % parts.len()]) }
             text := str.from(&out)
             there_and_back(&text, True)
         }
@@ -206,10 +206,10 @@ test "any mix of signs is written as it is" {
     testing.counterexample(
         (chosen: &List(u8)) {
             mut out: List(u8) = []
-            for one in chosen { out.push_str!(&parts[int(one) % parts.len()]) }
+            for one in chosen { out.push_str(&parts[int(one) % parts.len()]) }
             text := str.from(&out)
             mut map: maps.Map(str, List(str)) = maps.Map.new()
-            map.set!(text.copy(), [text, "x"])
+            map.set(text.copy(), [text, "x"])
             Ok(once) := yaml.print(&map) else => return False
             got: Result(maps.Map(str, List(str)), yaml.Error) = yaml.parse(&once)
             got == Ok(map)
@@ -257,9 +257,9 @@ edited := (
             if not last {
                 out[place] = edited(&all[place], steps, at + 1, new)?
             } else if new is Some(value) {
-                out.insert!(place, value.copy())
+                out.insert(place, value.copy())
             } else {
-                _ = out.remove!(place)
+                _ = out.remove(place)
             }
             Some(yaml.Value.Array(out))
         }
@@ -270,14 +270,14 @@ edited := (
             if last and new is Some(value) {
                 if found is Some(_) { return None }
                 key := yaml.Value.String(step.copy())
-                out.set!(&key, value.copy())
+                out.set(&key, value.copy())
             } else {
                 key := found?
                 if last {
-                    _ = out.remove!(&key)
+                    _ = out.remove(&key)
                 } else {
                     next := edited(all.get(&key)?, steps, at + 1, new)?
-                    out.set!(&key, next)
+                    out.set(&key, next)
                 }
             }
             Some(yaml.Value.Object(out))
@@ -289,18 +289,18 @@ edited := (
 paths_of := (value: &yaml.Value, before: str, out: &mut List((str, bool))) {
     value is {
         Array(all) => {
-            for i in 0..all.len() + 1 { out.push!(("{before}/{i}", True)) }
+            for i in 0..all.len() + 1 { out.push(("{before}/{i}", True)) }
             for i in 0..all.len() {
-                out.push!(("{before}/{i}", False))
+                out.push(("{before}/{i}", False))
                 paths_of(&all[i], "{before}/{i}", out)
             }
         }
         Object(all) => {
-            out.push!(("{before}/new", True))
+            out.push(("{before}/new", True))
             for (key, one) in all.pairs() {
                 Some(name) := key is { String(text) => Some(text), _ => None } else => continue
                 path := "{before}/{name.replace("~", "~0").replace("/", "~1")}"
-                out.push!((path.copy(), False))
+                out.push((path.copy(), False))
                 paths_of(one, path, out)
             }
         }
@@ -310,7 +310,7 @@ paths_of := (value: &yaml.Value, before: str, out: &mut List((str, bool))) {
 split := (path: &str) -> List(str) {
     mut out: List(str) = []
     for part in &path.slice(1, path.len()).split("/") {
-        out.push!(part.replace("~1", "/").replace("~0", "~"))
+        out.push(part.replace("~1", "/").replace("~0", "~"))
     }
     out
 }
@@ -340,14 +340,14 @@ shaped := (bytes: &List(u8), at: &mut int, depth: int) -> yaml.Value {
     kind is {
         1 | 2 => {
             mut out: List(yaml.Value) = []
-            for _ in 0..(pick / 5) % 4 { out.push!(shaped(bytes, at, depth + 1)) }
+            for _ in 0..(pick / 5) % 4 { out.push(shaped(bytes, at, depth + 1)) }
             yaml.Value.Array(out)
         }
         3 | 4 => {
             mut out: maps.Map(yaml.Value, yaml.Value) = maps.Map.new()
             for i in 0..(pick / 5) % 4 {
                 key := yaml.Value.String("k{i}")
-                out.set!(&key, shaped(bytes, at, depth + 1))
+                out.set(&key, shaped(bytes, at, depth + 1))
             }
             yaml.Value.Object(out)
         }
@@ -363,11 +363,11 @@ decorated := (text: &str, seed: int) -> str {
         // A comment inside or behind a `|` would be a part of its text.
         block = block or line.has("|")
         if not block and line.len() > 0 {
-            if mixed == 0 { out.push!("# alone") }
-            if mixed == 1 { out.push!("") }
-            out.push!({ mixed == 2 => "{line}  # behind", line.copy() })
+            if mixed == 0 { out.push("# alone") }
+            if mixed == 1 { out.push("") }
+            out.push({ mixed == 2 => "{line}  # behind", line.copy() })
         } else {
-            out.push!(line.copy())
+            out.push(line.copy())
         }
     }
     out.join("\n")

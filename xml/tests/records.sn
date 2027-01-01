@@ -91,12 +91,12 @@ test "one record after the other from a stream" {
     )
     mut events := xml.reader(&source)
     mut seen: List(Point) = []
-    while events.next!() is Some(got) {
+    while events.next() is Some(got) {
         got? is {
-            Start(tag) and tag.name.local == "skip" => events.skip!()?
+            Start(tag) and tag.name.local == "skip" => events.skip()?
             Start(tag) and tag.name.local == "Point" => {
-                point: Point = events.read!(tag)?
-                seen.push!(point)
+                point: Point = events.read(tag)?
+                seen.push(point)
             }
             _ => ()
         }

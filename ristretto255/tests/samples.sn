@@ -23,9 +23,9 @@ scalar := (src: &str) -> ristretto255.Scalar {
 shown := (element: &ristretto255.Element) -> str { hex.print(&element.bytes()) }
 // Both numbers in front of what they count.
 long := (out: &mut List(u8), all: &List(u8)) {
-    out.push!(u8(all.len() / 256))
-    out.push!(u8(all.len() % 256))
-    out.extend!(all)
+    out.push(u8(all.len() / 256))
+    out.push(u8(all.len() % 256))
+    out.extend(all)
 }
 
 test "multiples of the generator" {
@@ -57,12 +57,12 @@ test "elements from 64 bytes" {
 test "the OPRF of RFC 9497" {
     oprf := &vectors.oprf
     mut context := "OPRFV1-".bytes()
-    context.push!(0)
-    context.extend!(&"-ristretto255-SHA512".bytes())
-    named := (what: str) -> List(u8) { mut out := what.bytes(), out.extend!(&context), out }
+    context.push(0)
+    context.extend(&"-ristretto255-SHA512".bytes())
+    named := (what: str) -> List(u8) { mut out := what.bytes(), out.extend(&context), out }
     mut input := bytes(&oprf.seed)
     long(&mut input, &bytes(&oprf.info))
-    input.push!(0)
+    input.push(0)
     key := ristretto255.Scalar.hashed(&input, &named("DeriveKeyPair"))
     hex.print(&key.reveal()) == oprf.key
     for one in &oprf.cases {
@@ -75,7 +75,7 @@ test "the OPRF of RFC 9497" {
         mut last: List(u8) = []
         long(&mut last, &message)
         long(&mut last, &(evaluated * blind.inverse()?).bytes())
-        last.extend!(&"Finalize".bytes())
+        last.extend(&"Finalize".bytes())
         sha2.sha512(&last).str() == one.output
     }
     oprf.cases.len() == 2
@@ -105,6 +105,6 @@ test "a secret element" {
 // All below the order. The last two are 1 and one with zeros in all digits but one.
 keys := {
     mut out := [List.repeat(u8(1), 32), List.repeat(u8(9), 32), List.repeat(u8(15), 32)]
-    for at in [0, 31] { mut one := List.repeat(u8(0), 32), one[at] = 1, out.push!(one) }
+    for at in [0, 31] { mut one := List.repeat(u8(0), 32), one[at] = 1, out.push(one) }
     out
 }

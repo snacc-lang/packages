@@ -12,8 +12,8 @@ use ctf
 main := (sys: System) -> Result {
     elf := ctf.Elf.parse(sys.fs.read("./vuln")?)?
     mut io := ctf.start(sys.process.program("./vuln")?)?
-    io.send_line!(ctf.flat([ctf.At(72), elf.symbol("win")?]), after = "name: ")?
-    io.interactive!(&sys.stdin, &sys.stdout, &sys.tasks)?
+    io.send_line(ctf.flat([ctf.At(72), elf.symbol("win")?]), after = "name: ")?
+    io.interactive(&sys.stdin, &sys.stdout, &sys.tasks)?
     Ok(())
 }
 ```
@@ -51,27 +51,27 @@ What comes is a `str`, which can hold any bytes.
 
 | On a `Tube` | pwntools | |
 |---|---|---|
-| `until!(mark)` | `recvuntil` | what comes before the mark. The mark is taken and not given |
-| `line!()` | `recvline` | the next line, without its end |
-| `exact!(count)` | `recvn` | so many bytes |
-| `find!(&pattern)` | `recvregex` | a `Found`, for a `regex.Regex`: `before`, `get(1)`, `named("key")` |
-| `read!()` | `recv` | what is there, or the next that comes |
-| `rest!()` | `recvall` | all until the other side ends |
-| `drain!(silence = 50 * time.millisecond)` | `clean` | all until nothing came for that long |
+| `until(mark)` | `recvuntil` | what comes before the mark. The mark is taken and not given |
+| `line()` | `recvline` | the next line, without its end |
+| `exact(count)` | `recvn` | so many bytes |
+| `find(&pattern)` | `recvregex` | a `Found`, for a `regex.Regex`: `before`, `get(1)`, `named("key")` |
+| `read()` | `recv` | what is there, or the next that comes |
+| `rest()` | `recvall` | all until the other side ends |
+| `drain(silence = 50 * time.millisecond)` | `clean` | all until nothing came for that long |
 | `held()` | | what is there, without taking it |
-| `send!(data, after = "")` | `send`, `sendafter` | sends, once `after` came |
-| `send_line!(data, after = "")` | `sendline`, `sendlineafter` | the same with the end of a line |
-| `finish!()` | `shutdown` | says that nothing more is sent |
-| `status!()` | `poll(block=True)` | the exit code of a program, and `None` for a connection. 128 and the signal where one ended it: 139 is a segmentation fault |
-| `interactive!(&input, &output, &tasks)` | `interactive` | hands over to you, until the other side ends. Ctrl-D ends the input |
-| `relay!(&input, &output, &tasks, quit = 29)` | `interactive` | the same key by key, for a program at a terminal. Ctrl-] comes back |
+| `send(data, after = "")` | `send`, `sendafter` | sends, once `after` came |
+| `send_line(data, after = "")` | `sendline`, `sendlineafter` | the same with the end of a line |
+| `finish()` | `shutdown` | says that nothing more is sent |
+| `status()` | `poll(block=True)` | the exit code of a program, and `None` for a connection. 128 and the signal where one ended it: 139 is a segmentation fault |
+| `interactive(&input, &output, &tasks)` | `interactive` | hands over to you, until the other side ends. Ctrl-D ends the input |
+| `relay(&input, &output, &tasks, quit = 29)` | `interactive` | the same key by key, for a program at a terminal. Ctrl-] comes back |
 
-All that wait take a `timeout`, as in `io.line!(Some(time.second))`.
+All that wait take a `timeout`, as in `io.line(Some(time.second))`.
 
 - **An error takes nothing out of the tube**, so you can go on after one. It says what was waited for and what came: `waited 10 s for "> ", and this came: "wrong\n"`.
 - An `Error` is `TimedOut`, `Ended`, `Unsent`, `TooMuch`, `Io`, `Tls`, or `Unread` for a text that is not what was expected. Those about waiting have `wanted`, a `Wanted`, and `got`, all that came. `Ended` has the exit `code` of a program, and `Unsent` how many bytes it took.
-- `find!` takes the shortest start of what came in which the pattern is found. So `\d+` gives one digit, however the bytes come, and `(\d+)\n` a number.
-- A program that does not read its input holds up `send!` once 64 KB wait. Only the `timeout` of `how` ends that.
+- `find` takes the shortest start of what came in which the pattern is found. So `\d+` gives one digit, however the bytes come, and `(\d+)\n` a number.
+- A program that does not read its input holds up `send` once 64 KB wait. Only the `timeout` of `how` ends that.
 
 ## Payloads
 
@@ -116,7 +116,7 @@ use std.testing
 use std.time
 
 Name := (text: str) is ctf.Part {
-    put := (&self, out: &mut List(u8), _order: ctf.Order) { out.push_str!("<{self.text}>") }
+    put := (&self, out: &mut List(u8), _order: ctf.Order) { out.push_str("<{self.text}>") }
 }
 digits := regex.new("(\\d+)\n")
 
@@ -124,17 +124,17 @@ test "a talk" {
     (here, there) := testing.pipe()
     mut io := ctf.over(here, ctf.Options(timeout = time.millisecond))
     there.write(&"hi\nname: 17\nab> ".bytes())?
-    io.line!()? == "hi"
-    io.until!(": ")? == "name"
-    found := io.find!(&digits)?
+    io.line()? == "hi"
+    io.until(": ")? == "name"
+    found := io.find(&digits)?
     found.get(1) == Some("17") and found.before == ""
-    io.exact!(1)? == "a" and io.held() == "b> "
-    io.send_line!("ann", after = "> ")?
-    io.send!(Name("x"))?
+    io.exact(1)? == "a" and io.held() == "b> "
+    io.send_line("ann", after = "> ")?
+    io.send(Name("x"))?
     there.read(99)? == "ann\n<x>".bytes()
-    io.read!() is Err(why) and why == ctf.Error.TimedOut(ctf.Wanted.Anything, time.millisecond, "")
+    io.read() is Err(why) and why == ctf.Error.TimedOut(ctf.Wanted.Anything, time.millisecond, "")
     there.shutdown()?
-    io.drain!()? == "" and io.rest!()? == "" and io.status!()? == None
+    io.drain()? == "" and io.rest()? == "" and io.status()? == None
 }
 test "payloads" {
     ctf.flat([ctf.At(6), u16(1), "end"]) == "aaaaba\x01\x00end"

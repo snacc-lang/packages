@@ -24,27 +24,27 @@ pub Pipeline := priv (
 ) {
     // Adds a statement. What is wrong with it or its values is said here, and nothing is sent: the
     // first time, the statement is prepared.
-    pub add!(P) := (&mut self, sql: &str, params: &P = &()) -> Result((), errors.Error) {
-        prepared := self.db.with(sql, (wire) { wire.prepare!(sql) })?
+    pub add(P) := (&mut self, sql: &str, params: &P = &()) -> Result((), errors.Error) {
+        prepared := self.db.with(sql, (wire) { wire.prepare(sql) })?
         values := arguments.bind(params, &prepared.params).map_err((why) {
             errors.Parameter(why, sql.copy())
         })?
-        self.queued.push!(Queued(sql.copy(), prepared, values))
+        self.queued.push(Queued(sql.copy(), prepared, values))
         Ok(())
     }
     pub len := (&self) -> int { self.queued.len() }
     // Sends what was added. The answers are taken one by one, in the same order.
-    pub send! := (&mut self) -> Result(Results, errors.Error) {
+    pub send := (&mut self) -> Result(Results, errors.Error) {
         held := self.db.checkout()?
         queued := replace(&mut self.queued, [])
         Ok(Results(self.db, Some(held), queued, 0, 0, False, False))
     }
     // Sends and takes all answers of statements that give no rows: how many each changed.
-    pub run! := (&mut self) -> Result(List(int), errors.Error) {
+    pub run := (&mut self) -> Result(List(int), errors.Error) {
         count := self.queued.len()
-        mut results := self.send!()?
+        mut results := self.send()?
         mut out: List(int) = []
-        for _ in 0..count { out.push!(results.exec!()?) }
+        for _ in 0..count { out.push(results.exec()?) }
         Ok(out)
     }
 }
@@ -66,38 +66,38 @@ pub Results := priv (
     synced: bool
 ) {
     // The answer of a statement that gives no rows.
-    pub exec! := (&mut self) -> Result(int, errors.Error) {
-        self.answer!((wire, one, end) {
+    pub exec := (&mut self) -> Result(int, errors.Error) {
+        self.answer((wire, one, end) {
             one.prepared.gives => {
                 // Its rows are read and dropped, and the caller is told.
-                _ = wire.skip!(&one.sql)?
+                _ = wire.skip(&one.sql)?
                 Err(errors.Column("the statement gives rows: take them with `all`", one.sql.copy()))
             }
-            wire.count!(&one.sql, end)
+            wire.count(&one.sql, end)
         })
     }
-    pub all!(T) := (&mut self) -> Result(List(T), errors.Error) {
-        self.answer!((wire, one, end) {
-            wire.bound!(&one.sql)?
+    pub all(T) := (&mut self) -> Result(List(T), errors.Error) {
+        self.answer((wire, one, end) {
+            wire.bound(&one.sql)?
             not one.prepared.gives => {
-                _ = wire.skip_rows!(&one.sql)?
+                _ = wire.skip_rows(&one.sql)?
                 Err(errors.Column(
                     "the statement gives no rows: take it with `exec`"
                     one.sql.copy()
                 ))
             }
-            wire.collect!(&one.sql, &one.prepared, False)
+            wire.collect(&one.sql, &one.prepared, False)
         })
     }
-    pub get!(T) := (&mut self) -> Result(Option(T), errors.Error) {
+    pub get(T) := (&mut self) -> Result(Option(T), errors.Error) {
         sql := self.next_sql()
-        mut found: List(T) = self.all!()?
+        mut found: List(T) = self.all()?
         found.len() > 1 => Err(errors.ManyRows(sql))
-        Ok(found.pop!())
+        Ok(found.pop())
     }
-    pub one!(T) := (&mut self) -> Result(T, errors.Error) {
+    pub one(T) := (&mut self) -> Result(T, errors.Error) {
         sql := self.next_sql()
-        got: Option(T) = self.get!()?
+        got: Option(T) = self.get()?
         { got } is {
             Some(it) => Ok(it)
             None => Err(errors.NoRow(sql))
@@ -107,28 +107,28 @@ pub Results := priv (
         self.queued.get(self.taken) is { Some(one) => one.sql.copy(), None => "" }
     }
     // Sends the next statements, as many as fit into one piece.
-    send_piece! := (&mut self, held: &mut wire.Wire(link.Link)) -> Result((), errors.Error) {
+    send_piece := (&mut self, held: &mut wire.Wire(link.Link)) -> Result((), errors.Error) {
         while self.sent < self.queued.len() {
             one := &self.queued[self.sent]
             size := one.values.body.len() + one.sql.len() + 64
             if held.out.bytes.len() > 0 and held.out.bytes.len() + size > piece { break }
             // One that the cache let go of meanwhile is parsed again, without a name.
             kept := held.cache.peek(&one.sql) is Some(found) and found.name == one.prepared.name
-            if not kept { held.parse!(&"", &one.sql, &one.prepared.params) }
+            if not kept { held.parse(&"", &one.sql, &one.prepared.params) }
             name := { kept => one.prepared.name.copy(), "" }
-            held.run_one!(&name, &one.prepared.columns, &one.values)
+            held.run_one(&name, &one.prepared.columns, &one.values)
             self.sent += 1
         }
         if self.sent == self.queued.len() {
-            held.sync!()
+            held.sync()
             self.synced = True
         } else {
-            held.out.empty!('H')
+            held.out.empty('H')
         }
-        held.flush!()
+        held.flush()
     }
     // Lets `read` take the next answer.
-    answer!(T) := (
+    answer(T) := (
         &mut self
         read: (&mut wire.Wire(link.Link), &Queued, bool) -> Result(T, errors.Error)
     ) -> Result(T, errors.Error) {
@@ -141,7 +141,7 @@ pub Results := priv (
         Some(found) := replace(&mut self.wire, None) else => return Err(errors.Busy)
         mut held := { found }
         if self.taken == self.sent {
-            sent := self.send_piece!(&mut held)
+            sent := self.send_piece(&mut held)
             if sent is Err(error) {
                 self.failed = True
                 self.db.give(held)
@@ -153,11 +153,11 @@ pub Results := priv (
         last := self.taken == self.queued.len()
         mut out := read(&mut held, &self.queued[place], False)
         // The end of all of them, where the commit can fail.
-        if last and out is Ok(_) and held.ready!(&self.queued[place].sql) is Err(error) {
+        if last and out is Ok(_) and held.ready(&self.queued[place].sql) is Err(error) {
             out = Err(error)
         }
         if out is Err(error) and execution.is_stale(error) {
-            _ = held.cache.remove!(&self.queued[place].sql)
+            _ = held.cache.remove(&self.queued[place].sql)
         }
         server := out is Err(Server(_))
         stuck := out is Err(Io(_)) or out is Err(Protocol(_)) or out is Err(Broken(_))
@@ -165,8 +165,8 @@ pub Results := priv (
             // The server skips what follows until it is told that this was all.
             self.failed = True
             if not self.synced {
-                held.sync!()
-                _ = held.flush!()
+                held.sync()
+                _ = held.flush()
             }
             settled := self.db.settle(&mut held, &self.queued[place].sql, out)
             self.db.give(held)
@@ -180,11 +180,11 @@ pub Results := priv (
         out
     }
     // Answers that nobody takes are read, so that all of the statements run.
-    pub drop! := (&mut self) {
+    pub drop := (&mut self) {
         while self.wire is Some(_) {
-            self.answer!((wire, one, _) {
-                out := wire.skip!(&one.sql)
-                if out is Err(error) { wire.unheard!(error) }
+            self.answer((wire, one, _) {
+                out := wire.skip(&one.sql)
+                if out is Err(error) { wire.unheard(error) }
                 out
             }) is {
                 Ok(_) => ()
@@ -197,18 +197,18 @@ pub Results := priv (
 
 wire.Wire(S: tls.Transport) {
     // The answer of a statement in a pipeline whose rows nobody asked for.
-    skip! := (&mut self, sql: &str) -> Result(int, errors.Error) {
-        self.bound!(sql)?
-        self.skip_rows!(sql)
+    skip := (&mut self, sql: &str) -> Result(int, errors.Error) {
+        self.bound(sql)?
+        self.skip_rows(sql)
     }
-    count! := (&mut self, sql: &str, end: bool) -> Result(int, errors.Error) {
-        self.bound!(sql)?
-        self.step_row!(sql, end)? is {
+    count := (&mut self, sql: &str, end: bool) -> Result(int, errors.Error) {
+        self.bound(sql)?
+        self.step_row(sql, end)? is {
             Done(count) => Ok(count)
-            Row(frame) => Err(self.unexpected!(frame.tag))
+            Row(frame) => Err(self.unexpected(frame.tag))
         }
     }
-    skip_rows! := (&mut self, sql: &str) -> Result(int, errors.Error) {
-        while { if self.step_row!(sql, False)? is Done(count) { return Ok(count) } }
+    skip_rows := (&mut self, sql: &str) -> Result(int, errors.Error) {
+        while { if self.step_row(sql, False)? is Done(count) { return Ok(count) } }
     }
 }

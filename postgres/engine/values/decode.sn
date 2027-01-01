@@ -170,7 +170,7 @@ Cell {
                 bytes := { one is { Some(text) => text.bytes(), None => [] } }
                 from := { one is None => -1, 0 }
                 inner := Cell(&bytes, from, bytes.len(), oids.unknown, False)
-                out.push!(inner.get().map_err((why) { "item {i}: {why}" })?)
+                out.push(inner.get().map_err((why) { "item {i}: {why}" })?)
             }
             return Ok(out)
         }
@@ -185,7 +185,7 @@ Cell {
         count < 0 or count > (self.len() - 20) / 4 => Err("the array says more items than it has")
         mut at := self.from + 20
         mut out: List(T) = []
-        out.reserve!(count)
+        out.reserve(count)
         for i in 0..count {
             self.to - at < 4 => return Err("the array is cut short")
             size := int(read_i32(self.bytes, at))
@@ -193,7 +193,7 @@ Cell {
             size < -1 or size > self.to - at => return Err("the array is cut short")
             from := { size < 0 => -1, at }
             inner := Cell(self.bytes, from, at + size, of, True)
-            out.push!(inner.get().map_err((why) { "item {i}: {why}" })?)
+            out.push(inner.get().map_err((why) { "item {i}: {why}" })?)
             if size > 0 { at += size }
         }
         Ok(out)

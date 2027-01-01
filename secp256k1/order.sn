@@ -12,7 +12,7 @@ pub order: modulus.Modulus = modulus.Modulus.from(
 // A number below the order in 64 digits from -8 to 8, each worth 16 times the one before. They are
 // those of the smaller one of the number and what is missing to the order, so none is left over.
 pub Digits := (at: Array(int, 64), negative: constant.Choice) {
-    pub drop! := (&mut self) { for i in 0..64 { constant.wipe(&mut self.at[i]) } }
+    pub drop := (&mut self) { for i in 0..64 { constant.wipe(&mut self.at[i]) } }
 }
 pub digits := (number: &Array(u64, 5)) -> Digits {
     mut less := order.halved(number)

@@ -25,7 +25,7 @@ pub SendError :=
         Rejected(step: str, reply: reply.Reply) |
         // The server did not take who we are.
         Auth(reply: reply.Reply, detail: str) |
-        // These do not get the message, and so nobody does: see `partial` of `send!`.
+        // These do not get the message, and so nobody does: see `partial` of `send`.
         Recipients(List(Refused)) |
         // The server cannot do what the message or the options need.
         Lacks(feature: str, why: str) |

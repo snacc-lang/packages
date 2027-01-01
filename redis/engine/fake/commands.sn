@@ -55,10 +55,10 @@ pub put := (out: &mut List(u8), answer: &Answer, resp: int) {
 }
 // A space for a tag means that there is none.
 line := (out: &mut List(u8), tag: u8, text: &str) {
-    if tag != ' ' { out.push!(tag) }
-    out.push_str!(text)
-    out.push!('\r')
-    out.push!('\n')
+    if tag != ' ' { out.push(tag) }
+    out.push_str(text)
+    out.push('\r')
+    out.push('\n')
 }
 texts := (all: &List(str)) -> Answer { Answer.List(all.map((one) { Answer.Text(one.copy()) })) }
 fits := (pattern: &str, text: &str) -> bool {
@@ -67,41 +67,41 @@ fits := (pattern: &str, text: &str) -> bool {
 hash := (source: &str) -> str { hex.print(&sha1.of(&source.bytes()).bytes()) }
 
 server.State {
-    pub say! := (&mut self, at: int, answer: &Answer) {
+    pub say := (&mut self, at: int, answer: &Answer) {
         resp := self.peers[at].resp
         put(&mut self.peers[at].said, answer, resp)
     }
     // Takes one command of a connection and says what is to be said.
-    pub run! := (&mut self, at: int, words: List(str)) {
-        self.heard.push!(words.copy())
+    pub run := (&mut self, at: int, words: List(str)) {
+        self.heard.push(words.copy())
         name := words[0].upper()
         if self.password is Some(_)
                 and self.peers[at].user is None
                 and name != "HELLO"
                 and name != "AUTH" {
-            return self.say!(at, &.Wrong("NOAUTH Authentication required."))
+            return self.say(at, &.Wrong("NOAUTH Authentication required."))
         }
         if self.peers[at].queued is Some(_) and name != "EXEC" and name != "DISCARD" {
             if name == "NOPE" {
                 self.peers[at].spoiled = True
-                return self.say!(at, &.Wrong("ERR unknown command 'NOPE'"))
+                return self.say(at, &.Wrong("ERR unknown command 'NOPE'"))
             }
             if self.peers[at].queued is Some(queued) {
                 mut more := queued.copy()
-                more.push!(words)
+                more.push(words)
                 self.peers[at].queued = Some(more)
             }
-            return self.say!(at, &.Status("QUEUED"))
+            return self.say(at, &.Status("QUEUED"))
         }
-        answer := self.apply!(at, name, &words)
-        self.say!(at, &answer)
+        answer := self.apply(at, name, &words)
+        self.say(at, &answer)
     }
-    sign! := (&mut self, at: int, user: &str, password: &str) -> bool {
+    sign := (&mut self, at: int, user: &str, password: &str) -> bool {
         self.password is Some(wanted) and wanted != password => False
         self.peers[at].user = Some(user.copy())
         True
     }
-    apply! := (&mut self, at: int, name: str, words: &List(str)) -> Answer {
+    apply := (&mut self, at: int, name: str, words: &List(str)) -> Answer {
         count := words.len()
         key := { count > 1 => words[1].copy(), "" }
         name is {
@@ -112,7 +112,7 @@ server.State {
                 if count > 4 and words[2] == "AUTH" {
                     user := words[3].copy()
                     secret := words[4].copy()
-                    if not self.sign!(at, &user, &secret) {
+                    if not self.sign(at, &user, &secret) {
                         return .Wrong("WRONGPASS invalid username-password pair")
                     }
                 }
@@ -122,12 +122,12 @@ server.State {
             "AUTH" => {
                 user := { count > 2 => words[1].copy(), "default" }
                 secret := words[count - 1].copy()
-                { self.sign!(at, &user, &secret) => .Status("OK"), .Wrong("WRONGPASS no") }
+                { self.sign(at, &user, &secret) => .Status("OK"), .Wrong("WRONGPASS no") }
             }
             "SELECT" | "CLIENT" => .Status("OK")
             "PING" => .Status("PONG")
             "ECHO" => .Text(key)
-            "SET" => self.set!(words)
+            "SET" => self.set(words)
             "GET" => self.keys.held.get(&key) is {
                 Some(Text(text)) => .Text(text)
                 Some(_) => .Wrong("WRONGTYPE a key of another kind")
@@ -136,29 +136,29 @@ server.State {
             "DEL" => {
                 mut gone := 0
                 for one in &words.slice(1, count) {
-                    if self.keys.held.remove!(one) is Some(_) {
+                    if self.keys.held.remove(one) is Some(_) {
                         gone += 1
-                        self.keys.touch!(one)
+                        self.keys.touch(one)
                     }
                 },
                 .Number(gone)
             }
             "EXISTS" => .Number(words.slice(1, count).count((one) { self.keys.held.has(one) }))
-            "INCRBY" => self.add!(&key, &words[2])
+            "INCRBY" => self.add(&key, &words[2])
             "RPUSH" => {
                 mut items := self.items(&key)
-                items.extend!(&words.slice(2, count))
+                items.extend(&words.slice(2, count))
                 size := items.len()
-                self.keys.held.set!(&key, .Items(items))
-                self.keys.touch!(&key),
+                self.keys.held.set(&key, .Items(items))
+                self.keys.touch(&key),
                 .Number(size)
             }
             "LRANGE" => texts(&self.items(&key))
             "BLPOP" => {
                 mut items := self.items(&words[1])
                 if items.len() == 0 { return .Nothing }
-                first := items.remove!(0)
-                self.keys.held.set!(&key, .Items(items))
+                first := items.remove(0)
+                self.keys.held.set(&key, .Items(items))
                 texts(&[words[1].copy(), first])
             }
             "HSET" => {
@@ -166,17 +166,17 @@ server.State {
                 mut new := 0
                 for i in 1..count / 2 {
                     if not fields.has(&words[2 * i]) { new += 1 }
-                    fields.set!(&words[2 * i], words[2 * i + 1].copy())
+                    fields.set(&words[2 * i], words[2 * i + 1].copy())
                 }
-                self.keys.held.set!(&key, .Fields(fields))
-                self.keys.touch!(&key),
+                self.keys.held.set(&key, .Fields(fields))
+                self.keys.touch(&key),
                 .Number(new)
             }
             "HGETALL" => {
                 fields := self.fields(&key)
                 mut pairs: List((Answer, Answer)) = []
                 for i in 0..fields.len() {
-                    pairs.push!((.Text(fields.keys()[i].copy()), .Text(fields.values()[i].copy())))
+                    pairs.push((.Text(fields.keys()[i].copy()), .Text(fields.values()[i].copy())))
                 },
                 .Map(pairs)
             }
@@ -185,15 +185,15 @@ server.State {
                 fields := self.fields(&key)
                 mut flat: List(str) = []
                 for i in 0..fields.len() {
-                    flat.push!(fields.keys()[i].copy())
-                    flat.push!(fields.values()[i].copy())
+                    flat.push(fields.keys()[i].copy())
+                    flat.push(fields.values()[i].copy())
                 }
                 self.page(words, 2, &flat, 2)
             }
             "WATCH" => {
                 for one in &words.slice(1, count) {
                     version := self.keys.version(one)
-                    self.peers[at].watched.push!((one.copy(), version))
+                    self.peers[at].watched.push((one.copy(), version))
                 },
                 .Status("OK")
             }
@@ -205,11 +205,11 @@ server.State {
                 self.peers[at].queued = Some([]),
                 .Status("OK")
             }
-            "EXEC" => self.exec!(at)
+            "EXEC" => self.exec(at)
             "EVAL" => {
                 source := words[1].copy()
                 if not self.keys.scripts.has(&hash(&source)) {
-                    self.keys.scripts.push!(hash(&source))
+                    self.keys.scripts.push(hash(&source))
                 }
                 texts(&words.slice(3, count))
             }
@@ -217,24 +217,24 @@ server.State {
                 self.keys.scripts.has(&key) => texts(&words.slice(3, count)),
                 .Wrong("NOSCRIPT No matching script.")
             }
-            "PUBLISH" => self.publish!(&key, &words[2])
+            "PUBLISH" => self.publish(&key, &words[2])
             "SUBSCRIBE" | "PSUBSCRIBE" | "UNSUBSCRIBE" | "PUNSUBSCRIBE" => {
-                self.listen!(at, &name, &words.slice(1, count))
+                self.listen(at, &name, &words.slice(1, count))
             }
             _ => .Wrong("ERR unknown command '{words[0]}', with args beginning with: '{key}' ")
         }
     }
-    set! := (&mut self, words: &List(str)) -> Answer {
+    set := (&mut self, words: &List(str)) -> Answer {
         there := self.keys.held.has(&words[1])
         for option in &words.slice(3, words.len()) {
             if option == "NX" and there { return .Nothing }
             if option == "XX" and not there { return .Nothing }
         }
-        self.keys.held.set!(&words[1], .Text(words[2].copy()))
-        self.keys.touch!(&words[1]),
+        self.keys.held.set(&words[1], .Text(words[2].copy()))
+        self.keys.touch(&words[1]),
         .Status("OK")
     }
-    add! := (&mut self, key: &str, by: &str) -> Answer {
+    add := (&mut self, key: &str, by: &str) -> Answer {
         before := self.keys.held.get(key) is {
             Some(Text(text)) => int.parse(text)
             None => Some(0)
@@ -242,8 +242,8 @@ server.State {
         }
         Some(number) := before else => return .Wrong("ERR value is not an integer")
         now := number + int.parse(by).expect("a number")
-        self.keys.held.set!(key, .Text(now.str()))
-        self.keys.touch!(key),
+        self.keys.held.set(key, .Text(now.str()))
+        self.keys.touch(key),
         .Number(now)
     }
     items := (&self, key: &str) -> List(str) {
@@ -266,13 +266,13 @@ server.State {
         mut found: List(str) = []
         for i in from / width..to / width {
             if fits(&pattern, &all[i * width]) {
-                for j in 0..width { found.push!(all[i * width + j].copy()) }
+                for j in 0..width { found.push(all[i * width + j].copy()) }
             }
         }
         next := { to == all.len() => 0, to },
         .List([.Text(next.str()), texts(&found)])
     }
-    exec! := (&mut self, at: int) -> Answer {
+    exec := (&mut self, at: int) -> Answer {
         Some(queued) := replace(&mut self.peers[at].queued, None) else =>
             return .Wrong("ERR EXEC without MULTI")
         watched := replace(&mut self.peers[at].watched, [])
@@ -285,16 +285,16 @@ server.State {
         mut all: List(Answer) = []
         for words in &queued {
             name := words[0].upper()
-            all.push!(self.apply!(at, name, words))
+            all.push(self.apply(at, name, words))
         },
         .List(all)
     }
-    publish! := (&mut self, channel: &str, payload: &str) -> Answer {
+    publish := (&mut self, channel: &str, payload: &str) -> Answer {
         mut reached := 0
         for i in 0..self.peers.len() {
             if self.peers[i].channels.has(channel) {
                 reached += 1
-                self.say!(
+                self.say(
                     i
                     &.Pushed([
                         .Text("message"),
@@ -306,7 +306,7 @@ server.State {
             for pattern in &self.peers[i].patterns.copy() {
                 if not fits(pattern, channel) { continue }
                 reached += 1
-                self.say!(
+                self.say(
                     i
                     &.Pushed([
                         .Text("pmessage"),
@@ -320,17 +320,17 @@ server.State {
         .Number(reached)
     }
     // Every name but the last is confirmed here; the last is the answer.
-    listen! := (&mut self, at: int, verb: &str, names: &List(str)) -> Answer {
+    listen := (&mut self, at: int, verb: &str, names: &List(str)) -> Answer {
         mut last := Answer.Nothing
         for i in 0..names.len() {
             one := names[i].copy()
             peer := &mut self.peers[at]
-            if verb == "SUBSCRIBE" { peer.channels.push!(one.copy()) }
-            if verb == "PSUBSCRIBE" { peer.patterns.push!(one.copy()) }
-            if verb == "UNSUBSCRIBE" { peer.channels.retain!((it) { it != one }) }
-            if verb == "PUNSUBSCRIBE" { peer.patterns.retain!((it) { it != one }) }
+            if verb == "SUBSCRIBE" { peer.channels.push(one.copy()) }
+            if verb == "PSUBSCRIBE" { peer.patterns.push(one.copy()) }
+            if verb == "UNSUBSCRIBE" { peer.channels.retain((it) { it != one }) }
+            if verb == "PUNSUBSCRIBE" { peer.patterns.retain((it) { it != one }) }
             said: Answer = .Pushed([.Text(verb.lower()), .Text(one), .Number(i + 1)])
-            if i + 1 == names.len() { last = said } else { self.say!(at, &said) }
+            if i + 1 == names.len() { last = said } else { self.say(at, &said) }
         }
         last
     }

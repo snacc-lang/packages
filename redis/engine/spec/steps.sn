@@ -26,8 +26,8 @@ Strict := (seen: Rc(tasks.Shared(Seen))) {
         count := bytes.count((byte) { byte == '*' })
         self.seen.value().change_with(count, (it, sent) {
             it.due.len() > 0 => Err(io.Error("a write while answers wait", io.Closed))
-            it.writes.push!(sent)
-            for _ in 0..sent { it.due.extend!(&"+PONG\r\n".bytes()) }
+            it.writes.push(sent)
+            for _ in 0..sent { it.due.extend(&"+PONG\r\n".bytes()) }
             Ok(())
         })
     }
@@ -45,8 +45,8 @@ writes := (count: int, most: Option(int)) -> Result(List(int), str) {
     held.window = most
     db := connection.new(&schedule.tasks, held, "a test")
     mut pipe := db.pipeline()
-    for _ in 0..count { _ = pipe.add!(keys.ping()) }
-    answers := pipe.send!().map_err((why) { why.str() })?
+    for _ in 0..count { _ = pipe.add(keys.ping()) }
+    answers := pipe.send().map_err((why) { why.str() })?
     answers.len() != count => Err("{answers.len()} answers")
     Ok(seen.value().change((it) { it.writes.copy() }))
 }

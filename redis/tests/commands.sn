@@ -44,7 +44,7 @@ keys := (db: &redis.Connection) -> Result((), redis.Error) {
 }
 values := (db: &redis.Connection) -> Result((), redis.Error) {
     mut bytes: List(u8) = []
-    for i in 0..3_000_000 { bytes.push!(u8.truncate(i * 7)) }
+    for i in 0..3_000_000 { bytes.push(u8.truncate(i * 7)) }
     db.run(redis.set("big", bytes.copy()))?
     back: Option(List(u8)) = db.run(redis.get("big"))?
     must.that(back == Some(bytes))
@@ -195,8 +195,8 @@ scripts := (db: &redis.Connection) -> Result((), redis.Error) {
     }
     db.run(redis.command(("SCRIPT", "FLUSH")))?
     mut pipe := db.pipeline()
-    place: redis.Place((str, int)) = pipe.add!(script.call(keys = ["p"], args = (1, 1)))
-    must.that(pipe.send!()?.get(&place)? == ("p", 2))
+    place: redis.Place((str, int)) = pipe.add(script.call(keys = ["p"], args = (1, 1)))
+    must.that(pipe.send()?.get(&place)? == ("p", 2))
     bad := redis.Script("this is no lua")
     got: Result((), redis.Error) = db.run(bad.call())
     must.that(got is Err(why) and why.code() == "ERR")

@@ -32,12 +32,12 @@ pub Pool := priv (
             why.kind == io.TimedOut => errors.Exhausted
             errors.Io(why.copy())
         })?
-        while self.idle.change((all) { all.pop!() }) is Some(found) {
+        while self.idle.change((all) { all.pop() }) is Some(found) {
             mut one := { found }
             lain := self.client.clock.steady() - one.since
             // A server that was restarted leaves connections that only a question shows to be dead.
             ping: call.Command(()) = call.command("PING")
-            if lain > self.fresh and one.wire.ask!(&ping) is Err(_) { continue }
+            if lain > self.fresh and one.wire.ask(&ping) is Err(_) { continue }
             Idle(wire, _) := one
             held := connection.new(self.client.tasks, wire, self.to.str())
             return Ok(Lease(self, permit, held))
@@ -86,7 +86,7 @@ pub Pool := priv (
         wire := { found }
         if wire.broken is Some(_) or wire.has_some() { return }
         one := Idle(wire, self.client.clock.steady())
-        self.idle.change_with(one, (all, back) { all.push!(back) })
+        self.idle.change_with(one, (all, back) { all.push(back) })
     }
 }
 
@@ -98,7 +98,7 @@ pub Lease := priv (
 ) {
     pub db := (&self) -> &connection.Connection { &self.held }
     // Back to the pool; one that is of no use goes.
-    pub drop! := (&mut self) { self.pool.take_back(&self.held) }
+    pub drop := (&mut self) { self.pool.take_back(&self.held) }
 }
 
 pub(engine) new := (

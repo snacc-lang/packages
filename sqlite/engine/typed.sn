@@ -40,7 +40,7 @@ pub Query(P, R) := priv (text: str) {
                     if not known {
                         panic("{P.name} has no field for the parameter `{name}` of `{sql}`")
                     }
-                    used.push!(name.copy())
+                    used.push(name.copy())
                 }
                 for f in @v.fields {
                     name := @record.name(f.attr(), f.name)

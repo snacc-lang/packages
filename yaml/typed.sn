@@ -35,10 +35,10 @@ pub read(T) := (
         if node.kind is Scalar(_, _) and values.kind(node)? is Null { return Ok(None) }
         return Ok(Some(read(all, at, trail)?))
     }
-    trail.enter!(node.start, walk.size(node))?
+    trail.enter(node.start, walk.size(node))?
     values.fitting(node)?
     got: Result(T, fault.Fault) = content(all, at, trail)
-    trail.leave!()
+    trail.leave()
     got
 }
 content(T) := (
@@ -101,10 +101,10 @@ content(T) := (
     if T is List(I) {
         Sequence(items, _) := &node.kind else => return Err(expected(node, "a list"))
         mut out: List(I) = []
-        out.reserve!(items.len())
+        out.reserve(items.len())
         for i in 0..items.len() {
             read(all, items[i], trail) is {
-                Ok(one) => out.push!(one)
+                Ok(one) => out.push(one)
                 Err(fault) => return Err(fault.in_item(i))
             }
         }
@@ -124,13 +124,13 @@ mapping(K: Eq, V) := (
     node := &all[at]
     not (node.kind is Mapping(_, _)) => Err(expected(node, "a mapping"))
     mut out: maps.Map(K, V) = maps.Map.new()
-    for pair in &trail.pairs!(all, at)? {
+    for pair in &trail.pairs(all, at)? {
         if pair.through { trail.aliased += 1 }
         key: K = read(all, pair.key, trail)?
         if pair.through { trail.aliased -= 1 }
         name := step(all, pair.key)
         value_of(all, pair, trail) is {
-            Ok(one) => { out.set!(&key, one) }
+            Ok(one) => { out.set(&key, one) }
             Err(fault) => return Err(fault.in_field(&name))
         }
     }
@@ -240,11 +240,11 @@ fields(T) := (
         mut items: List(int) = []
         if form.named {
             if not (node.kind is Mapping(_, _)) { return Err(expected(node, "a mapping")) }
-            for pair in &trail.pairs!(all, target)? {
+            for pair in &trail.pairs(all, target)? {
                 key := walk.follow(all, pair.key)
                 Ok(name) := string(&all[key])? else =>
                     return Err(expected(&all[key], "a name as the key"))
-                members.set!(name, pair.copy())
+                members.set(name, pair.copy())
             }
         } else if not form.alone and not bare {
             Sequence(found, _) := &node.kind else => return Err(expected(node, "a list"))

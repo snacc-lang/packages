@@ -54,7 +54,7 @@ arguments := (count: i32, all: c.Pointer(handles.Cell)) -> List(value.Value) {
     mut out: List(value.Value) = []
     for i in 0..int(count) {
         cell := all.at(i).read()
-        out.push!(linked.value_type(cell) is {
+        out.push(linked.value_type(cell) is {
             1 => value.Int(linked.value_int(cell))
             2 => value.Real(linked.value_real(cell))
             3 => {
@@ -152,9 +152,9 @@ ended := (context: handles.Context) {
 
 test "SQL calls functions that are written here" {
     mut db := sample.people()?
-    db.add_function!("times", sample.Double(2))?
-    db.add_function!("thrice", sample.Double(3))?
-    db.add_aggregate!("joined", sample.Joined("+"))?
+    db.add_function("times", sample.Double(2))?
+    db.add_function("thrice", sample.Double(3))?
+    db.add_aggregate("joined", sample.Joined("+"))?
     doubled: (int, int) = db.one("select times(4), thrice(times(1))")?
     doubled == (8, 6)
     sample.said(db.run("select times('a')")).starts_with("one number")

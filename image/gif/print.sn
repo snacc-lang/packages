@@ -20,7 +20,7 @@ paletted := (from: &Sheet) -> Result(Paletted, Error) {
     color := from.layout.color
     mut out := Paletted([], [], -1)
     mut seen: maps.Map(int, int) = maps.Map.new()
-    out.indices.reserve!(from.width * from.height)
+    out.indices.reserve(from.width * from.height)
     for i in 0..from.width * from.height {
         at := i * channels
         alpha := { from.layout.alpha => int(from.data[at + channels - 1]), 255 }
@@ -34,18 +34,18 @@ paletted := (from: &Sheet) -> Result(Paletted, Error) {
         b := { color => int(from.data[at + 2]), r }
         key := { alpha == 0 => -1, (r * 256 + g) * 256 + b }
         seen.find(&key) is {
-            Some(index) => out.indices.push!(u8.truncate(index))
+            Some(index) => out.indices.push(u8.truncate(index))
             None => {
                 index := seen.len()
                 if index == 256 {
                     return Err(unfit("more than 256 colors: quantize the picture first"))
                 }
                 if alpha == 0 { out.clear = index }
-                seen.set!(key, index)
-                out.indices.push!(u8.truncate(index))
-                out.colors.push!(u8.truncate(r))
-                out.colors.push!(u8.truncate(g))
-                out.colors.push!(u8.truncate(b))
+                seen.set(key, index)
+                out.indices.push(u8.truncate(index))
+                out.colors.push(u8.truncate(r))
+                out.colors.push(u8.truncate(g))
+                out.colors.push(u8.truncate(b))
             }
         }
     }
@@ -63,11 +63,11 @@ blocks := (out: &mut List(u8), data: &List(u8)) {
     mut at := 0
     while at < data.len() {
         count := numbers.min(data.len() - at, 255)
-        out.push!(u8.truncate(count))
-        out.extend_slice!(data, at, at + count)
+        out.push(u8.truncate(count))
+        out.extend_slice(data, at, at + count)
         at += count
     }
-    out.push!(0)
+    out.push(0)
 }
 
 // `stills` are of one size and 8 bits.
@@ -92,52 +92,52 @@ pub write := (
         }
         frame := paletted(&still.sheet.plain(.Gif, True)?)?
         if frame.clear >= 0 { see = True }
-        frames.push!(frame)
+        frames.push(frame)
     }
     mut out: List(u8) = []
-    out.push_str!("GIF89a")
+    out.push_str("GIF89a")
     cursor.le16(&mut out, width)
     cursor.le16(&mut out, height)
     // No table for all: each frame brings its own.
-    out.extend!(&[0x70, 0, 0])
+    out.extend(&[0x70, 0, 0])
     if loops is Some(count) {
         if count < 0 or count > 65_535 { return Err(unfit("{count} loops")) }
-        out.extend!(&[0x21, 0xFF, 11])
-        out.push_str!("NETSCAPE2.0")
-        out.extend!(&[3, 1])
+        out.extend(&[0x21, 0xFF, 11])
+        out.push_str("NETSCAPE2.0")
+        out.extend(&[3, 1])
         cursor.le16(&mut out, count)
-        out.push!(0)
+        out.push(0)
     }
     for text in comments {
         if text.key != "Comment" { return Err(unfit("GIF keeps only texts called `Comment`")) }
-        out.extend!(&[0x21, 0xFE])
+        out.extend(&[0x21, 0xFE])
         mut data: List(u8) = []
-        data.push_str!(&text.value)
+        data.push_str(&text.value)
         blocks(&mut out, &data)
     }
     for i in 0..stills.len() {
         frame := &frames[i]
         // With transparency each frame starts on an empty screen, so that it is seen as it is.
         disposal := { see => 2, 1 }
-        out.extend!(&[0x21, 0xF9, 4])
-        out.push!(u8.truncate(disposal * 4 + { frame.clear >= 0 => 1, 0 }))
+        out.extend(&[0x21, 0xF9, 4])
+        out.push(u8.truncate(disposal * 4 + { frame.clear >= 0 => 1, 0 }))
         cursor.le16(&mut out, stills[i].delay)
-        out.push!(u8.truncate(numbers.max(frame.clear, 0)))
-        out.push!(0)
+        out.push(u8.truncate(numbers.max(frame.clear, 0)))
+        out.push(0)
         depth := needed(frame.colors.len() / 3)
-        out.push!(0x2C)
+        out.push(0x2C)
         cursor.le16(&mut out, 0)
         cursor.le16(&mut out, 0)
         cursor.le16(&mut out, width)
         cursor.le16(&mut out, height)
-        out.push!(u8.truncate(0x80 + depth - 1))
-        out.extend!(&frame.colors)
-        for _ in frame.colors.len()..bits.shl(1, depth) * 3 { out.push!(0) }
+        out.push(u8.truncate(0x80 + depth - 1))
+        out.extend(&frame.colors)
+        for _ in frame.colors.len()..bits.shl(1, depth) * 3 { out.push(0) }
         size := numbers.max(depth, 2)
-        out.push!(u8.truncate(size))
+        out.push(u8.truncate(size))
         packed := lzw.pack(&frame.indices, size)
         blocks(&mut out, &packed)
     }
-    out.push!(0x3B)
+    out.push(0x3B)
     Ok(out)
 }

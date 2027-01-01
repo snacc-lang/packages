@@ -28,7 +28,7 @@ pub put(T) := (item: &T, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str
     T is value.Value => dynamic(item, oid, out)
     if T is bool {
         if oid == oids.boolean {
-            out.push!({ item == True => 1, 0 })
+            out.push({ item == True => 1, 0 })
             return Ok(Some(1))
         }
         return written(oid, { item == True => "t", "f" }, T.name, out)
@@ -40,7 +40,7 @@ pub put(T) := (item: &T, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str
     T is Float => float(f64(item), oid, T.name, out)
     T is str => string(item, oid, out)
     if T is List(u8) and oid == oids.bytea {
-        out.extend!(item)
+        out.extend(item)
         return Ok(Some(1))
     }
     if T is List(I) {
@@ -52,7 +52,7 @@ pub put(T) := (item: &T, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str
     T is date.Date => moment(item, oid, out)
     if T is uuid.Uuid {
         if oid == oids.uuid {
-            out.extend!(&item.bytes())
+            out.extend(&item.bytes())
             return Ok(Some(1))
         }
         return written(oid, item.str(), "Uuid", out)
@@ -79,7 +79,7 @@ pub put(T) := (item: &T, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str
 // in binary do not take one.
 written := (oid: u32, text: str, what: str, out: &mut List(u8)) -> Result(Option(u8), str) {
     oids.is_binary(oid) => Err(mismatch(oid, what))
-    out.push_str!(&text)
+    out.push_str(&text)
     Ok(Some(0))
 }
 mismatch := (oid: u32, what: str) -> str {
@@ -88,7 +88,7 @@ mismatch := (oid: u32, what: str) -> str {
 // Text is the form in which a value stands in a query, so any type but bytes takes one.
 string := (text: &str, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
     oid == oids.bytea => Err("the parameter is bytea: give its bytes as a List(u8)")
-    out.push_str!(text)
+    out.push_str(text)
     Ok(Some(0))
 }
 integer := (n: int, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8), str) {
@@ -122,7 +122,7 @@ float := (x: f64, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8),
         binary.push(out, u32.truncate(small.bits()), binary.Big)
     } else if oid == oids.numeric {
         // The server reads a float written out, `NaN` and `inf` too.
-        out.push_str!(&x.str())
+        out.push_str(&x.str())
         return Ok(Some(0))
     } else {
         return written(oid, x.str(), what, out)
@@ -197,8 +197,8 @@ array(T) := (items: &List(T), oid: u32, out: &mut List(u8)) -> Result(Option(u8)
                 None => literal.push(&mut text, &None)
             }
         }
-        text.push!('}')
-        out.extend!(&text)
+        text.push('}')
+        out.extend(&text)
         return Ok(Some(0))
     }
     Some(of) := element else => return Err(mismatch(oid, "list"))
@@ -208,11 +208,11 @@ array(T) := (items: &List(T), oid: u32, out: &mut List(u8)) -> Result(Option(u8)
         start := body.len()
         binary.push(&mut body, i32(0), binary.Big)
         // `jsonb` has the number of its form in front.
-        if of == oids.jsonb { body.push!(1) }
+        if of == oids.jsonb { body.push(1) }
         format := put(item, of, &mut body).map_err((why) { "item {i}: {why}" })?
         if format is None {
             nulls = True
-            body.truncate!(start)
+            body.truncate(start)
             binary.push(&mut body, i32(-1), binary.Big)
         } else {
             format == Some(0) and oids.is_binary(of) =>
@@ -227,7 +227,7 @@ array(T) := (items: &List(T), oid: u32, out: &mut List(u8)) -> Result(Option(u8)
     if dims == 1 {
         binary.push(out, i32(items.len()), binary.Big)
         binary.push(out, i32(1), binary.Big)
-        out.extend!(&body)
+        out.extend(&body)
     }
     Ok(Some(1))
 }

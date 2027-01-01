@@ -23,7 +23,7 @@ main := (sys: System) -> Result {
         subject = "The job failed"
         text = Some("It ended with code 1.")
     )
-    receipt := server.send!(&it.outgoing(&sys.random, &sys.clock)?)?
+    receipt := server.send(&it.outgoing(&sys.random, &sys.clock)?)?
     sys.stdout.print("{receipt.reply}")
     server.close()?
     Ok(())
@@ -61,11 +61,11 @@ main := (sys: System) -> Result {
 
 Write `@` in a user as `%40`, and other signs of a password in the same way: `urls.escape` of `std.urls` does it. Behind the `?` stand also `login=token` for a token of OAuth 2, `hello=NAME` and `timeout=SECONDS`. `client.open(mail.Options("host", login = Some(mail.Login.Password(user, password))))` says the same in fields.
 
-- One connection sends as many messages as you like, one after another. `check!` asks whether it is still there.
-- When the server refuses one of those who get it, nobody gets it, and the error `Recipients` says who it was. `send!(&it, partial = True)` sends to the others, and `receipt.refused` has the rest.
+- One connection sends as many messages as you like, one after another. `check` asks whether it is still there.
+- When the server refuses one of those who get it, nobody gets it, and the error `Recipients` says who it was. `send(&it, partial = True)` sends to the others, and `receipt.refused` has the rest.
 - `SendError.Rejected(step, reply)` has what the server said: `reply.code`, `reply.status` such as `5.1.1`, and `lines`. `is_temporary()` says whether to try again later.
 - **`Unsure` means that it may have arrived**: all of it was sent, and no answer came. Who sends it again may send it twice.
-- **Every wait has an end.** An answer has a minute (`timeout`), the one to a whole message ten (`patience`), and all of `connect` or of one `send!` half an hour (`total`), however slowly the server talks.
+- **Every wait has an end.** An answer has a minute (`timeout`), the one to a whole message ten (`patience`), and all of `connect` or of one `send` half an hour (`total`), however slowly the server talks.
 - No error has the password in it, also when a server repeats it.
 - A function that takes a connection calls it `&mut mail.Connection(net.Stream, time.SystemClock)`.
 - An address that is not ASCII needs a server with SMTPUTF8. A domain alone can be made ASCII with the package [idna](../idna).

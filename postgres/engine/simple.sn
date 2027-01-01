@@ -11,38 +11,38 @@ use std.strings
 
 wire.Wire(S: tls.Transport) {
     // Sends a script as one `Query`.
-    pub(engine) query! := (&mut self, script: &str) -> Result((), errors.Error) {
+    pub(engine) query := (&mut self, script: &str) -> Result((), errors.Error) {
         script.has(&"\x00") => Err(errors.Parameter("the SQL has a byte 0", ""))
-        self.out.begin!('Q')
-        self.out.text!(script)
-        self.out.end!()
+        self.out.begin('Q')
+        self.out.text(script)
+        self.out.end()
         self.awaiting += 1
-        self.flush!()
+        self.flush()
     }
-    pub(engine) simple! := (&mut self, script: &str) -> Result((), errors.Error) {
-        self.query!(script)?
+    pub(engine) simple := (&mut self, script: &str) -> Result((), errors.Error) {
+        self.query(script)?
         mut first: Option(errors.Error) = None
         while self.awaiting > 0 {
-            frame := self.next!()?
+            frame := self.next()?
             if frame.tag == 'E' {
-                error := self.failed!(&frame, script)
+                error := self.failed(&frame, script)
                 if first is None { first = Some(error) }
             } else if frame.tag == 'H' {
                 why := "a script has nowhere to copy to: use `copy_out`"
                 if first is None { first = Some(errors.Parameter(why, script.copy())) }
             } else if frame.tag == 'G' {
-                self.fail_copy!("a script has nothing to copy")?
+                self.fail_copy("a script has nothing to copy")?
             }
         }
         replace(&mut first, None) is Some(error) => Err(error)
         Ok(())
     }
-    pub(engine) ping! := (&mut self) -> Result((), errors.Error) {
-        self.sync!()
-        self.flush!()?
-        self.ready!(&"")
+    pub(engine) ping := (&mut self) -> Result((), errors.Error) {
+        self.sync()
+        self.flush()?
+        self.ready(&"")
     }
-    pub(engine) notified_within! := (
+    pub(engine) notified_within := (
         &mut self
         wait: Option(int)
     ) -> Result(Option(wire.Notification), errors.Error) {
@@ -51,17 +51,17 @@ wire.Wire(S: tls.Transport) {
             self.lost = 0
             return Err(errors.Missed(count))
         }
-        self.notes.pop_front!() is Some(one) => Ok(Some(one))
+        self.notes.pop_front() is Some(one) => Ok(Some(one))
         Ok((reads, writes)) := self.below.timeouts() else =>
-            return Err(self.refuse!("the timeouts of the stream cannot be read"))
+            return Err(self.refuse("the timeouts of the stream cannot be read"))
         self.below.set_timeout(wait, writes).map_err((why) { errors.Io(why) })?
-        out := self.await_note!()
+        out := self.await_note()
         _ = self.below.set_timeout(reads, writes)
         out
     }
-    await_note! := (&mut self) -> Result(Option(wire.Notification), errors.Error) {
+    await_note := (&mut self) -> Result(Option(wire.Notification), errors.Error) {
         while {
-            step := self.step!() is {
+            step := self.step() is {
                 Ok(step) => step
                 Err(Io(error)) => {
                     error.kind == io.TimedOut => return Ok(None)
@@ -71,10 +71,10 @@ wire.Wire(S: tls.Transport) {
             }
             if step is Some(frame) {
                 // Such as a server that is shut down.
-                if frame.tag == 'E' { return Err(self.failed!(&frame, &"")) }
-                return Err(self.unexpected!(frame.tag))
+                if frame.tag == 'E' { return Err(self.failed(&frame, &"")) }
+                return Err(self.unexpected(frame.tag))
             }
-            if self.notes.pop_front!() is Some(one) { return Ok(Some(one)) }
+            if self.notes.pop_front() is Some(one) { return Ok(Some(one)) }
         }
     }
 }

@@ -17,10 +17,10 @@ pub xadd(F) := (
     keep: Option(int) = None
 ) -> call.Command(str) {
     mut args := encode.Args.new()
-    args.add!(&("XADD", key))
-    if keep is Some(most) { args.add!(&("MAXLEN", "~", most)) }
-    args.add!(&id)
-    args.add!(&fields)
+    args.add(&("XADD", key))
+    if keep is Some(most) { args.add(&("MAXLEN", "~", most)) }
+    args.add(&id)
+    args.add(&fields)
     call.made(args)
 }
 pub xlen := (key: str) -> call.Command(int) { call.command(("XLEN", key)) }
@@ -35,8 +35,8 @@ pub xrange(F) := (
     count: Option(int) = None
 ) -> call.Command(List(entry.Entry(F))) {
     mut args := encode.Args.new()
-    args.add!(&("XRANGE", key, from, to))
-    if count is Some(most) { args.add!(&("COUNT", most)) }
+    args.add(&("XRANGE", key, from, to))
+    if count is Some(most) { args.add(&("COUNT", most)) }
     call.made(args)
 }
 // A group that reads from `from` on, `$` for what is added from now on. Makes the stream too.
@@ -56,16 +56,16 @@ pub xreadgroup(F) := (
     wait: call.Wait = .Not
 ) -> call.Command(Option(List((str, List(entry.Entry(F)))))) {
     mut args := encode.Args.new()
-    args.add!(&("XREADGROUP", "GROUP", group, consumer))
-    if count is Some(most) { args.add!(&("COUNT", most)) }
+    args.add(&("XREADGROUP", "GROUP", group, consumer))
+    if count is Some(most) { args.add(&("COUNT", most)) }
     wait is {
         Not => ()
-        For(longer) => args.add!(&("BLOCK", numbers.max(strings.millis(longer), 1)))
-        Forever => args.add!(&("BLOCK", 0))
+        For(longer) => args.add(&("BLOCK", numbers.max(strings.millis(longer), 1)))
+        Forever => args.add(&("BLOCK", 0))
     }
-    args.add!(&"STREAMS")
-    args.add!(&streams)
-    for _ in 0..streams.len() { args.add!(&from) }
+    args.add(&"STREAMS")
+    args.add(&streams)
+    for _ in 0..streams.len() { args.add(&from) }
     call.made(args, wait = wait)
 }
 // Done with these: how many the group still had.
@@ -83,7 +83,7 @@ pub xautoclaim(F) := (
     count: int = 100
 ) -> call.Command((str, List(entry.Entry(F)), List(str))) {
     mut args := encode.Args.new()
-    args.add!(&("XAUTOCLAIM", key, group, consumer, strings.millis(idle), from, "COUNT", count))
+    args.add(&("XAUTOCLAIM", key, group, consumer, strings.millis(idle), from, "COUNT", count))
     call.made(args)
 }
 // What a group has not acknowledged: how many, the lowest and highest id, and how many each

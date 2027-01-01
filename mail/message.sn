@@ -66,8 +66,8 @@ pub Message := (
     // Everybody who gets it, each once.
     recipients := (&self) -> List(address.Address) {
         mut out := self.to.copy()
-        out.extend!(&self.cc)
-        out.extend!(&self.bcc)
+        out.extend(&self.cc)
+        out.extend(&self.bcc)
         address.unique(&out)
     }
     checked := (&self) -> Result((), MessageError) {
@@ -106,15 +106,15 @@ pub Message := (
         // Some servers take a message without `To` for spam.
         if self.to.len() + self.cc.len() == 0 { line(to, "To", "undisclosed-recipients:;") }
         if self.subject != "" {
-            to.begin!("Subject")
-            to.text!(&self.subject)
-            to.end!()
+            to.begin("Subject")
+            to.text(&self.subject)
+            to.end()
         }
         id := { self.id is Some(id) => id, "{hex.print(&source.bytes(16))}@{self.from.domain()}" }
         named(to, "Message-ID", &[id])
         if self.parent is Some(old) { named(to, "In-Reply-To", &[old]) }
         mut before := self.references.copy()
-        if self.parent is Some(old) and not before.has(old) { before.push!(old.copy()) }
+        if self.parent is Some(old) and not before.has(old) { before.push(old.copy()) }
         named(to, "References", &before)
         for one in &self.headers { one.write(to) }
         line(to, "MIME-Version", "1.0")
@@ -124,19 +124,19 @@ pub Message := (
 }
 // Words that stand as they are.
 line := (to: &mut fold.Writer, name: &str, text: &str) {
-    to.begin!(name)
-    for one in text.split(" ") { to.word!(one) }
-    to.end!()
+    to.begin(name)
+    for one in text.split(" ") { to.word(one) }
+    to.end()
 }
 people := (to: &mut fold.Writer, name: &str, all: &List(address.Address)) {
     if all.len() == 0 { return }
-    to.begin!(name)
+    to.begin(name)
     for i in 0..all.len() { all[i].write(to, i + 1 == all.len()) }
-    to.end!()
+    to.end()
 }
 named := (to: &mut fold.Writer, name: &str, all: &List(str)) {
     if all.len() == 0 { return }
-    to.begin!(name)
-    for id in all { to.word!("<{id}>") }
-    to.end!()
+    to.begin(name)
+    for id in all { to.word("<{id}>") }
+    to.end()
 }

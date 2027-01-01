@@ -31,10 +31,10 @@ pub names := () -> List(str) {
     mut out: List(str) = []
     for line in source.text.lines() {
         words := line.words()
-        if line.starts_with("Z ") { out.push!(words[1].copy()) }
-        if line.starts_with("L ") { out.push!(words[2].copy()) }
+        if line.starts_with("Z ") { out.push(words[1].copy()) }
+        if line.starts_with("L ") { out.push(words[2].copy()) }
     }
-    out.sort!()
+    out.sort()
     out
 }
 

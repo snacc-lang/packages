@@ -20,7 +20,7 @@ drawn(P: image.Pixel) := (width: int, height: int) -> image.Picture(P) {
             g := (y * 1_500 + hard + (noise / 4_096) % 3_000) % 65_536
             b := ((x + y) * 700 + (noise / 256) % 40_000) % 65_536
             a := { (x + y) % 4 == 0 => 65_535, (x * y * 999) % 65_536 }
-            out.push!(P.of(image.Rgba(u16(r), u16(g), u16(b), u16(a))))
+            out.push(P.of(image.Rgba(u16(r), u16(g), u16(b), u16(a))))
         }
     }
     image.Picture(width, height, out)
@@ -42,8 +42,8 @@ sum(P: image.Pixel) := (as: image.Format, _: Option(P)) -> u32 {
         for height in [1, 2, 8, 9, 17] {
             pic: image.Picture(P) = drawn(width, height)
             image.print(&pic, as.copy()) is {
-                Ok(bytes) => all.extend!(&{ as is Png(_) => rows(&bytes), bytes })
-                Err(why) => all.push_str!("{why}")
+                Ok(bytes) => all.extend(&{ as is Png(_) => rows(&bytes), bytes })
+                Err(why) => all.push_str("{why}")
             }
         }
     }
@@ -60,9 +60,9 @@ test "JPEG files" {
     for quality in [1, 30, 75, 92, 100] {
         for chroma in &[image.Chroma.Full, .Half, .Quarter] {
             as := image.Format.Jpeg((quality = quality, chroma = chroma.copy()))
-            sums.push!(sum(as, rgb))
+            sums.push(sum(as, rgb))
         }
-        sums.push!(sum(.Jpeg((quality = quality)), gray))
+        sums.push(sum(.Jpeg((quality = quality)), gray))
     }
     sums == [
         1032618985
@@ -125,8 +125,8 @@ resized(P: image.Pixel) := (curve: image.Curve, _: Option(P)) -> u32 {
             for pixel in &pic.resized(wide, high, filter.copy(), curve.copy()).pixels {
                 c := pixel.rgba()
                 for v in [c.r, c.g, c.b, c.a] {
-                    all.push!(u8.truncate(v / 256))
-                    all.push!(u8.truncate(v))
+                    all.push(u8.truncate(v / 256))
+                    all.push(u8.truncate(v))
                 }
             }
         }

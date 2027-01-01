@@ -29,7 +29,7 @@ Browser := (
     wrong: Option(str) = None
 ) {
     // Reads the directory again, and stays on the same name.
-    load!(D: fs.Reader) := (&mut self, dir: &D) {
+    load(D: fs.Reader) := (&mut self, dir: &D) {
         name := self.items.get(self.picked.at).map((one) { one.name.copy() })
         dir.list({ self.path == "" => ".", self.path.copy() }) is {
             Ok(entries) => {
@@ -42,7 +42,7 @@ Browser := (
                     }
                     Item(entry.name.copy(), entry.is_dir, size)
                 })
-                self.items.sort_on!((one) { ({ one.is_dir => 0, 1 }, one.name.copy()) })
+                self.items.sort_on((one) { ({ one.is_dir => 0, 1 }, one.name.copy()) })
             }
             Err(why) => {
                 self.items = []
@@ -52,11 +52,11 @@ Browser := (
         if name is Some(old) {
             for (i, one) in self.items.enumerate() { if one.name == old { self.picked.at = i } }
         }
-        self.picked.move!(0, self.items.len())
-        self.look!(dir)
+        self.picked.move(0, self.items.len())
+        self.look(dir)
     }
     // Reads what is selected for the right side.
-    look!(D: fs.Reader) := (&mut self, dir: &D) {
+    look(D: fs.Reader) := (&mut self, dir: &D) {
         Some(item) := self.items.get(self.picked.at) else => {
             self.preview = ""
             return
@@ -76,46 +76,46 @@ Browser := (
             }
         }
     }
-    update!(D: fs.Reader) := (&mut self, dir: &D, event: &tui.Event) -> bool {
+    update(D: fs.Reader) := (&mut self, dir: &D, event: &tui.Event) -> bool {
         before := self.picked.at
         event is {
             Typed(press) => {
-                _ = self.picked.press!(press, self.items.len())
+                _ = self.picked.press(press, self.items.len())
                 &press.key is {
                     terminal.Escape => return False
                     terminal.Char(c) and (c == "q" or (c == "c" and press.ctrl)) => return False
-                    terminal.Enter | terminal.Right => self.enter!(dir)
-                    terminal.Backspace | terminal.Left => self.leave!(dir)
+                    terminal.Enter | terminal.Right => self.enter(dir)
+                    terminal.Backspace | terminal.Left => self.leave(dir)
                     _ => ()
                 }
             }
-            Mouse(pointer) => { _ = self.picked.click!(pointer, self.items.len()) }
+            Mouse(pointer) => { _ = self.picked.click(pointer, self.items.len()) }
             // The directory can change while it is looked at.
-            Timer(_) => self.load!(dir)
+            Timer(_) => self.load(dir)
             Resized(_, _) => ()
         }
-        if self.picked.at != before { self.look!(dir) }
+        if self.picked.at != before { self.look(dir) }
         True
     }
-    enter!(D: fs.Reader) := (&mut self, dir: &D) {
+    enter(D: fs.Reader) := (&mut self, dir: &D) {
         Some(item) := self.items.get(self.picked.at) else => return
         if not item.is_dir { return }
         self.path = paths.join(&self.path, &item.name)
         self.items = []
         self.picked = tui.Selection()
-        self.load!(dir)
+        self.load(dir)
     }
-    leave!(D: fs.Reader) := (&mut self, dir: &D) {
+    leave(D: fs.Reader) := (&mut self, dir: &D) {
         if self.path == "" { return }
         name := paths.name(&self.path)
         self.path = paths.dir(&self.path)
         self.items = []
         self.picked = tui.Selection()
-        self.load!(dir)
+        self.load(dir)
         for (i, one) in self.items.enumerate() { if one.name == name { self.picked.at = i } }
-        self.look!(dir)
+        self.look(dir)
     }
-    view! := (&mut self, frame: &mut tui.Frame) {
+    view := (&mut self, frame: &mut tui.Frame) {
         parts := frame.area().rows(&[.Fill(1), .Fixed(1)])
         sides := parts[0].columns(&[.Percent(45), .Fill(1)])
         look := tui.Style(fg = tui.gray)
@@ -160,15 +160,15 @@ main := (sys: System) -> Result((), io.Error) {
     }
     dir := sys.fs.dir(&start)?
     mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse)?
-    _ = screen.every!(2 * time.second)
+    _ = screen.every(2 * time.second)
     mut browser := Browser()
-    browser.load!(&dir)
+    browser.load(&dir)
     while {
         mut frame := screen.frame()
-        browser.view!(&mut frame)
-        screen.show!(frame)?
-        Some(event) := screen.next!()? else => continue
-        if not browser.update!(&dir, &event) { return Ok(()) }
+        browser.view(&mut frame)
+        screen.show(frame)?
+        Some(event) := screen.next()? else => continue
+        if not browser.update(&dir, &event) { return Ok(()) }
     }
 }
 
@@ -181,29 +181,29 @@ test "into a directory and back" {
         ("a.bin", "\x00")
     ])
     mut browser := Browser()
-    browser.load!(&dir)
+    browser.load(&dir)
     browser.items.map((one) { one.name.copy() }) == ["src", "a.bin", "notes.txt"]
     browser.preview == "main.sn"
-    browser.update!(&dir, &typed(terminal.Down))
+    browser.update(&dir, &typed(terminal.Down))
     browser.preview == "binary file"
-    browser.update!(&dir, &typed(terminal.Up))
-    browser.update!(&dir, &typed(terminal.Enter))
+    browser.update(&dir, &typed(terminal.Up))
+    browser.update(&dir, &typed(terminal.Enter))
     browser.path == "src" and browser.preview == "main := () \{ \}"
     mut frame := tui.Frame.new(50, 6)
-    browser.view!(&mut frame)
+    browser.view(&mut frame)
     frame.str() == use "screen.txt"
-    browser.update!(&dir, &typed(terminal.Backspace))
+    browser.update(&dir, &typed(terminal.Backspace))
     browser.path == "" and browser.picked.at == 0
-    not browser.update!(&dir, &typed(terminal.Char("q")))
+    not browser.update(&dir, &typed(terminal.Char("q")))
 }
 test "no window is too small" {
     dir := testing.dir([("a/b", "語語語"), ("c", "x")])
     mut browser := Browser()
-    browser.load!(&dir)
+    browser.load(&dir)
     for width in 0..12 {
         for height in 0..6 {
             mut frame := tui.Frame.new(width, height)
-            browser.view!(&mut frame)
+            browser.view(&mut frame)
         }
     }
 }

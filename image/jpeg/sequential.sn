@@ -20,7 +20,7 @@ spots := (of: &frame.Frame, scan: &frame.Scan) -> List(Spot) {
         for j in 0..high {
             for i in 0..wide {
                 first := (j * part.wide + i) * 64
-                out.push!(Spot(member.part, first, wide * 64, member.dc, member.ac))
+                out.push(Spot(member.part, first, wide * 64, member.dc, member.ac))
             }
         }
     }
@@ -47,13 +47,13 @@ block := (
     at: int
     last: &mut int
 ) -> Option(Wrong) {
-    if data.now.is_low() { data.fill!() }
+    if data.now.is_low() { data.fill() }
     one := data.now.step(dc)
     mut difference := int(huffman.number(one))
     if one == 0 {
-        size := data.symbol!(dc) is { Some(size) => size, None => return Some(Code) }
+        size := data.symbol(dc) is { Some(size) => size, None => return Some(Code) }
         if size > 15 { return Some(Size) }
-        difference = data.signed!(size)
+        difference = data.signed(size)
     } else {
         data.now = data.now.behind(huffman.size(one))
     }
@@ -65,7 +65,7 @@ block := (
     while k < 64 {
         if now.is_low() {
             data.now = now
-            data.fill!()
+            data.fill()
             now = data.now
         }
         next := now.step(ac)
@@ -81,12 +81,12 @@ block := (
             continue
         }
         data.now = now
-        found := data.symbol!(ac) is { Some(found) => found, None => return Some(Code) }
+        found := data.symbol(ac) is { Some(found) => found, None => return Some(Code) }
         size := found % 16
         if size > 0 {
             k += found / 16
             if k > 63 { return Some(Run) }
-            out[at + int(format.zigzag[k])] = i16.truncate(data.signed!(size))
+            out[at + int(format.zigzag[k])] = i16.truncate(data.signed(size))
             k += 1
         } else {
             // Sixteen zeros, as all else of no size ends the block.
@@ -115,7 +115,7 @@ pub decode := (
     mut last: Array(int, 3) = .repeat(0)
     for row in 0..down {
         for column in 0..across {
-            if from.unit!()? { last = .repeat(0) }
+            if from.unit()? { last = .repeat(0) }
             for spot in &unit {
                 // The tables that a scan needs were looked for before it began.
                 Some(dc) := &tables.dc[spot.dc] else => return Err(from.fault("no table"))
@@ -132,5 +132,5 @@ pub decode := (
             render.rows(&mut of.parts[member.part], high, row * high)
         }
     }
-    from.finish!()
+    from.finish()
 }

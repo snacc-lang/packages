@@ -31,31 +31,31 @@ pub patch := (old: &frame.Frame, new: &frame.Frame, depth: &style.Depth) -> List
             }
             doubtful := new.is_doubtful(here)
             spilled = spilled or doubtful or old.is_doubtful(here)
-            if at != Some((x, y)) { out.push_str!("\x1B[{y + 1};{x + 1}H") }
+            if at != Some((x, y)) { out.push_str("\x1B[{y + 1};{x + 1}H") }
             wanted := new.look(here)
             if look != Some(wanted) {
-                out.push_str!(&style.Style.unpacked(wanted).codes(depth))
+                out.push_str(&style.Style.unpacked(wanted).codes(depth))
                 look = Some(wanted)
             }
             // Terminals differ in how wide they draw what is made of several characters. So its
             // cells are emptied first, and the place of the cursor is said anew afterwards.
             if doubtful and cells > 1 {
-                for _ in 0..cells { out.push!(' ') }
-                out.push_str!("\x1B[{y + 1};{x + 1}H")
+                for _ in 0..cells { out.push(' ') }
+                out.push_str("\x1B[{y + 1};{x + 1}H")
             }
             new.spell(&mut out, here)
             x += cells
             at = { doubtful => None, Some((x, y)) }
         }
     }
-    if look is Some(_) { out.push_str!("\x1B[0m") }
+    if look is Some(_) { out.push_str("\x1B[0m") }
     out
 }
 shown := (old: &str, new: &str) -> str {
     mut one := frame.Frame.new(8, 1)
     mut two := frame.Frame.new(8, 1)
-    _ = one.write!(0, 0, old)
-    _ = two.write!(0, 0, new)
+    _ = one.write(0, 0, old)
+    _ = two.write(0, 0, new)
     str.from(&patch(&one, &two, &style.Depth.Full))
 }
 test "only what differs is written" {
@@ -83,12 +83,12 @@ test "after what terminals draw differently the place is said again, and the res
 test "hostile text gives no command and moves nothing" {
     for seed in 0..600 {
         mut dice := random.Rng.new(u64(seed))
-        (width, height) := (1 + dice.below!(9), 1 + dice.below!(3))
-        mut shows := hostile.Terminal.new(width, height, dice.below!(6))
+        (width, height) := (1 + dice.below(9), 1 + dice.below(3))
+        mut shows := hostile.Terminal.new(width, height, dice.below(6))
         mut old := frame.Frame.new(width, height)
         for _ in 0..3 {
             new := hostile.drawn(&mut dice, width, height)
-            shows.play!(&str.from(&patch(&old, &new, &style.Depth.Full)))
+            shows.play(&str.from(&patch(&old, &new, &style.Depth.Full)))
             for at in 0..width * height {
                 mut wanted: List(u8) = []
                 new.spell(&mut wanted, at)

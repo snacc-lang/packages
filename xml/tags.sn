@@ -25,7 +25,7 @@ pub completed := (
             if not one.words { continue }
             joined := entities.single_spaced(&written.value)
             if joined != written.value {
-                if declarations.spend!(1, "changes the spaces of an attribute") is Err(problem) {
+                if declarations.spend(1, "changes the spaces of an attribute") is Err(problem) {
                     return Err(errors.Bad(written.at, problem))
                 }
                 written.value = joined
@@ -34,14 +34,14 @@ pub completed := (
         if there { continue }
         Some(default) := &one.default else => continue
         cost := one.name.len() + default.len() + 1
-        if declarations.spend!(cost, "gives an attribute by default") is Err(problem) {
+        if declarations.spend(cost, "gives an attribute by default") is Err(problem) {
             return Err(errors.Bad(at, problem))
         }
         if opening.attributes.len() == most {
             return Err(errors.Bad(at, errors.Problem.TooMany("attributes", most)))
         }
         colon := one.name.find(":")
-        opening.attributes.push!(markup.Written(one.name.copy(), colon, default.copy(), at))
+        opening.attributes.push(markup.Written(one.name.copy(), colon, default.copy(), at))
     }
     Ok(())
 }
@@ -72,8 +72,8 @@ pub named := (
             return Err(errors.Bad(one.at, errors.Problem.TooMany("namespace declarations", most)))
         }
         declaration := name.Declaration(prefix, one.value.copy())
-        scope.all.push!(declaration.copy())
-        declares.push!(declaration)
+        scope.all.push(declaration.copy())
+        declares.push(declaration)
     }
     element := resolved(scope, &opening.name, opening.colon, at, True)?
     mut attributes: List(name.Attribute) = []
@@ -88,7 +88,7 @@ pub named := (
                 }
             }
         }
-        attributes.push!(name.Attribute(called, one.value.copy()))
+        attributes.push(name.Attribute(called, one.value.copy()))
     }
     Ok(name.Tag(element, attributes, declares, spot))
 }

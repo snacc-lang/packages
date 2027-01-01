@@ -133,7 +133,7 @@ test "what cannot be done is said" {
 }
 test "a value of any type" {
     mut env: maps.Map(str, str) = maps.Map.new()
-    env.set!(&"KEY", "a: b # no comment")
+    env.set(&"KEY", "a: b # no comment")
     inserted("jobs:\n  a: 1\n", "/jobs/env", &env)
         == "jobs:\n  a: 1\n  env:\n    KEY: 'a: b # no comment'\n"
         or inserted("jobs:\n  a: 1\n", "/jobs/env", &env)

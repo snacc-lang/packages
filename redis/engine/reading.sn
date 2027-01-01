@@ -17,7 +17,7 @@ pub Message := Reply(value.Value) | Push(List(value.Value))
 
 wire.Wire(S: tls.Transport) {
     // The next line without its end, as a place in `inbox`, which holds until the next read.
-    line! := (&mut self) -> Result((int, int), errors.Error) {
+    line := (&mut self) -> Result((int, int), errors.Error) {
         mut seen := 0
         while {
             end := self.inbox.len()
@@ -31,129 +31,129 @@ wire.Wire(S: tls.Transport) {
                 i += 1
             }
             seen = { i > self.at => i - self.at, 0 }
-            if seen > longest { return Err(self.refuse!("a line without an end")) }
-            self.fill!()?
+            if seen > longest { return Err(self.refuse("a line without an end")) }
+            self.fill()?
         }
     }
     // The digits of a line as an integer.
-    number! := (&mut self, from: int, to: int) -> Result(int, errors.Error) {
+    number := (&mut self, from: int, to: int) -> Result(int, errors.Error) {
         negative := from < to and self.inbox[from] == '-'
         start := { negative => from + 1, from }
-        start >= to or to - start > 19 => Err(self.refuse!("a number that is none"))
+        start >= to or to - start > 19 => Err(self.refuse("a number that is none"))
         mut out: u64 = 0
         for i in start..to {
             digit := self.inbox[i] -% '0'
-            if digit > 9 { return Err(self.refuse!("a number that is none")) }
+            if digit > 9 { return Err(self.refuse("a number that is none")) }
             out = out * 10 + u64(digit)
         }
         most := u64(int.max()) + { negative => u64(1), u64(0) }
-        out > most => Err(self.refuse!("a number beyond 64 bits"))
+        out > most => Err(self.refuse("a number beyond 64 bits"))
         negative => Ok({ out == most => int.min(), -int(out) })
         Ok(int(out))
     }
     copied := (&self, from: int, to: int) -> str { str.from_slice(&self.inbox, from, to) }
     // A string of `size` bytes and the end of its line.
-    counted! := (&mut self, size: int, left: &mut int) -> Result(str, errors.Error) {
+    counted := (&mut self, size: int, left: &mut int) -> Result(str, errors.Error) {
         size < 0 or size > self.limits.string =>
-            Err(self.refuse!("a string of {size} bytes, over `limits.string`"))
-        self.spend!(size, left)?
-        self.need!(size + 2)?
+            Err(self.refuse("a string of {size} bytes, over `limits.string`"))
+        self.spend(size, left)?
+        self.need(size + 2)?
         from := self.at
         self.inbox[from + size] != '\r' or self.inbox[from + size + 1] != '\n' =>
-            Err(self.refuse!("a string that is longer than it says"))
+            Err(self.refuse("a string that is longer than it says"))
         self.at = from + size + 2
         Ok(self.copied(from, from + size))
     }
-    spend! := (&mut self, bytes: int, left: &mut int) -> Result((), errors.Error) {
-        bytes > left => Err(self.refuse!("an answer over `limits.reply` bytes"))
+    spend := (&mut self, bytes: int, left: &mut int) -> Result((), errors.Error) {
+        bytes > left => Err(self.refuse("an answer over `limits.reply` bytes"))
         left -= bytes
         Ok(())
     }
     // `count` values, one behind the other.
-    items! := (
+    items := (
         &mut self
         count: int
         deeper: int
         left: &mut int
     ) -> Result(List(value.Value), errors.Error) {
-        count < 0 => Err(self.refuse!("a list of {count}"))
-        deeper <= 0 => Err(self.refuse!("an answer nested over `limits.depth`"))
+        count < 0 => Err(self.refuse("a list of {count}"))
+        deeper <= 0 => Err(self.refuse("an answer nested over `limits.depth`"))
         mut out: List(value.Value) = []
-        for _ in 0..count { out.push!(self.value!(deeper - 1, left)?) }
+        for _ in 0..count { out.push(self.value(deeper - 1, left)?) }
         Ok(out)
     }
-    value! := (&mut self, deeper: int, left: &mut int) -> Result(value.Value, errors.Error) {
-        self.message!(deeper, left)? is {
+    value := (&mut self, deeper: int, left: &mut int) -> Result(value.Value, errors.Error) {
+        self.message(deeper, left)? is {
             Reply(one) => Ok(one)
-            Push(_) => Err(self.refuse!("a push inside of an answer"))
+            Push(_) => Err(self.refuse("a push inside of an answer"))
         }
     }
-    message! := (&mut self, deeper: int, left: &mut int) -> Result(Message, errors.Error) {
-        self.need!(1)?
+    message := (&mut self, deeper: int, left: &mut int) -> Result(Message, errors.Error) {
+        self.need(1)?
         tag := self.inbox[self.at]
         self.at += 1
-        (from, to) := self.line!()?
+        (from, to) := self.line()?
         // What each value costs, so that many empty ones have an end too.
-        self.spend!(16 + to - from, left)?
+        self.spend(16 + to - from, left)?
         tag == '+' => Ok(Reply(.Text(self.copied(from, to))))
         tag == '-' => Ok(Reply(.Failed(self.copied(from, to))))
-        tag == ':' => Ok(Reply(.Int(self.number!(from, to)?)))
+        tag == ':' => Ok(Reply(.Int(self.number(from, to)?)))
         if tag == '$' or tag == '=' or tag == '!' {
             if tag == '$' and self.copied(from, to) == "-1" { return Ok(Reply(.Null)) }
-            text := self.counted!(self.number!(from, to)?, left)?
+            text := self.counted(self.number(from, to)?, left)?
             if tag == '!' { return Ok(Reply(.Failed(text))) }
             if tag == '$' { return Ok(Reply(.Text(text))) }
             // A verbatim string says in three letters and a colon how it is to be shown.
-            if text.len() < 4 { return Err(self.refuse!("a verbatim string without its kind")) }
+            if text.len() < 4 { return Err(self.refuse("a verbatim string without its kind")) }
             return Ok(Reply(.Text(text.slice(4, text.len()))))
         }
         if tag == '*' or tag == '~' or tag == '>' {
             if tag == '*' and self.copied(from, to) == "-1" { return Ok(Reply(.Null)) }
-            items := self.items!(self.number!(from, to)?, deeper, left)?
+            items := self.items(self.number(from, to)?, deeper, left)?
             if tag == '>' { return Ok(Push(items)) }
             if tag == '~' { return Ok(Reply(.Set(items))) }
             return Ok(Reply(.Array(items)))
         }
         if tag == '%' or tag == '|' {
-            count := self.number!(from, to)?
+            count := self.number(from, to)?
             if count < 0 or count > self.limits.reply {
-                return Err(self.refuse!("a map of {count}"))
+                return Err(self.refuse("a map of {count}"))
             }
-            mut flat := self.items!(count * 2, deeper, left)?
+            mut flat := self.items(count * 2, deeper, left)?
             // Attributes are said about the answer that follows, and are not it.
-            if tag == '|' { return self.message!(deeper, left) }
+            if tag == '|' { return self.message(deeper, left) }
             mut pairs: List((value.Value, value.Value)) = []
-            flat.reverse!()
+            flat.reverse()
             for _ in 0..count {
-                key := flat.pop!().expect("two for each")
-                held := flat.pop!().expect("two for each")
-                pairs.push!((key, held))
+                key := flat.pop().expect("two for each")
+                held := flat.pop().expect("two for each")
+                pairs.push((key, held))
             }
             return Ok(Reply(.Map(pairs)))
         }
         tag == '_' => Ok(Reply(.Null))
         if tag == '#' {
             text := self.copied(from, to)
-            if text != "t" and text != "f" { return Err(self.refuse!("a boolean that is none")) }
+            if text != "t" and text != "f" { return Err(self.refuse("a boolean that is none")) }
             return Ok(Reply(.Bool(text == "t")))
         }
         if tag == ',' {
             Some(number) := value.double(&self.copied(from, to)) else =>
-                return Err(self.refuse!("a double that is none"))
+                return Err(self.refuse("a double that is none"))
             return Ok(Reply(.Double(number)))
         }
         tag == '(' => Ok(Reply(.Big(self.copied(from, to))))
-        Err(self.refuse!("an answer of a kind that there is not"))
+        Err(self.refuse("an answer of a kind that there is not"))
     }
     // The next message, whole.
-    pub next! := (&mut self) -> Result(Message, errors.Error) {
+    pub next := (&mut self) -> Result(Message, errors.Error) {
         mut left := self.limits.reply
-        self.message!(self.limits.depth, &mut left)
+        self.message(self.limits.depth, &mut left)
     }
     // The next answer. What the server says unasked is passed over.
-    pub reply! := (&mut self) -> Result(value.Value, errors.Error) {
+    pub reply := (&mut self) -> Result(value.Value, errors.Error) {
         while {
-            if self.next!()? is Reply(one) { return Ok(one) }
+            if self.next()? is Reply(one) { return Ok(one) }
         }
     }
 }

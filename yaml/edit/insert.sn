@@ -95,7 +95,7 @@ pub splice(T) := (
     broken := lines.broken(src)
     mut shaped: List(str) = []
     for line in &text.split("\n") {
-        shaped.push!({ line.len() == 0 => "", "{pad}{line}" })
+        shaped.push({ line.len() == 0 => "", "{pad}{line}" })
     }
     block := shaped.join(&broken)
     if at == count {

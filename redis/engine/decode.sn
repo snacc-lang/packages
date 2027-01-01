@@ -34,14 +34,14 @@ pairs := (from: &value.Value) -> Option(List((value.Value, value.Value))) {
             one is {
                 Array(two) => {
                     if two.len() != 2 { return None }
-                    out.push!((two[0].copy(), two[1].copy()))
+                    out.push((two[0].copy(), two[1].copy()))
                 }
                 _ => return None
             }
         }
     } else {
         if all.len() % 2 != 0 { return None }
-        for i in 0..all.len() / 2 { out.push!((all[2 * i].copy(), all[2 * i + 1].copy())) }
+        for i in 0..all.len() / 2 { out.push((all[2 * i].copy(), all[2 * i + 1].copy())) }
     }
     Some(out)
 }
@@ -128,14 +128,14 @@ pub decode(T) := (from: &value.Value) -> Result(T, str) {
         mut out: List((K, V)) = []
         for one in &all {
             (key, held) := one
-            out.push!((decode(key)?, decode(held)?))
+            out.push((decode(key)?, decode(held)?))
         }
         return Ok(out)
     }
     if T is List(I) {
         Some(all) := items(from) else => return Err(wanted("a list", from))
         mut out: List(I) = []
-        for one in &all { out.push!(decode(one)?) }
+        for one in &all { out.push(decode(one)?) }
         return Ok(out)
     }
     if T is maps.Map(str, V) {
@@ -164,7 +164,7 @@ table(K: Eq, V) := (from: &value.Value) -> Result(maps.Map(K, V), str) {
         (key, held) := pair
         name: K = decode(key)?
         one: V = decode(held)?
-        out.set!(&name, one)
+        out.set(&name, one)
     }
     Ok(out)
 }
@@ -173,7 +173,7 @@ members(I: Eq) := (from: &value.Value) -> Result(maps.Set(I), str) {
     mut out: maps.Set(I) = maps.Set.new()
     for member in &all {
         one: I = decode(member)?
-        _ = out.push!(&one)
+        _ = out.push(&one)
     }
     Ok(out)
 }
@@ -197,7 +197,7 @@ record_of(T) := (from: &value.Value) -> Result(T, str) {
             Some(found) := pairs(from) else => return Err(wanted("a map", from))
             for pair in &found {
                 (key, held) := pair
-                named.push!((decode(key)?, held.copy()))
+                named.push((decode(key)?, held.copy()))
             }
         } else {
             Some(found) := items(from) else => return Err(wanted("a list", from))

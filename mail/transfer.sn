@@ -12,14 +12,14 @@ most := 76
 // Base64 in lines.
 pub base64_lines := (bytes: &List(u8)) -> List(u8) {
     mut out: List(u8) = []
-    out.reserve!(bytes.len() / 57 * 78 + 80)
+    out.reserve(bytes.len() / 57 * 78 + 80)
     mut at := 0
     while at < bytes.len() {
         end := numbers.min(at + 57, bytes.len())
         mut part: List(u8) = []
-        part.extend_slice!(bytes, at, end)
-        out.push_str!(base64.print(&part))
-        out.push_str!("\r\n")
+        part.extend_slice(bytes, at, end)
+        out.push_str(base64.print(&part))
+        out.push_str("\r\n")
         at = end
     }
     out
@@ -27,14 +27,14 @@ pub base64_lines := (bytes: &List(u8)) -> List(u8) {
 // Quoted-printable of a text whose lines end with CRLF, which stay line ends.
 pub quote_lines := (text: &str) -> List(u8) {
     mut out: List(u8) = []
-    out.reserve!(text.len() + text.len() / 8)
+    out.reserve(text.len() + text.len() / 8)
     mut at := 0
     mut column := 0
     while at < text.len() {
         c := text[at]
         ends := is_end(text, at)
         if ends and c == '\r' {
-            out.push_str!("\r\n")
+            out.push_str("\r\n")
             at += 2
             column = 0
             continue
@@ -47,10 +47,10 @@ pub quote_lines := (text: &str) -> List(u8) {
         size := { plain => 1, 3 }
         room := { last => most, most - 1 }
         if column + size > room {
-            out.push_str!("=\r\n")
+            out.push_str("=\r\n")
             column = 0
         }
-        if plain { out.push!(c) } else { push_hex(&mut out, c) }
+        if plain { out.push(c) } else { push_hex(&mut out, c) }
         column += size
         at += 1
     }
@@ -60,23 +60,23 @@ is_end := (text: &str, at: int) -> bool {
     at + 1 < text.len() and text[at] == '\r' and text[at + 1] == '\n'
 }
 pub push_hex := (out: &mut List(u8), c: u8) {
-    out.push!('=')
-    out.push!(hex[int(c / 16)])
-    out.push!(hex[int(c % 16)])
+    out.push('=')
+    out.push(hex[int(c / 16)])
+    out.push(hex[int(c % 16)])
 }
 
 // Every line end as CRLF, which is the only one that mail has.
 pub crlf := (text: &str) -> str {
     mut out: List(u8) = []
-    out.reserve!(text.len() + text.len() / 32)
+    out.reserve(text.len() + text.len() / 32)
     for i in 0..text.len() {
         c := text[i]
         if c == '\n' {
-            if i == 0 or text[i - 1] != '\r' { out.push!('\r') }
-            out.push!('\n')
+            if i == 0 or text[i - 1] != '\r' { out.push('\r') }
+            out.push('\n')
         } else {
-            out.push!(c)
-            if c == '\r' and text.get(i + 1) != Some('\n') { out.push!('\n') }
+            out.push(c)
+            if c == '\r' and text.get(i + 1) != Some('\n') { out.push('\n') }
         }
     }
     str.from(&out)
@@ -124,7 +124,7 @@ pub Encoding := Plain | Quoted | Base64 {
 // A `=` that no two hex digits follow stays as it is. In a word of a header `_` is a blank.
 pub unquote := (text: &str, word: bool) -> (List(u8), bool) {
     mut out: List(u8) = []
-    out.reserve!(text.len())
+    out.reserve(text.len())
     mut is_bad := False
     mut at := 0
     // Where the blanks at the end of what is there begin: they go when the line ends behind them.
@@ -134,7 +134,7 @@ pub unquote := (text: &str, word: bool) -> (List(u8), bool) {
         at += 1
         if c == '=' {
             if pair(text, at) is Some(byte) {
-                out.push!(byte)
+                out.push(byte)
                 solid = out.len()
                 at += 2
                 continue
@@ -147,15 +147,15 @@ pub unquote := (text: &str, word: bool) -> (List(u8), bool) {
             is_bad = True
         }
         if c == '\n' or (c == '\r' and text.get(at) == Some('\n')) {
-            out.truncate!(solid)
-            out.push!(c)
+            out.truncate(solid)
+            out.push(c)
             solid = out.len()
             continue
         }
-        if c == '_' and word { out.push!(' ') } else { out.push!(c) }
+        if c == '_' and word { out.push(' ') } else { out.push(c) }
         if word or (c != ' ' and c != '\t') { solid = out.len() }
     }
-    out.truncate!(solid)
+    out.truncate(solid)
     (out, is_bad)
 }
 // The byte of the two hex digits at `at`.
@@ -177,7 +177,7 @@ soft := (text: &str, at: int) -> Option(int) {
 // on, since some programs put encoded pieces one behind the other.
 pub unbase64 := (text: &str) -> (List(u8), bool) {
     mut out: List(u8) = []
-    out.reserve!(text.len() / 4 * 3 + 3)
+    out.reserve(text.len() / 4 * 3 + 3)
     mut is_bad := False
     mut has_ended := False
     mut held: u32 = 0
@@ -193,9 +193,9 @@ pub unbase64 := (text: &str) -> (List(u8), bool) {
             held = bits.or(bits.shl(held, 6), u32(value))
             count += 1
             if count == 4 {
-                out.push!(u8.truncate(bits.shr(held, 16)))
-                out.push!(u8.truncate(bits.shr(held, 8)))
-                out.push!(u8.truncate(held))
+                out.push(u8.truncate(bits.shr(held, 16)))
+                out.push(u8.truncate(bits.shr(held, 8)))
+                out.push(u8.truncate(held))
                 held = 0
                 count = 0
             }
@@ -220,8 +220,8 @@ pub unbase64 := (text: &str) -> (List(u8), bool) {
 rest := (out: &mut List(u8), held: u32, count: int) {
     if count < 2 { return }
     whole := bits.shl(held, 6 * (4 - count))
-    out.push!(u8.truncate(bits.shr(whole, 16)))
-    if count == 3 { out.push!(u8.truncate(bits.shr(whole, 8))) }
+    out.push(u8.truncate(bits.shr(whole, 16)))
+    if count == 3 { out.push(u8.truncate(bits.shr(whole, 8))) }
 }
 // The value of each byte as a letter of base64, and 64 for the others.
 values: List(u8) = {
@@ -256,11 +256,11 @@ test "quoted-printable, there and back" {
         for i in 0..seed * 7 {
             pick := (i * 31 + seed * 17) % 13
             if pick == 0 {
-                text.push_str!("\r\n")
+                text.push_str("\r\n")
             } else if pick == 1 {
-                text.push!(' ')
+                text.push(' ')
             } else {
-                text.push!(u8((i * 7 + seed) % 256))
+                text.push(u8((i * 7 + seed) % 256))
             }
         }
         (back, is_bad) := unquote(&str.from(&quote_lines(&str.from(&text))), False)

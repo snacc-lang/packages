@@ -80,7 +80,7 @@ test "depth, attributes and declarations" {
 streamed := (text: &str, limits: xml.Limits) -> str {
     source := testing.input(text.copy(), chunk = 7)
     mut events := xml.reader(&source, limits)
-    while events.next!() is Some(got) {
+    while events.next() is Some(got) {
         got is Err(error) => return error.problem.str()
     }
     "it was read"
@@ -103,8 +103,8 @@ test "what one piece of a stream may hold" {
     // An element that is read whole counts as one piece.
     source := testing.input("<a>{"<b>x</b>".repeat(100)}</a>")
     mut events := xml.reader(&source, small)
-    Some(Ok(Start(tag))) := events.next!() else => panic("a start")
-    events.element!(tag) is Err(error) and error.problem.str().has("more than 100")
+    Some(Ok(Start(tag))) := events.next() else => panic("a start")
+    events.element(tag) is Err(error) and error.problem.str().has("more than 100")
 }
 
 test "encodings" {
@@ -114,13 +114,13 @@ test "encodings" {
         marked := str.from(&bytes)
         // Without a mark the declaration has to name the order.
         mut with: List(u8) = { big => [0xFE, 0xFF], [0xFF, 0xFE] }
-        with.extend!(&bytes)
+        with.extend(&bytes)
         told(&str.from(&with)) == "é\xF0\x9F\x98\x80"
         why(&marked).has("cannot read `UTF-16`")
         named := text.replace("UTF-16", { big => "UTF-16BE", "UTF-16LE" })
         order := { big => utf16.Order.Big, .Little }
         told(&str.from(&utf16.print(&named, order).expect("UTF-8"))) == "é\xF0\x9F\x98\x80"
-        _ = with.pop!()
+        _ = with.pop()
         why(&str.from(&with)) == "invalid UTF-16"
     }
     why("\xEF\xBB\xBF<a/>") == "it was read"
