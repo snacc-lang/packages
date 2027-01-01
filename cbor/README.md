@@ -21,7 +21,8 @@ again := (bytes: &List(u8)) -> Result(List(u8)) {
 |---|---|
 | `parse(&bytes, depth = 128)` | `Result(T, cbor.Error)`, where `T` is what is expected |
 | `print(&value)` | `Result(List(u8), cbor.Error)` |
-| `first(&bytes, depth = 128)` | `Result(Option((T, int)), cbor.Error)`, the first item and its length, `None` when the bytes end inside of it. For a stream of items (RFC 8742): limit what you keep |
+| `first(&bytes, depth = 128)` | `Result(Option((T, int)), cbor.Error)`, the first item and its length, `None` when the bytes end inside of it. For bytes that you have |
+| `reader(&stream, depth = 128, most = 16 MiB)` | `cbor.Reader`, whose `next` gives one item of a stream after the other, each as a `T` |
 | `print_diag(&bytes, indent = 0)` | `Result(str, cbor.Error)`, the bytes as somebody can read them |
 | `parse_diag(&text)` | `Result(List(u8), cbor.DiagError)`, and back |
 | `is_deterministic(&bytes)` | whether they are one item as `print` writes it, |
@@ -55,11 +56,14 @@ test "a message" {
 
 A [draft](https://datatracker.ietf.org/doc/draft-ietf-cbor-edn-literals/) is about to change the notation. What is only in there is not here yet: `dt''`, `ip''`, raw strings, floats in base 16, and lists without commas.
 
+Use `first` when the bytes are all there or come in a few pieces. It begins at the first byte each time, so an item of many values that arrives in small pieces costs far more than its size. `reader` keeps its place and looks at each byte once: use it for a socket or a file, with `most` as the bound on one item.
+
 Every name, in one test:
 
 ```test
 use cbor
 use std.encoding.json
+use std.testing
 
 // `cbor.Unknown` and `cbor.Absent` are what these two make.
 @cbor.Ignored
@@ -78,6 +82,9 @@ test "cbor" {
     list.at(1) is Some(Int(2))
     one: Result(Option((Loose, int)), cbor.Error) = cbor.first(&bytes)
     one == Ok(Some((Loose(7), bytes.len())))
+    source := testing.input(str.from(&bytes), chunk = 2)
+    mut items: cbor.Reader(Loose, testing.Input) = cbor.reader(&source)
+    items.next() == Some(Ok(Loose(7))) and items.next() == None
     wrong: Result(int, cbor.Error) = cbor.parse(&bytes)
     wrong is Err(error) and error.at == 0
     cbor.is_deterministic(&bytes)

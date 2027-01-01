@@ -1,15 +1,18 @@
 use read
+use scan
 use scanned
 use shown
 use std.date
 use std.encoding.hex
 use std.encoding.problem
 use std.encoding.record
+use std.io
 use std.lists
 use std.maps
 use std.package
 use std.strings
 use std.uuid
+use stream
 use value
 use write
 
@@ -45,12 +48,25 @@ pub print(T) := (value: &T) -> Result(List(u8), Error) {
 pub parse(T) := (src: &List(u8), depth: int = 128) -> Result(T, Error) { read.all(src, depth) }
 // The first item of `src` as a `T`, and how many bytes it took: for items that stand one behind the
 // other. None when `src` ends inside of it, so that one reads more and asks again. How much is kept
-// until then is for the caller to limit.
+// until then is for the caller to limit. It begins at the first byte each time, so for what arrives
+// in many pieces use `reader`.
 pub first(T) := (src: &List(u8), depth: int = 128) -> Result(Option((T, int)), Error) {
-    Some(end) := read.extent(src, depth)? else => return Ok(None)
+    mut scan := scan.Scan(depth)
+    found := scan.end(src, 0).map_err((fault) { fault.binary() })?
+    Some(end) := found else => return Ok(None)
     value: T = parse(&src.slice(0, end), depth)?
     Ok(Some((value, end)))
 }
+// Items one behind the other from a stream, each as a `T`, by `next`. Each byte is looked at once,
+// in whatever pieces it comes. `most` bounds the bytes of one item.
+pub reader(T, R: io.Reader) := (
+    from: &R
+    depth: int = 128
+    most: int = 16 * 1024 * 1024
+) -> Reader(T, R) {
+    stream.new(from, depth, most)
+}
+pub Reader := stream.Reader
 
 // Whether these bytes are one item as `print` writes it. False also for what is no CBOR. For a
 // protocol that wants it, where a second form of a signed message would be another message.

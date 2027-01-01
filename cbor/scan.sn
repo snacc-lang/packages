@@ -1,0 +1,93 @@
+use std.encoding.problem
+use wire
+
+// Where an item ends, found piece by piece: what has been looked at is not looked at again.
+
+// What is open: a list or a map that still needs `left` items, or until a break where that is -1.
+// `chunks` is the major type of a string of open length, whose parts are no items, else -1.
+Frame := (left: int, chunks: int = -1)
+
+// How far the item is looked at, and what is open there. `tags` stand in front of the next item.
+pub Scan := (depth: int, at: int = 0, open: List(Frame) = [], tags: int = 0) {
+    // The length of the item that begins at `from`, or None while `src` ends inside of it. Places
+    // in a fault count from the beginning of the item.
+    pub end := (&mut self, src: &List(u8), from: int) -> Result(Option(int), problem.Fault) {
+        while {
+            here := self.at
+            mut next := from + here
+            begun := wire.start(src, &mut next) is {
+                Ok(begun) => begun
+                Err(what) => {
+                    if wire.is_cut(&what) { return Ok(None) }
+                    return Err(problem.Fault.new(here, what))
+                }
+            }
+            (major, open) := (begun.major, begun.more == 31)
+            top := self.open.len() - 1
+            chunks := { top >= 0 => self.open[top].chunks, -1 }
+            closes := major == 7 and open
+            // Bytes of a string follow its start, and have to be there before it is passed.
+            if (major == 2 or major == 3) and not open {
+                if begun.n > u64(src.len() - next) { return Ok(None) }
+                next += int(begun.n)
+            }
+            if chunks >= 0 {
+                if not closes and (major != chunks or open) {
+                    return Err(problem.Fault.new(here, wire.bad(src[from + here])))
+                }
+                self.at = next - from
+                if not closes { continue }
+                _ = self.open.pop()
+                if self.closed() { break }
+                continue
+            }
+            self.at = next - from
+            if major == 6 {
+                self.tags += 1
+                if self.tags > self.depth - self.open.len() { return Err(self.deep()) }
+                continue
+            }
+            self.tags = 0
+            if closes {
+                if top < 0 or self.open[top].left >= 0 {
+                    what := problem.Expected("an item", "a break")
+                    return Err(problem.Fault.new(here, what))
+                }
+                _ = self.open.pop()
+            } else if (major == 2 or major == 3) and open {
+                self.open.push(Frame(-1, major))
+                continue
+            } else if major == 4 or major == 5 {
+                if self.open.len() >= self.depth { return Err(self.deep()) }
+                mut count := -1
+                if not open {
+                    // More than any input holds: it never ends.
+                    if begun.n > u64(int.max() / 2) { return Ok(None) }
+                    count = int(begun.n) * { major == 5 => 2, 1 }
+                }
+                if count != 0 {
+                    self.open.push(Frame(count))
+                    continue
+                }
+            }
+            if self.closed() { break }
+        }
+        size := self.at
+        self.at = 0
+        Ok(Some(size))
+    }
+    deep := (&self) -> problem.Fault {
+        problem.Fault.new(self.at, problem.TooDeep(self.depth))
+    }
+    // Counts one item, and gives whether that was the last of all.
+    closed := (&mut self) -> bool {
+        while self.open.len() > 0 {
+            top := self.open.len() - 1
+            if self.open[top].left < 0 { return False }
+            self.open[top].left -= 1
+            if self.open[top].left > 0 { return False }
+            _ = self.open.pop()
+        }
+        True
+    }
+}
