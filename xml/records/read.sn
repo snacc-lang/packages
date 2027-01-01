@@ -21,13 +21,14 @@ under := (step: &str, inner: &Fault) -> Fault {
 // Which attributes and elements of one element a field took.
 Taken := (attributes: List(bool), nodes: List(bool), text: bool = False)
 
-// `skips`: what the element has and the type does not name is left alone.
+// `skips`: the type around the element is marked `Ignored`, so one that holds a single value may
+// have attributes. A record says for itself what it leaves alone.
 pub value(T) := (of: &tree.Element, skips: bool = False) -> Result(T, Fault) {
     T is tree.Element => Ok(of.copy())
     T is Option(I) => Ok(Some(value(of, skips)?))
     if T is List(I) { @panic("a list is the field of a record: it has no element of its own") }
     @{ none: Option(T) = None, plan.is_scalar(&none) } => alone(of, skips)
-    compound(of, skips)
+    compound(of)
 }
 // An element that holds one value.
 alone(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
@@ -53,7 +54,7 @@ alone(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
     scalars.parse(&str.from(&text)).map_err((problem) { fault(of, problem) })
 }
 // A record, or one of several variants by the name of the element.
-compound(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
+compound(T) := (of: &tree.Element) -> Result(T, Fault) {
     if @(T.variants.len() == 0) { @panic("{T.name} has no XML form") }
     _ = @{ none: Option(T) = None, plan.checked(&none) }
     several := @(T.variants.len() > 1)
@@ -63,7 +64,7 @@ compound(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
         if several and of.name.local != written { continue }
         omits := @(T.attr() is Some(record.Ignored) or v.attr() is Some(record.Ignored))
         if @(v.fields.len() == 0) {
-            if not skips { nothing(of)? }
+            if not omits { nothing(of)? }
             return Ok(v.new(for _ in @v.fields { value(of)? }))
         }
         mut taken := Taken(
@@ -79,7 +80,7 @@ compound(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
             ignoring := @(T.attr() is Some(record.Ignored) or v.attr() is Some(record.Ignored))
             got := {
                 // One field without a name holds all of the element.
-                @(f.name == "") => whole(of, &mut taken, skips)
+                @(f.name == "") => whole(of, &mut taken, ignoring)
                 @(f.attr() is Some(plan.Place.Attr)) =>
                     attribute(of, &mut taken, &key, marked, f.default())
                 @(f.attr() is Some(plan.Place.Content)) => content(of, &mut taken, f.default())
@@ -89,7 +90,7 @@ compound(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
             }
             got?
         })
-        if not omits and not skips { leftovers(of, &taken)? }
+        if not omits { leftovers(of, &taken)? }
         return Ok(out)
     }
     names: &record.Tags(T) = &@record.Tags.new()

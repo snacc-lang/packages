@@ -64,6 +64,25 @@ test "what is left alone when the type says so" {
     got.title == "e"
 }
 
+Strict := (at: int)
+@xml.Ignored
+Outer := (inner: Strict, one: Option(Strict) = None)
+@xml.Ignored
+Quiet := Hush | Aloud(int)
+test "a type says it for itself and not for what is in it" {
+    got: Outer = xml.parse("<Outer b=\"1\"><x/><inner><at>2</at></inner></Outer>")?
+    got.inner.at == 2
+    deeper: Result(Outer, xml.Error) = xml.parse("<Outer><inner><at>2</at><x/></inner></Outer>")
+    why(deeper) == "Outer.inner: unexpected element `<x>`"
+    optional: Result(Outer, xml.Error) = xml.parse(
+        "<Outer><inner><at>2</at></inner><one y=\"1\"><at>2</at></one></Outer>"
+    )
+    why(optional) == "Outer.one: unexpected attribute `y`"
+    // A variant without fields too.
+    hush: Quiet = xml.parse("<Hush a=\"b\"/>")?
+    hush == Hush
+}
+
 @xml.Ns("urn:s")
 Envelope := (@xml.Ns("urn:b") body: Body)
 Body := (@xml.Place.Choice parts: List(Part))

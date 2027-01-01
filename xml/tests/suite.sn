@@ -172,7 +172,8 @@ element := (out: &mut List(u8), of: &xml.Element) {
         all.push((name = name, value = one.ns.copy()))
     }
     for one in &of.attributes { all.push((name = one.name.str(), value = one.value.copy())) }
-    for one in &all.sorted_on((one) { one.name.copy() }) {
+    all.sort_on((one) { one.name.copy() })
+    for one in &all {
         out.push_str(" {one.name}=\"")
         escaped(out, &one.value)
         out.push('"')

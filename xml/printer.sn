@@ -200,7 +200,8 @@ pub Printer := (
                 }
                 kept.push(one.copy())
             }
-            declared = kept.sorted_on((one) { one.prefix.copy() })
+            kept.sort_on((one) { one.prefix.copy() })
+            declared = kept
             // By namespace and then by name; what has no namespace comes first.
             values = values.sorted_on((one) { (one.called.ns.copy(), one.called.local.copy()) })
         }
@@ -329,7 +330,7 @@ pub Printer := (
         self.valid(text)?
         self.rooted => Err(self.wrong("a DOCTYPE stands in front of the root element"))
         bytes := text.bytes()
-        mut declarations := entities.Declarations(left = int.max())
+        mut declarations := entities.Declarations(added = entities.Budget(int.max()))
         not text.starts_with("<!DOCTYPE")
             or text.has("\r")
             or dtd.read(&bytes, 0, bytes.len(), &mut declarations) is Err(_) =>

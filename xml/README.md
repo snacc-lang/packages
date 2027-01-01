@@ -87,7 +87,7 @@ The tree has `attr(name, ns)`, `child(name, ns)`, `children(name, ns)`, `element
 - Values are numbers, `bool` (`true`, `false`, `1`, `0`), strings, `date.Date`, types marked with
   `record.Text`, and variants without fields. Infinity is `INF`.
 - The root is named like the type, or as its `@xml.Key` says.
-- What the type does not name is an error. `@xml.Ignored` in front of the type leaves it alone.
+- What the type does not name is an error. `@xml.Ignored` in front of the type leaves it alone, for that type only: a record inside of it is as strict as its own type says. Earlier versions left those alone too.
 - Errors say where, and the way there:
 
 ```test
@@ -110,7 +110,7 @@ Nothing outside of the document is ever loaded: no external DTD, no external ent
 |---|---|---|
 | `depth` | 128 | elements in each other |
 | `attributes` | 256 | of one tag, and namespace declarations in force |
-| `size` | 16 MiB | one piece of a stream, and an element read whole from it |
+| `size` | 16 MiB | one piece of a stream, and an element read whole from it. A text counts every byte read for it, empty CDATA sections too |
 | `expand` | 0 | what a DTD may add: entities, default attributes, changed values |
 
 A `<!DOCTYPE>` is read and checked. With `expand = 0` a document that needs it to mean what it says

@@ -96,6 +96,8 @@ test "what one piece of a stream may hold" {
         "<a>{"<![CDATA[xxxxxxxxxx]]>".repeat(20)}</a>"
         "<!DOCTYPE a [<!--{long}-->]><a/>"
         "<a>{long}"
+        // Sections that add nothing are read and kept all the same.
+        "<a>{"<![CDATA[]]>".repeat(20)}</a>"
     ] {
         streamed(&text, small) == "more than 100 bytes in one piece"
     }
@@ -138,4 +140,10 @@ test "line ends and places" {
     Err(error) := got else => panic("it was read")
     (error.line, error.column) == (2, 6)
     error.str() == "2:6: a: expected the name of an element, found `1`\n    é <1/>\n       ^"
+}
+test "a start tag does not copy what is declared for its element" {
+    // The most declarations that an element may have, which a copy would go through for each tag.
+    mut declared: List(str) = []
+    for i in 0..256 { declared.push("<!ATTLIST e a{i} CDATA #IMPLIED>") }
+    why("<!DOCTYPE a [{declared.join("")}]><a>{"<e/>".repeat(100_000)}</a>") == "it was read"
 }

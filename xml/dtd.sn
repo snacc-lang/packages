@@ -244,21 +244,19 @@ Cursor {
             }
             // The first declaration of a name holds.
             if not sure { continue }
-            all := declarations.lists.entry(element, [])
-            mut seen := False
-            for one in &all { if one.name == name { seen = True } }
-            if not seen and all.len() == declarations.most {
+            all := declarations.lists.entry(element, entities.Attributes())
+            if all.words.has(&name) { continue }
+            if all.words.len() == declarations.most {
                 return Err(errors.Bad(
                     self.at
                     errors.Problem.TooMany("declared attributes", declarations.most)
                 ))
             }
-            if not seen {
-                if words and default is Some(given) {
-                    default = Some(entities.single_spaced(&given))
-                }
-                all.push(entities.Declared(name, words, default))
+            if default is Some(given) {
+                value := { words => entities.single_spaced(&given), given.copy() }
+                all.defaults.push(entities.Declared(name.copy(), value))
             }
+            all.words.set(name, words)
         }
     }
     names := (&mut self, notations: bool) -> Result((), errors.Bad) {

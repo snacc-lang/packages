@@ -8,6 +8,7 @@ use records.read
 use scan
 use std.bytes
 use std.io
+use std.numbers
 use std.strings
 use tags
 use tree
@@ -66,7 +67,7 @@ pub of(R: io.Reader) := (from: &R, limits: Limits) -> Reader(R) {
         Some(from)
         window.Window()
         limits
-        entities.Declarations(limits.expand, limits.attributes)
+        entities.Declarations(entities.Budget(limits.expand), limits.attributes)
     )
 }
 // The reader of a text that is there as a whole.
@@ -74,7 +75,12 @@ pub over := (src: &str, limits: Limits) -> Reader(Nothing) {
     mut held := window.Window()
     held.push(&src.bytes())
     held.push(&[])
-    Reader(None, held, limits, entities.Declarations(limits.expand, limits.attributes))
+    Reader(
+        None
+        held
+        limits
+        entities.Declarations(entities.Budget(limits.expand), limits.attributes)
+    )
 }
 // What stands behind a text: no stream.
 pub Nothing := (none: ()) {
@@ -336,6 +342,7 @@ Reader(R: io.Reader) {
     }
     // Character data and CDATA sections up to the next other thing. `None` if all of it is empty.
     text := (&mut self) -> Result(Option(str), errors.Error) {
+        start := self.window.gone + self.window.at
         mut out: List(u8) = []
         while self.have(1)? {
             if self.window.held[self.window.at] != '<' {
@@ -367,7 +374,9 @@ Reader(R: io.Reader) {
             } else {
                 break
             }
-            if self.from is Some(_) and out.len() > self.limits.size {
+            // What was read is held until the text ends, whether or not it adds to it.
+            read := self.window.gone + self.window.at - start
+            if self.from is Some(_) and numbers.max(read, out.len()) > self.limits.size {
                 return Err(self.fail(errors.Problem.TooLong(self.limits.size)))
             }
         }

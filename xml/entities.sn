@@ -9,24 +9,35 @@ pub Entity := Text(str) | External | Unparsed
 
 // An attribute that the DTD says something about: whether its value is a list of words, whose
 // spaces count once, and what it is where a tag leaves it out.
-pub Declared := (name: str, words: bool, default: Option(str))
+pub Declared := (name: str, default: str)
 
-// What a document declares, and how much of that may still be applied.
-pub Declarations := (
-    // How many bytes the DTD may add to the document.
-    left: int = 0
-    // How many attributes one element can be given declarations for.
-    most: int = 256
-    entities: maps.Map(str, Entity) = maps.Map.new()
-    // The attributes of each element, by its name as written.
-    lists: maps.Map(str, List(Declared)) = maps.Map.new()
-) {
+// What one element has declared. A tag is completed from what it writes and from the defaults, so
+// that declarations which do nothing cost nothing.
+pub Attributes := (
+    // Whether the type of each is one of tokens.
+    words: maps.Map(str, bool) = maps.Map.new()
+    defaults: List(Declared) = []
+)
+
+// How many bytes the DTD may still add to the document.
+pub Budget := (left: int) {
     // Takes what the DTD adds from what it may add.
     pub spend := (&mut self, count: int, what: str) -> Result((), errors.Problem) {
         count > self.left => Err(errors.Problem.Unapplied(what))
         self.left -= count
         Ok(())
     }
+}
+
+// What a document declares, and how much of that may still be applied.
+pub Declarations := (
+    added: Budget = Budget(0)
+    // How many attributes one element can be given declarations for.
+    most: int = 256
+    entities: maps.Map(str, Entity) = maps.Map.new()
+    // The attributes of each element, by its name as written.
+    lists: maps.Map(str, Attributes) = maps.Map.new()
+) {
     // Appends what `&name;` stands for, in the content or, with `quoted`, in an attribute.
     pub put := (
         &mut self
@@ -48,7 +59,7 @@ pub Declarations := (
         }
         // An entity that holds itself would go on until nothing is left.
         deep == 16 => Err(errors.Problem.TooDeep(16))
-        self.spend(text.len() + 1, "declares an entity that the document uses")?
+        self.added.spend(text.len() + 1, "declares an entity that the document uses")?
         bytes := text.bytes()
         mut at := 0
         while at < bytes.len() {

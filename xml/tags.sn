@@ -16,32 +16,28 @@ pub completed := (
 ) -> Result((), errors.Bad) {
     declarations.lists.len() == 0 => Ok(())
     Some(found) := declarations.lists.get(&opening.name) else => return Ok(())
-    all := found.copy()
-    for one in &all {
-        mut there := False
-        for written in &mut opening.attributes {
-            if written.name != one.name { continue }
-            there = True
-            if not one.words { continue }
-            joined := entities.single_spaced(&written.value)
-            if joined != written.value {
-                if declarations.spend(1, "changes the spaces of an attribute") is Err(problem) {
-                    return Err(errors.Bad(written.at, problem))
-                }
-                written.value = joined
-            }
+    for written in &mut opening.attributes {
+        if found.words.get(&written.name) != Some(&True) { continue }
+        joined := entities.single_spaced(&written.value)
+        if joined == written.value { continue }
+        if declarations.added.spend(1, "changes the spaces of an attribute") is Err(problem) {
+            return Err(errors.Bad(written.at, problem))
         }
+        written.value = joined
+    }
+    for one in &found.defaults {
+        mut there := False
+        for written in &opening.attributes { if written.name == one.name { there = True } }
         if there { continue }
-        Some(default) := &one.default else => continue
-        cost := one.name.len() + default.len() + 1
-        if declarations.spend(cost, "gives an attribute by default") is Err(problem) {
+        cost := one.name.len() + one.default.len() + 1
+        if declarations.added.spend(cost, "gives an attribute by default") is Err(problem) {
             return Err(errors.Bad(at, problem))
         }
         if opening.attributes.len() == most {
             return Err(errors.Bad(at, errors.Problem.TooMany("attributes", most)))
         }
         colon := one.name.find(":")
-        opening.attributes.push(markup.Written(one.name.copy(), colon, default.copy(), at))
+        opening.attributes.push(markup.Written(one.name.copy(), colon, one.default.copy(), at))
     }
     Ok(())
 }
