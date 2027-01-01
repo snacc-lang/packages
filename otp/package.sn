@@ -106,6 +106,8 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
     pub verify_hotp := (&self, code: &str, counter: u64, window: int = 0) -> Option(u64) {
         mut found: u64 = 0
         for i in 0..window + 1 {
+            // The last number has none behind it to store, so it is never taken.
+            if u64(i) >= u64.max() - counter { break }
             next := counter + u64(i)
             same := constant.equal_bytes(&code.bytes(), &self.hotp(next).bytes())
             found = same.select(next + 1, found)
@@ -141,13 +143,26 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
 }
 // Which password a counter or a time asks for.
 pub Kind := Counter(u64) | Period(int)
+// The longest period, in seconds: a day.
+longest := 86_400
 // What an `otpauth://` address holds. Neither name can have a `:`, which divides them.
 pub Address := (key: Key, account: str, issuer: Option(str), kind: Kind) {
-    // The address with the secret in it, as a QR code carries it.
-    pub str := (&self) -> str {
+    // The address with the secret in it, as a QR code carries it. An error for what `parse` would
+    // not read back as it is: a `:` in a name, a blank in front of the account, or a period that is
+    // not from 1 second to a day of whole seconds.
+    pub print := (&self) -> Result(str, Problem) {
+        from := self.issuer.copy().or("")
+        self.account.has(":") or from.has(":") => Err(Colon)
+        self.account.starts_with(" ") => Err(Wrong("account"))
         (host, last) := self.kind is {
             Counter(n) => ("hotp", "counter={n}")
-            Period(n) => ("totp", "period={n / time.second}")
+            Period(n) => {
+                seconds := n / time.second
+                if n % time.second != 0 or seconds < 1 or seconds > longest {
+                    return Err(Wrong("period"))
+                }
+                ("totp", "period={seconds}")
+            }
         }
         secret := base32.print(self.key.secret.reveal(), padded = False)
         mut label := urls.escape(&self.account)
@@ -157,9 +172,11 @@ pub Address := (key: Key, account: str, issuer: Option(str), kind: Kind) {
             named = "&issuer={urls.escape(issuer)}"
         }
         rest := "&algorithm={self.key.algorithm}&digits={self.key.digits}&{last}"
-        "otpauth://{host}/{label}?secret={secret}{named}{rest}"
+        Ok("otpauth://{host}/{label}?secret={secret}{named}{rest}")
     }
 }
+// Those that are read. Others, such as `image`, say nothing here.
+parameters := ["secret", "issuer", "digits", "counter", "period", "algorithm"]
 // The name before a `:` is the issuer, unless the address says another one.
 pub parse := (text: &str) -> Result(Address, Problem) {
     Ok(url) := urls.parse(text) else => return Err(Other)
@@ -175,18 +192,24 @@ pub parse := (text: &str) -> Result(Address, Problem) {
     mut secret: Option(str) = None
     mut digits := 6
     mut algorithm := Algorithm.Sha1
-    mut counter: Option(int) = None
+    mut counter: Option(u64) = None
     mut period := 30
     // `+` is no blank here.
+    // No error quotes the address: any part of it can be the secret.
+    mut seen: List(str) = []
     for part in url.query().ok_or(Problem.Missing("secret"))?.split("&") {
-        (name, escaped) := part.cut("=").ok_or(Problem.Wrong(part))?
+        (name, escaped) := part.cut("=").ok_or(Problem.Wrong("query"))?
+        if not parameters.has(&name) { continue }
+        // Of two secrets, or two of anything, nobody knows which one is meant.
+        if seen.has(&name) { return Err(Wrong(name)) }
+        seen.push(name.copy())
         value := urls.unescape(&escaped).ok_or(Problem.Wrong(name))?
         number := int.parse(value).ok_or(Problem.Wrong(name))
         name is {
             "secret" => { secret = Some(value) }
             "issuer" => { issuer = Some(value) }
             "digits" => { digits = number? }
-            "counter" => { counter = Some(number?) }
+            "counter" => { counter = Some(u64.parse(value).ok_or(Problem.Wrong(name))?) }
             "period" => { period = number? }
             "algorithm" => {
                 algorithm = value.upper() is {
@@ -200,15 +223,13 @@ pub parse := (text: &str) -> Result(Address, Problem) {
         }
     }
     key := Key.parse(&secret.ok_or(Problem.Missing("secret"))?, digits, algorithm)?
-    period < 1 or period > 86_400 => Err(Wrong("period"))
+    period < 1 or period > longest => Err(Wrong("period"))
     name := account.trim_start(" ")
     name.has(":") or (issuer is Some(from) and from.has(":")) => Err(Colon)
     kind := url.host() is {
         Some("totp") => Kind.Period(period * time.second)
         Some("hotp") => {
-            from := counter.ok_or(Problem.Missing("counter"))?
-            from < 0 => return Err(Wrong("counter"))
-            Kind.Counter(u64(from))
+            Kind.Counter(counter.ok_or(Problem.Missing("counter"))?)
         }
         _ => return Err(Other)
     }
@@ -220,7 +241,7 @@ test "the second factor of a login" {
     now := 59 * time.second
     key.verify("287082", now) == Some(1) and "{key}" == "Key"
     address := Address(key, "ada", Some("shop"), Kind.Period(30 * time.second))
-    parse(&address.str()) is Ok(read) and read.account == "ada"
+    parse(&address.print()?) is Ok(read) and read.account == "ada"
 }
 test "the values of RFC 4226" {
     key := Key.new(&"12345678901234567890".bytes())
@@ -272,8 +293,8 @@ test "the address" {
     parse(text) is Ok(one)
         and one.account == "john@example.com"
         and one.issuer == Some("ACME Co")
-        and one.str() == text.replace("john@", "john%40")
-        and parse(&one.str()) is Ok(two)
+        and one.print() == Ok(text.replace("john@", "john%40"))
+        and parse(&one.print()?) is Ok(two)
         and two.key.hotp(7) == one.key.hotp(7)
     for (bad, why) in [
         ("https://totp/a?secret=MY", Problem.Other)
@@ -296,7 +317,7 @@ test "the address" {
 }
 test "an account keeps no blanks in front, so that it comes back" {
     one := parse("otpauth://totp/%20a?secret=MY&issuer=b")?
-    one.account == "a" and parse(&one.str()) is Ok(two) and two.str() == one.str()
+    one.account == "a" and parse(&one.print()?) is Ok(two) and two.print() == one.print()
 }
 test "a secret that does not show" {
     code := testing.secret(20, (secret) {
@@ -318,4 +339,47 @@ test "a new key, and one that was typed in" {
     Key.parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====") is Ok(_)
     for bad in ["", " ", "1", "ge!"] { Key.parse(bad) is Err(Base32) }
     Key.parse("MY", digits = 9) is Err(Digits)
+}
+test "an error never holds the secret" {
+    for text in [
+        "otpauth://totp/a?JBSWY3DPEHPK3PXP"
+        "otpauth://totp/a?secret=JBSWY3DP&EHPK3PXP"
+        "otpauth://totp/a?secret=JBSWY3DP&EHPK3PXP=%ZZ"
+    ] {
+        said := parse(text) is { Ok(_) => "", Err(why) => why.str() }
+        not said.has("EHPK")
+    }
+}
+test "a parameter is said once" {
+    for name in ["secret", "issuer", "digits", "counter", "period", "algorithm"] {
+        value := name is { "secret" | "issuer" => "MY", "algorithm" => "SHA1", _ => "6" }
+        text := "otpauth://totp/a?secret=MY&{name}={value}&{name}={value}"
+        parse(text) is Err(said) and said == .Wrong(name.copy())
+    }
+    parse("otpauth://totp/a?secret=MY&image=a&image=b") is Ok(_)
+}
+test "the last counters there are" {
+    key := Key.new(&"secret".bytes())
+    last := u64.max() - 1
+    key.verify_hotp(&key.hotp(last), last, window = 5) == Some(u64.max())
+    key.verify_hotp("000000x", u64.max(), window = 5) == None
+    text := "otpauth://hotp/a?secret=MY&counter={u64.max()}"
+    parse(text) is Ok(read) and read.kind == .Counter(u64.max())
+}
+test "what would be read back as something else is not printed" {
+    key := Key.new(&"secret".bytes())
+    minute := Kind.Period(time.minute)
+    for (account, issuer, kind, why) in [
+        ("acme:bob", None, minute.copy(), Problem.Colon)
+        ("bob", Some("a:b"), minute.copy(), Colon)
+        (" bob", None, minute.copy(), Wrong("account"))
+        ("bob", None, Kind.Period(0), Wrong("period"))
+        ("bob", None, Kind.Period(1500 * time.millisecond), Wrong("period"))
+        ("bob", None, Kind.Period(25 * time.hour), Wrong("period"))
+    ] {
+        Address(Key.new(&"secret".bytes()), account, issuer, kind).print() == Err(why)
+    }
+    address := Address(key, "bob", Some("shop"), minute)
+    shown := "{address}"
+    not shown.has(&base32.print(&"secret".bytes(), padded = False))
 }

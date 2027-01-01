@@ -23,10 +23,11 @@ right := (sys: &System, key: &otp.Key, code: str) -> Option(int) {
 | `key.totp(now)`, `key.hotp(counter)` | the password of a time, or of a counter |
 | `key.verify(&code, now, window = 1)` | `Option(int)`, the period whose code it is, of so many before and behind |
 | `key.verify_hotp(&code, counter, window = 0)` | `Option(u64)`, the counter to store for the next time |
-| `otp.parse(&text)`, `address.str()` | an `Address` with `key`, `account`, `issuer` and `kind`, from what a QR code holds, and back |
+| `otp.parse(&text)`, `address.print()` | `Result` of an `Address` with `key`, `account`, `issuer` and `kind`, from what a QR code holds, and back |
 
 - **Store what `verify` gives and refuse it the next time**, or a code that somebody saw works twice.
-- Codes are compared in constant time. The secret is wiped when the key goes, and no text shows it.
+- Codes are compared in constant time. The secret is wiped when the key goes. No error holds it, and only `print` writes it out.
+- Neither the account nor the issuer can have a `:`, which divides them: `print` gives an error. Earlier versions wrote it with `str`, which is gone.
 
 Every name, in one test:
 
@@ -43,7 +44,7 @@ test "otp" {
     otp.Key.parse("MZXW 6YTB") == Ok(otp.Key.new(&"fooba".bytes()))
     kind := otp.Kind.Period(30 * time.second)
     address := otp.Address(key, "ada", Some("shop"), kind)
-    otp.parse(&address.str()) is Ok(read) and read.key == address.key and read.account == "ada"
+    otp.parse(&address.print()?) is Ok(read) and read.key == address.key and read.account == "ada"
 }
 ```
 
