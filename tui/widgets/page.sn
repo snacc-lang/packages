@@ -85,9 +85,13 @@ pub Page := (
     }
     rows := (&self, line: &str) -> int {
         // No character has more cells than bytes, but for a tab.
-        not self.wrap or self.width == 0 => 1
-        line.len() <= self.width and not line.has("\t") => 1
-        self.wrapped(line).len()
+        is_one := not line.has("\n")
+            and (
+                not self.wrap
+                    or self.width == 0
+                    or (line.len() <= self.width and not line.has("\t"))
+            )
+        { is_one => 1, self.wrapped(line).len() }
     }
 }
 
@@ -118,4 +122,20 @@ test "a page that is not wrapped has a row for each line" {
     mut one := Frame.new(8, 2)
     page.draw(&mut one, &one.area(), &mut at)
     one.str() == "line 500\nline 501"
+}
+test "a line with line breaks has a row for each" {
+    for wrap in [True, False] {
+        mut page := Page.new(wrap = wrap)
+        mut one := Frame.new(9, 2)
+        mut at := scroll.Scroll()
+        // Before the first picture and after it.
+        page.push("one\ntwo")
+        page.draw(&mut one, &one.area(), &mut at)
+        page.push("3\n4")
+        page.len() == 2 and page.height() == 4 and page.row(1) == 2
+        at.move(99, page.height())
+        mut last := Frame.new(9, 2)
+        page.draw(&mut last, &last.area(), &mut at)
+        last.str() == "3\n4"
+    }
 }
