@@ -73,12 +73,12 @@ name := (code: int) -> str {
 pub(engine) of := (db: handles.Conn, sql: &str) -> Error {
     code := int(linked.errcode(db))
     at := int(linked.error_offset(db))
-    message := c.read_str(linked.errmsg(db))
+    message := c.Text.read(linked.errmsg(db))
     Sql(code, message, sql.copy(), { at < 0 or sql == "" => None, Some(at) })
 }
 // For a call that only gave its code.
 pub(engine) plain := (code: int) -> Error {
-    Sql(code, c.read_str(linked.errstr(i32(code))), "", None)
+    Sql(code, c.Text.read(linked.errstr(i32(code))), "", None)
 }
 
 test "SQLite's errors have its code, its words and the place" {

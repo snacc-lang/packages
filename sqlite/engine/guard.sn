@@ -27,12 +27,12 @@ judge := (
     // file stay: "" is what `VACUUM` uses. A name that is no literal comes as null.
     if what == attach {
         if first.is_null() { return i32(deny) }
-        name := c.read_str(first)
+        name := c.Text.read(first)
         return { name == "" or name == ":memory:" => i32(0), i32(deny) }
     }
     // These two say where SQLite puts files.
     if what == pragma and not first.is_null() {
-        name := c.read_str(first).lower()
+        name := c.Text.read(first).lower()
         if name == "temp_store_directory" or name == "data_store_directory" { return i32(deny) }
     }
     i32(0)

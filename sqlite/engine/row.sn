@@ -36,7 +36,7 @@ pub(engine) column := (stmt: handles.Stmt, i: int) -> value.Value {
 names := (stmt: handles.Stmt) -> List(str) {
     mut out: List(str) = []
     for i in 0..int(linked.columns(stmt)) {
-        out.push(c.read_str(linked.column(stmt, i32(i))))
+        out.push(c.Text.read(linked.column(stmt, i32(i))))
     }
     out
 }
@@ -109,7 +109,7 @@ read(T) := (stmt: handles.Stmt, i: int, sql: &str) -> Result(T, errors.Error) {
     T is f64 and linked.column_type(stmt, at) == 2 => Ok(linked.column_real(stmt, at))
     T is int and linked.column_type(stmt, at) == 1 => Ok(linked.column_int(stmt, at))
     column(stmt, i).take().map_err((why) {
-        name := c.read_str(linked.column(stmt, i32(i)))
+        name := c.Text.read(linked.column(stmt, i32(i)))
         errors.Column("column `{name}`: {why}", sql.copy())
     })
 }

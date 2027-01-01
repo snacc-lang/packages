@@ -82,7 +82,7 @@ pub(engine) all(P) := (stmt: handles.Stmt, params: &P, sql: &str) -> Result((), 
                     why := "parameter {i} is a `?`, and {P.name} gives values by name"
                     return Err(errors.Parameter(why, sql.copy()))
                 }
-                word := c.read_str(full)
+                word := c.Text.read(full)
                 name := word.slice(1, word.len())
                 mut found := False
                 mut n := 0

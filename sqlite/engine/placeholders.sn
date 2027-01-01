@@ -95,7 +95,7 @@ test "the parameters that are found in a text are those that SQLite finds" {
                 full := linked.parameter(stmt, i32(i))
                 theirs.push({
                     full.is_null() => None
-                    word := c.read_str(full)
+                    word := c.Text.read(full)
                     word.starts_with("?") => None
                     Some(word.slice(1, word.len()))
                 })
