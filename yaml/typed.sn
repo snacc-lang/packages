@@ -27,8 +27,7 @@ pub read(T) := (
         return Ok(out)
     }
     T is values.Value => values.read(all, at, trail)
-    node.tag is Some(tag) and not values.known(tag) =>
-        Err(fault.Fault.new(node.start, fault.UnknownTag(tag.copy())))
+    known(node)?
     T is Rc(I) => Ok(Rc(read(all, at, trail)?))
     if T is Option(Option(_)) { @panic("Option(Option(T)) has no YAML form") }
     if T is Option(I) {
@@ -40,6 +39,12 @@ pub read(T) := (
     got: Result(T, fault.Fault) = content(all, at, trail)
     trail.leave()
     got
+}
+// Nothing drops a tag without saying so.
+known := (node: &nodes.Node) -> Result((), fault.Fault) {
+    node.tag is Some(tag) and not values.known(tag) =>
+        Err(fault.Fault.new(node.start, fault.UnknownTag(tag.copy())))
+    Ok(())
 }
 content(T) := (
     all: &List(nodes.Node)
@@ -169,6 +174,7 @@ step := (all: &List(nodes.Node), at: int) -> str {
 }
 // The text of a scalar that is a string.
 string := (node: &nodes.Node) -> Result(Result(str, ()), fault.Fault) {
+    known(node)?
     Scalar(text, _) := &node.kind else => return Ok(Err(()))
     values.kind(node)? is Text => Ok(Ok(text))
     Ok(Err(()))
@@ -233,14 +239,22 @@ fields(T) := (
         form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
         shape: &record.Shape(T) = &@record.Shape.of(v.name)
         bare := @(v.fields.len() == 0)
-        target := walk.follow(all, at)
-        node := &all[target]
+        // The fields behind an alias are read as far as it is followed.
+        if not form.alone and all[at].kind is Alias(_, to) {
+            trail.aliased += 1
+            trail.enter(all[to].start)?
+            out: T = fields(all, to, trail, tag)?
+            trail.leave()
+            trail.aliased -= 1
+            return Ok(out)
+        }
+        node := &all[at]
         // The keys of a mapping by name, and the items of a list.
         mut members: maps.Map(str, walk.Pair) = maps.Map.new()
         mut items: List(int) = []
         if form.named {
             if not (node.kind is Mapping(_, _)) { return Err(expected(node, "a mapping")) }
-            for pair in &trail.pairs(all, target)? {
+            for pair in &trail.pairs(all, at)? {
                 key := walk.follow(all, pair.key)
                 Ok(name) := string(&all[key])? else =>
                     return Err(expected(&all[key], "a name as the key"))

@@ -87,13 +87,31 @@ pub spelled := (text: &str) -> str {
     }
     str.from(&out)
 }
-// What makes two scalars the same key: the kind and the value.
+// Whether a tag leaves the text to say what it is.
+pub silent := (tag: &str) -> bool {
+    Some(name) := tag.strip_prefix(nodes.standard) else => return False
+    name == "int"
+        or name == "float"
+        or name == "bool"
+        or name == "null"
+        or name == "seq"
+        or name == "map"
+}
+// What makes two scalars the same key: the kind and the value, as they are read.
 pub identity := (text: &str, style: nodes.Style, tag: &Option(str)) -> str {
-    if tag is Some(name) and name != "!" {
-        if name != "{nodes.standard}str" { return "!{name} {said(text, &resolve(text))}" }
-        return "s{text}"
+    plain := style is Plain
+    if tag is Some(name) {
+        name == "!" or name == "{nodes.standard}str" => return "s{text}"
+        // `!!int "1"` is the number.
+        if silent(name) and not (name.ends_with("seq") or name.ends_with("map")) {
+            return said(text, &resolve(text))
+        }
+        if not silent(name) {
+            core: Core = { plain => resolve(text), .Text }
+            return "!{name} {said(text, &core)}"
+        }
     }
-    tag is Some(_) or not (style is Plain) => "s{text}"
+    not plain => "s{text}"
     said(text, &resolve(text))
 }
 said := (text: &str, core: &Core) -> str {

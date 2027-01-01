@@ -1,0 +1,42 @@
+use std.maps
+use std.strings
+use yaml
+
+// Texts that are made to cost much, or to say two things.
+
+Tree := Leaf | Fork(kids: List(Tree))
+Rec := (a: int)
+
+why(T) := (got: Result(T, yaml.Error)) -> str {
+    got is { Ok(_) => "it was read", Err(error) => error.problem.str() }
+}
+
+test "an alias as the fields of a variant counts" {
+    mut text := "Fork:\n  kids:\n  - Fork: &m0\n      kids: [Leaf, Leaf]\n"
+    for i in 1..14 {
+        twice := "\{Fork: *m{i - 1}\}"
+        text = "{text}  - Fork: &m{i}\n      kids: [{twice}, {twice}]\n"
+    }
+    got: Result(Tree, yaml.Error) = yaml.parse(&text, aliases = 100)
+    why(got).starts_with("aliases give more than 100 nodes")
+}
+test "a long chain of aliases as a key" {
+    mut parts := ["- &a0 [x]\n"]
+    for i in 1..2_000_000 { parts.push("- &a{i} [*a{i - 1}]\n") }
+    parts.push("- \{? *a1999999 : 1, ? [y] : 2\}\n")
+    got: Result(yaml.Value, yaml.Error) = yaml.parse(&parts.join(""))
+    why(got) == "nesting deeper than 128"
+}
+test "a key twice is refused, however it is written" {
+    twice := "duplicate member a"
+    record: Result(Rec, yaml.Error) = yaml.parse("a: 1\n!!str a: 2\n")
+    why(record) == twice
+    tagged: Result(Rec, yaml.Error) = yaml.parse("a: 1\n!x a: 2\n")
+    why(tagged).starts_with("unknown tag `!x`")
+    numbers: Result(maps.Map(int, str), yaml.Error) = yaml.parse("1: a\n!!int 1: b\n")
+    why(numbers) == "duplicate member 1"
+    value: Result(yaml.Value, yaml.Error) = yaml.parse("1: a\n!!int 1: b\n")
+    why(value) == "duplicate member 1"
+    lists: Result(yaml.Value, yaml.Error) = yaml.parse("[1]: a\n!!seq [1]: b\n")
+    why(lists).starts_with("expected keys that differ")
+}

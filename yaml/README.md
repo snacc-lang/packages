@@ -57,9 +57,9 @@ A plain scalar is read by the core schema of 1.2: `null`, `true`, `false`, numbe
 
 ## What is refused
 
-- Two keys that are the same: `1` and `0x1` are, `1` and `"1"` are not.
+- Two keys that are the same: `1`, `0x1` and `!!int 1` are, as are `a` and `!!str a`; `1` and `"1"` are not. Earlier versions took some of these.
 - Nesting deeper than `depth`.
-- More than `aliases` nodes reached through aliases, which stops a text that names billions of nodes in a few lines. A text of a scalar counts as one more node for each KiB.
+- More than `aliases` nodes reached through aliases, which stops a text that names billions of nodes in a few lines. A text of a scalar counts as one more node for each KiB. The fields of a variant behind an alias count too.
 - An alias inside of what it names, since no value of a type holds itself.
 - A tag that the core schema does not have, when a type is read. `yaml.Value` keeps it as `Tagged`. Nothing drops a tag without saying so.
 - Comments are read and not kept, except by `set`, `insert` and `remove`.

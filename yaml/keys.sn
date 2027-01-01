@@ -16,40 +16,71 @@ pub Numbers := (classes: maps.Set(str), known: maps.Map(int, int))
 
 Numbers {
     pub new := () -> Numbers { Numbers(maps.Set.new(), maps.Map.new()) }
+    // Aliases can stand in a chain as long as the text, so the nodes wait in a list and not on the
+    // stack.
     pub of := (&mut self, all: &List(nodes.Node), at: int) -> int {
-        node := &all[at]
-        node.kind is Alias(_, to) => self.of(all, to)
+        mut todo := [at]
+        while todo.len() > 0 {
+            next := todo[todo.len() - 1]
+            before := todo.len()
+            if not self.known.has(&next) {
+                for part in &parts(all, next) {
+                    if not self.known.has(part) { todo.push(part) }
+                }
+                if todo.len() > before { continue }
+                class := self.class(all, next)
+                self.known.set(next, class)
+            }
+            _ = todo.pop()
+        }
+        self.number(at)
+    }
+    number := (&self, at: int) -> int {
         self.known.get(&at) is Some(class) => class
+        panic("a node is numbered behind its parts")
+    }
+    // Of a node whose parts have numbers.
+    class := (&mut self, all: &List(nodes.Node), at: int) -> int {
+        node := &all[at]
+        node.kind is Alias(_, to) => self.number(to)
+        // A tag that says nothing new makes no other key.
         tag := node.tag.copy().or("")
+        said := { schema.silent(&tag) => "", tag }
         shape := {
             node.kind is {
                 Scalar(text, style) => "v{schema.identity(text, style, &node.tag)}"
                 Sequence(items, _) => {
                     mut out: List(str) = []
-                    for item in items { out.push("{self.of(all, item)}") }
-                    "[{tag} {out.join(",")}"
+                    for item in items { out.push("{self.number(item)}") }
+                    "[{said} {out.join(",")}"
                 }
                 Mapping(items, _) => {
                     mut pairs: maps.Map(int, int) = maps.Map.new()
                     for i in 0..items.len() / 2 {
-                        key := self.of(all, items[i * 2])
-                        pairs.set(key, self.of(all, items[i * 2 + 1]))
+                        key := self.number(items[i * 2])
+                        pairs.set(key, self.number(items[i * 2 + 1]))
                     }
-                    mut order := pairs.keys().copy()
-                    order = ordered(order)
                     mut out: List(str) = []
-                    for key in &order { out.push("{key}:{pairs.get(key).or(&0)}") }
-                    "\{{tag} {out.join(",")}"
+                    for key in &pairs.keys().sorted() {
+                        out.push("{key}:{pairs.get(key).or(&0)}")
+                    }
+                    "\{{said} {out.join(",")}"
                 }
                 Alias(_, _) => ""
             }
         }
-        class := self.classes.intern(shape)
-        self.known.set(at, class)
-        class
+        self.classes.intern(shape)
     }
 }
-ordered := (all: List(int)) -> List(int) { all.sorted() }
+// The nodes that a node is made of.
+parts := (all: &List(nodes.Node), at: int) -> List(int) {
+    all[at].kind is {
+        Sequence(items, _) => items.copy()
+        Mapping(items, _) => items.copy()
+        Alias(_, to) => [to]
+        Scalar(_, _) => []
+    }
+}
 // A mapping with so few keys is compared pair by pair.
 few := 12
 // Whether all keys are plain words or quoted, no two of them alike: what most mappings are, and
