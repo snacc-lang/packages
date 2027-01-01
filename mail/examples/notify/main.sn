@@ -1,0 +1,45 @@
+use mail
+use std.crypto.x509
+use std.process
+use std.strings
+use std.testing
+
+// Mails one line, such as that a job failed:
+//
+//     export MAIL_SERVER='smtps://ann%40gmail.com:abcdefghijklmnop@smtp.gmail.com'
+//     export MAIL_FROM=ann@gmail.com MAIL_TO=ann@example.org
+//     ./job || snacc run . -- the job failed
+//
+// For a Postfix on the same machine MAIL_SERVER is `smtp://localhost?tls=off`.
+
+// The value of a variable, or what to set.
+need(E: process.Env) := (env: &E, name: str, such: str) -> Result(str) {
+    env.get(name).ok_or("set {name}, such as {such}")
+}
+line(E: process.Env) := (env: &E, words: &List(str)) -> Result(mail.Message) {
+    words.len() == 0 => Err("say what happened: notify the job failed")
+    Ok(mail.Message(
+        mail.Address.parse(&need(env, "MAIL_FROM", "ann@example.org")?)?
+        to = mail.Address.parse_all(&need(env, "MAIL_TO", "ann@example.org, bob@example.org")?)?
+        subject = words.join(" ")
+    ))
+}
+main := (sys: System) -> Result {
+    it := line(&sys.env, &sys.args())?
+    address := need(&sys.env, "MAIL_SERVER", "smtps://user:password@mail.example.org")?
+    roots := x509.Roots.system(&sys.fs)?
+    client := mail.Client(&sys.net, &sys.random, &sys.clock, roots = Some(&roots))
+    mut server := client.connect(address)?
+    receipt := server.send!(&it.outgoing(&sys.random, &sys.clock)?)?
+    sys.stdout.print("sent: {receipt.reply}")
+    server.close()?
+    Ok(())
+}
+
+test "a line" {
+    env := testing.env([("MAIL_FROM", "a@b.org"), ("MAIL_TO", "c@d.org, e@f.org")])
+    it := line(&env, &["the", "job", "failed"])?
+    it.subject == "the job failed" and it.to.len() == 2
+    line(&env, &[]) is Err(_)
+    line(&testing.env([]), &["x"]) is Err(why) and "{why}".has("set MAIL_FROM")
+}

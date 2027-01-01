@@ -11,7 +11,6 @@ pub Piece := (token: Token, from: int, to: int, spaced: bool, closed: bool = Tru
 }
 
 specials := "()<>[]:;@\\,\""
-is_blank := (c: u8) -> bool { c == ' ' or c == '\t' or c == '\r' or c == '\n' }
 is_atom := (c: u8) -> bool { c > ' ' and c != 127 and not c.is_in(specials) }
 
 // All of them. Nothing is refused: what fits nowhere is a sign.
@@ -22,7 +21,7 @@ pub pieces := (src: &str) -> List(Piece) {
     while at < src.len() {
         from := at
         c := src[at]
-        if is_blank(c) {
+        if c.is_space() {
             at += 1
             spaced = True
             continue

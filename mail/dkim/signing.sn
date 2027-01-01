@@ -5,6 +5,7 @@ use dkim
 use message
 use outgoing
 use std.crypto.ed25519
+use std.crypto.sha2
 use std.encoding.base64
 use std.strings
 use std.testing
@@ -86,6 +87,36 @@ test "a signature that cannot be read" {
     why("a=ed25519-sha256", "a=rsa-sha1").has("`rsa-sha1` is not known")
     why("c=relaxed/relaxed", "c=relaxed/other").has("`other`")
     why("t=1528637909;", "t=1; t=2;").has("DKIM-Signature")
+}
+// A message of `head` and a small text, whose signature has these `names` and `more` tags.
+by_hand := (names: str, told: str, head: str, more: str = "") -> List(u8) {
+    seed := base64.parse("nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A=").expect("base64")
+    key := ed25519.PrivateKey.from(&seed).expect("a key")
+    hash := base64.print(&sha2.sha256(&"x\r\n".bytes()).bytes())
+    line :=
+        "v=1; a=ed25519-sha256; c=relaxed/relaxed; d=a.org; s=one; h={names}; bh={hash};{more} b="
+    bytes := "{told}dkim-signature:{line}".bytes()
+    proof := base64.print(&key.sign(&sha2.sha256(&bytes).bytes()).bytes())
+    "DKIM-Signature: {line}{proof}\r\n{head}\r\nx\r\n".bytes()
+}
+test "what was added to a message that is signed once" {
+    head := "From: ann@a.org\r\nSubject: hi\r\n"
+    told := "from:ann@a.org\r\nsubject:hi\r\n"
+    check := (names: str, front: str) -> Result((), dkim.SignatureError) {
+        bytes := by_hand(names, told.copy(), "{front}{head}")
+        all := dkim.signatures(&bytes)
+        all[0].copy()?.check(&bytes, &record, now)
+    }
+    check("from:subject", "") == Ok(())
+    // The lowest `From` is the one that was signed, and the first is the one that is read.
+    check("from:subject", "From: eve@a.org\r\n") == Err(dkim.SignatureError.From(2))
+    check("From:Subject", "Subject: pay\r\n") == Err(dkim.SignatureError.Twice("Subject"))
+    check("from:subject:subject", "Subject: pay\r\n") == Err(dkim.SignatureError.Headers)
+    // What is not signed is for the caller to see.
+    bytes := by_hand("From:subject", told.copy(), "To: eve@b.org\r\n{head}")
+    one := dkim.signatures(&bytes)[0].copy()?
+    one.check(&bytes, &record, now) == Ok(())
+    one.covers("FROM") and one.covers("Subject") and not one.covers("To")
 }
 signer := () -> Option(dkim.Signer) {
     seed := base64.parse("nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A=").ok()?

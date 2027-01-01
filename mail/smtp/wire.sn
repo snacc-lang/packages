@@ -6,7 +6,9 @@ use smtp.reply
 use std.crypto.tls
 use std.io
 use std.lists
+use std.numbers
 use std.strings
+use std.time
 
 // Bytes to a server and answers from it. Once both sides are apart the connection is of no use,
 // and says so.
@@ -28,31 +30,45 @@ pub Link(S: tls.Transport) := Plain(S) | Secure(tls.Stream(S)) {
 }
 // More than any server says at once.
 most := 100_000
+// What stands in place of an answer that has the login in it, as some servers repeat a line that
+// they do not know.
+hidden := "(it has the login in it, and is not shown)"
 
-pub Wire(S: tls.Transport) := (
+pub Wire(S: tls.Transport, C: time.Clock) := (
     below: Link(S)
+    clock: &C
+    // How long a whole answer may take, so that one byte at a time does not go on for ever.
     timeout: int
+    // When all of what goes on now has to be over, on the steady clock.
+    priv end: int = int.max()
     priv inbox: List(u8) = []
     priv at: int = 0
     priv broken: Option(str) = None
+    priv secrets: List(str) = []
 ) {
-    pub new := (below: Link(S), timeout: int) -> Result(Wire(S), SendError) {
-        mut out := Wire(below, timeout)
-        out.wait!(timeout)?
-        Ok(out)
+    pub new := (below: Link(S), clock: &C, timeout: int) -> Wire(S, C) {
+        Wire(below, clock, timeout)
     }
     pub is_secure := (&self) -> bool { self.below is Secure(_) }
     pub is_broken := (&self) -> bool { self.broken is Some(_) }
     pub spoil! := (&mut self, why: str) { if self.broken is None { self.broken = Some(why) } }
     // Whether the server said more than it was asked.
     pub has_some := (&self) -> bool { self.at < self.inbox.len() }
-    pub wait! := (&mut self, time: int) -> Result((), SendError) {
-        self.below.set_timeout(Some(time), Some(self.timeout)) is Err(why) =>
-            Err(self.failed!(why, "a timeout"))
-        Ok(())
+    // From now on, and for so long at most.
+    pub begin! := (&mut self, total: int) { self.end = self.after(total) }
+    // No text shows an answer that has one of these in it.
+    pub hide! := (&mut self, secrets: List(str)) { self.secrets = secrets }
+    pub has_secret := (&self, text: &str) -> bool { self.secrets.any((one) { text.has(one) }) }
+    after := (&self, time: int) -> int { numbers.add(self.clock.steady(), time).or(int.max()) }
+    // Before each wait: it ends at `end`, or when all has to be over.
+    hold := (&self, end: int) -> Result((), io.Error) {
+        left := numbers.min(end, self.end) - self.clock.steady()
+        left <= 0 => Err(io.Error("the server", io.TimedOut))
+        self.below.set_timeout(Some(left), Some(left))
     }
     pub send! := (&mut self, bytes: &List(u8), step: &str) -> Result((), SendError) {
         self.broken is Some(why) => Err(Broken(why))
+        self.hold(self.after(self.timeout)) is Err(why) => Err(self.failed!(why, step))
         self.below.write(bytes) is Err(why) => Err(self.failed!(why, step))
         Ok(())
     }
@@ -68,28 +84,35 @@ pub Wire(S: tls.Transport) := (
         self.spoil!(why.copy())
         Protocol(why)
     }
-    // The next answer. One of 421 is the last: the server hangs up.
     pub reply! := (&mut self, step: &str) -> Result(reply.Reply, SendError) {
+        self.answer!(step, self.timeout)
+    }
+    // The next answer, all of it within `time`. One of 421 is the last: the server hangs up.
+    pub answer! := (&mut self, step: &str, time: int) -> Result(reply.Reply, SendError) {
+        end := self.after(time)
         mut all: List(str) = []
         mut code := 0
         mut size := 0
         while {
-            text := self.line!(most - size, step)?
+            text := self.line!(most - size, step, end)?
             size += text.len() + 1
-            Some((one, more, rest)) := reply.line(&text) else =>
-                return Err(self.refuse!("it said `{problem.shown(&text)}` after {step}"))
+            is_secret := self.has_secret(&text)
+            Some((one, more, rest)) := reply.line(&text) else => {
+                said := { is_secret => hidden, problem.shown(&text) }
+                return Err(self.refuse!("it said `{said}` after {step}"))
+            }
             if all.len() > 0 and one != code {
                 return Err(self.refuse!("one answer has the codes {code} and {one}"))
             }
             code = one
-            all.push!(rest)
+            all.push!({ is_secret => hidden, rest })
             if not more { break }
         }
         out := reply.joined(code, &all)
         if code == 421 { self.spoil!("the server said {out}") }
         Ok(out)
     }
-    line! := (&mut self, room: int, step: &str) -> Result(str, SendError) {
+    line! := (&mut self, room: int, step: &str, end: int) -> Result(str, SendError) {
         self.broken is Some(why) => Err(Broken(why))
         mut from := self.at
         while {
@@ -106,6 +129,7 @@ pub Wire(S: tls.Transport) := (
                 }
                 return Ok(text.strip_suffix("\r").or(&text).copy())
             }
+            if self.hold(end) is Err(why) { return Err(self.failed!(why, step)) }
             self.below.read(4096) is {
                 Err(why) => return Err(self.failed!(why, step))
                 Ok(got) => {
@@ -121,7 +145,7 @@ pub Wire(S: tls.Transport) := (
     }
     // The stream alone, to encrypt it.
     pub stream := (self) -> Link(S) {
-        Wire(below, _, _, _, _) := self
+        Wire(below = below, ..) := self
         below
     }
 }

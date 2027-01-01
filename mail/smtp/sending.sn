@@ -143,7 +143,8 @@ test "some who get it are refused" {
         mut wire := one
         wire.send!(&letter(to.copy(), "one"), partial = True)
     })
-    none is Err(why) and why.is_temporary() and why is Recipients(each) and each.len() == 3
+    // One of them is refused for good, so the same message never goes out.
+    none is Err(why) and not why.is_temporary() and why is Recipients(each) and each.len() == 3
     not heard.has("DATA")
 }
 test "a server that says no, or hangs up" {
@@ -151,6 +152,8 @@ test "a server that says no, or hangs up" {
         (said, _) := sent(fake.Server(says = [(line, answer)]), at(.Off))
         said
     }
+    said("QUIT", "") == "250 2.0.0 fine"
+        and said("QUIT", "500 no") == "the server refused QUIT: 500 no"
     said("(connect)", "554 go away") == "the server refused the connection: 554 go away"
     said("MAIL", "451 4.3.0 later") == "the server refused MAIL: 451 4.3.0 later"
     said("DATA", "554 5.5.1 no") == "the server refused DATA: 554 5.5.1 no"
@@ -204,6 +207,109 @@ test "dots, and a text of many pieces" {
 test "a slow server" {
     mut to := at(.Off)
     to.timeout = time.second
-    (said, _) := sent(fake.Server(says = [("(connect)", "...")]), to)
-    said == "no answer to the connection came in time"
+    (said, _) := sent(fake.Server(says = [("(connect)", "...")]), to.copy())
+    said.starts_with("the server says nothing") and said.has("smtps://")
+    // Each byte is in time, and the answer is not.
+    (drops, _) := sent(fake.Server(drip = time.second / 2), to)
+    drops == "no answer to the connection came in time"
+}
+test "a server that is never late and never done" {
+    mut to := at(.Off)
+    to.total = 10 * time.minute
+    many := List.generate(100, (i) { "{i}@b.org" })
+    sent_to := (all: List(str), text: str) -> str {
+        (out, _) := fake.Server(can = ["X"], rest = 10 * time.second).with(to.copy(), (one) {
+            mut wire := one
+            wire.send!(&letter(all.copy(), text))
+        })
+        out is { Ok(_) => "sent", Err(why) => why.str() }
+    }
+    sent_to(["a@b"], "hi") == "sent"
+    sent_to(many, "hi").has("came in time")
+}
+test "an answer that repeats the login" {
+    way := (can: str, says: List((str, str))) -> str {
+        login := { can == "XOAUTH2" => options.Login.Token("ann", "s3cret"), ann }
+        (said, _) := sent(
+            fake.Server(tls = .Implicit, can = ["AUTH {can}"], says = says, lock = "")
+            at(.Implicit, Some(login))
+        )
+        said
+    }
+    proof := base64.print(&"\x00ann\x00s3cret".bytes())
+    for said in [
+        way("PLAIN", [("AUTH", "500 5.5.1 what is AUTH PLAIN {proof}")])
+        way("PLAIN", [("AUTH", "500-what is\r\n500 \"AUTH PLAIN {proof.slice(0, 14)}..\"")])
+        way("PLAIN", [("AUTH", "AUTH PLAIN {proof}?")])
+        way("PLAIN", [("AUTH", "535 s3cret is wrong")])
+        way("LOGIN", [("AUTH", "334 "), ("YW5u", "334 "), ("czNjcmV0", "500 czNjcmV0")])
+    ] {
+        said.has("is not shown") and not said.has("s3cret") and not said.has("czNj")
+        not said.has(proof.slice(0, 12))
+    }
+    detail := base64.print(&"who is s3cret".bytes())
+    way("XOAUTH2", [("AUTH", "334 {detail}"), ("", "535 no")]) == "cannot sign in: 535 no"
+}
+test "TLS where there is none yet" {
+    (said, _) := sent(fake.Server(), at(.Implicit))
+    said.starts_with("TLS: ") and said.ends_with("the address has smtp://")
+}
+test "a sender who is refused leaves the connection as it was" {
+    it := fake.Server(says = [
+        ("MAIL", "530 5.7.0 sign in first")
+        ("RSET", "530 5.7.0 sign in first")
+        ("MAIL", "530 5.7.0 sign in first")
+    ])
+    (out, _) := it.with(at(.Off), (one) {
+        mut wire := one
+        _ = wire.send!(&letter(["a@b"], "one"))
+        wire.send!(&letter(["a@b"], "two"))
+    })
+    out is Err(why) and why.str() == "the server refused MAIL: 530 5.7.0 sign in first"
+}
+test "an answer that nobody asked for" {
+    said := (line: str, answer: str) -> (str, str) {
+        (out, _) := fake.Server(says = [(line, answer)]).with(at(.Off), (one) {
+            mut wire := one
+            first := wire.send!(&letter(["a@b"], "one"))
+            second := wire.send!(&letter(["a@b"], "two"))
+            Ok((
+                first is { Ok(_) => "sent", Err(why) => why.str() }
+                second is { Ok(_) => "sent", Err(why) => why.str() }
+            ))
+        })
+        out.expect("a connection")
+    }
+    // The second line would count as the answer to the message.
+    (early, _) := said("DATA", "354 go on\r\n250 taken")
+    early.has("more than was asked")
+    // After this nobody knows which line answers what.
+    (odd, later) := said(".", "354 more")
+    odd.has("may have arrived or not") and later.starts_with("the connection is gone")
+}
+test "who was refused is said, whatever comes behind it" {
+    for answer in ["", "500 what", "..."] {
+        it := fake.Server(says = [("RCPT", "550 5.1.1 nobody"), ("RSET", answer)])
+        (out, _) := it.with(at(.Off), (one) {
+            mut wire := one
+            first := wire.send!(&letter(["a@b"], "one"))
+            Ok((first is { Ok(_) => "sent", Err(why) => why.str() }, wire.is_broken()))
+        })
+        (said, is_broken) := out?
+        said.has("550 5.1.1 nobody") and is_broken
+    }
+}
+test "what a server says is safe to show, and long enough to help" {
+    link := "https://support.google.com/mail/?p=BadCredentials"
+    text := "535 5.7.8 Username and Password not accepted. For more information, go to {link}"
+    (said, _) := sent(
+        fake.Server(tls = .Implicit, says = [("AUTH", text)])
+        at(.Implicit, Some(ann))
+    )
+    said.has(link)
+    (none, _) := sent(
+        fake.Server(tls = .Implicit, can = ["AUTH \x1B[2J\xC2\x9B2J"])
+        at(.Implicit, Some(ann))
+    )
+    none.has("has no AUTH PLAIN") and not none.has("\x1B") and not none.has("\xC2\x9B")
 }

@@ -171,6 +171,43 @@ test "messages in messages" {
         and inner.flaws.len() == 1
         and inner.part.bytes() == "2".bytes()
 }
+test "what others may read in another way" {
+    said := (lines: List(str)) -> List(Fault) { faults(&read(lines).expect("no limit")) }
+    said(["From: <ann@a> <eve@e>", "", ""])[0] is Fault.Address(_, _, why)
+        and why.has("behind the `>`")
+    read(["From: <ann@a> <eve@e>", "", ""])?.from[0].spec() == "ann@a"
+    said(["Subject: a\rFrom: eve@e", "", ""]) == [Fault.Return]
+    said([" a", "Subject: b", "", ""]) == [Fault.Fold]
+    // A boundary is no text, so nothing in it is decoded.
+    mark := "=?utf-8?q?b?="
+    parts := read([
+        "Content-Type: multipart/mixed; boundary=\"{mark}\""
+        "Content-Transfer-Encoding: base64"
+        ""
+        "--b"
+        ""
+        "no"
+        "--{mark}"
+        ""
+        "yes"
+        "--{mark}--"
+    ])?
+    parts.part.leaves().map((one) { one.lossy() }) == ["yes"]
+    faults(&parts) == [Fault.Wrapped("base64")]
+}
+test "an answer goes out whatever the message was" {
+    me := address.Address.parse("bob@b.org")?
+    it := read(["From: a@b", "Message-ID: <\xC3\xA9@a>", "References: <x@y> <\xC3\xA9@b>", "", ""])?
+    one := it.reply(me.copy())
+    one.parent == None and one.references == ["x@y"]
+    not one.outgoing(&testing.entropy(1), &testing.clock(0))?.is_utf8()
+    // Many on both sides.
+    all := (name: str) -> str {
+        List.generate(20_000, (i) { "{name}{i}@b.org" }).join(",\r\n ")
+    }
+    many := read(["Reply-To: {all("a")}", "To: {all("b")}, A0@b.org, a1@B.org", "", ""])?
+    many.reply(me, all = True).cc.len() == 20_001
+}
 test "limits" {
     take := (text: str, limits: incoming.Limits) -> Option(incoming.LimitError) {
         reading.parse(&text.bytes(), limits) is { Ok(_) => None, Err(why) => Some(why) }
@@ -183,4 +220,28 @@ test "limits" {
     deep := "Content-Type: message/rfc822\n\n".repeat(40)
     take(deep.copy(), incoming.Limits()) == Some(incoming.LimitError.Depth(32))
     take(deep, incoming.Limits(depth = 40)) == None
+    // No `depth` is so high that the stack or the time runs out.
+    inside := List.generate(20_000, (i) {
+        "Content-Type: multipart/mixed; boundary=b{i}x\n\n--b{i}x\n"
+    }).join("")
+    high := incoming.Limits(depth = int.max(), parts = int.max())
+    take(inside, high.copy()) == Some(incoming.LimitError.Depth(100))
+    take("Content-Type: message/rfc822\n\n".repeat(300_000), high) == Some(
+        incoming.LimitError.Depth(100)
+    )
+}
+test "a small message does not become a large one" {
+    take := (text: str) -> Option(incoming.LimitError) {
+        reading.parse(&text.bytes()) is { Ok(_) => None, Err(why) => Some(why) }
+    }
+    headers := Some(incoming.LimitError.Headers(100_000))
+    take("To: {"a,".repeat(100_001)}\n\n") == headers
+    take("References: {"<a@b>".repeat(100_001)}\n\n") == headers
+    take("Content-Type: a/b{"; a=b".repeat(100_001)}\n\n") == None
+    take("Content-Disposition: a{List.generate(100_000, (i) { ";{i}=" }).join("")}\n\n") == headers
+    take("{"a:\n".repeat(100_001)}\n") == headers
+    half := "To: {"a,".repeat(60_000)}\n\n"
+    take(half.copy()) == None
+    take("Content-Type: message/rfc822\n{half}{half}") == headers
+    take("X: {"a".repeat(1024 * 1024)}\n\n") == Some(incoming.LimitError.Header(1024 * 1024))
 }

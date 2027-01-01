@@ -2,6 +2,8 @@ pub(package, smtp)
 
 use smtp.errors.SendError
 use std.crypto.tls
+use std.encoding.base64
+use std.numbers
 use std.strings
 use std.time
 use std.urls
@@ -22,6 +24,23 @@ pub Login := Password(user: str, password: str) | Token(user: str, token: str) {
     pub user := (&self) -> str { self is { Password(user, _) => user, Token(user, _) => user } }
     // Never the secret.
     pub str := (&self) -> str { "the login of {self.user()}" }
+    // What PLAIN and XOAUTH2 send, before base64.
+    pub(smtp) proof := (&self) -> str {
+        self is {
+            Password(user, secret) => "\x00{user}\x00{secret}"
+            Token(user, secret) => "user={user}\x01auth=Bearer {secret}\x01\x01"
+        }
+    }
+    // What no answer may show. Of base64 it is the beginning, since a server that repeats a line
+    // may cut it short.
+    pub(smtp) secrets := (&self) -> List(str) {
+        secret := self is { Password(_, word) => word, Token(_, word) => word }
+        begins := (text: &str) -> str {
+            whole := base64.print(&text.bytes())
+            whole.slice(0, numbers.min(whole.len(), 12))
+        }
+        [secret, begins(&secret), begins(&self.proof())]
+    }
     checked := (&self) -> Result((), SendError) {
         (user, secret) := self is { Password(a, b) => (a, b), Token(a, b) => (a, b) }
         for text in [&user, &secret] {
@@ -42,11 +61,14 @@ pub Options := (
     login: Option(Login) = None
     // How we greet: the name of this machine in DNS, or its address in brackets.
     hello: str = "[127.0.0.1]"
-    // How long each wait takes at most, in nanoseconds.
+    // How long the server may take for each answer, in nanoseconds, from our line to its last byte.
     timeout: int = time.minute
     // The same for the answer to a whole message, for which RFC 5321 gives the server ten minutes.
     // Who gives up sooner sends some messages twice.
     patience: int = 10 * time.minute
+    // How long one call may take in all: to connect and sign in, or to send one message. It ends
+    // what is never late and never done.
+    total: int = 30 * time.minute
     // Many servers have nothing newer.
     oldest: tls.Version = tls.V12
     // Whether a login may go out without TLS, where everybody on the way reads it.
@@ -62,12 +84,22 @@ pub Options := (
     // `?` come `hello=NAME`, `timeout=SECONDS`, `login=token` for a token in place of the
     // password, and `tls=off` for a server next door.
     pub parse := (address: &str) -> Result(Options, SendError) {
-        url := urls.parse(address).map_err((why) { SendError.Config("the address: {why}") })?
+        // What the parser says can be of the password, and so can what it takes for a path or a
+        // query when a sign in front of the `@` is not escaped.
+        url := urls.parse(address).map_err((why) {
+            address.find_last("@") is Some(end) and why.at <= end =>
+                SendError.Config("the address, at byte {why.at}: {bare}")
+            SendError.Config("the address: {why}")
+        })?
+        signs := { url.user() is Some(_) => 1, 0 }
+        address.count("@") != signs => Err(Config("the address: {bare}"))
         mut out := Options("")
         url.scheme() is {
             "smtps" => out.tls = .Implicit
             "smtp" => out.tls = .Starttls
-            _ => return Err(Config("the address has to begin with smtps:// or smtp://"))
+            _ => return Err(Config(
+                "the address has to begin with smtps:// or smtp://, as in smtps://user:password@host"
+            ))
         }
         out.host = url.host().or("")
         out.host == "" => Err(Config("the address has no host"))
@@ -110,6 +142,8 @@ pub Options := (
         Ok(out)
     }
     pub(smtp) checked := (&self) -> Result((), SendError) {
+        self.timeout <= 0 or self.patience <= 0 or self.total <= 0 =>
+            Err(Config("`timeout`, `patience` and `total` are longer than nothing"))
         is_name := self.hello != "" and self.hello.len() <= 255 and self.hello.find_by((c) {
             c <= ' ' or c > 126
         }) is None
@@ -125,6 +159,10 @@ pub Options := (
         Ok(())
     }
 }
+// What stands in front of an `@` and may be a secret is not repeated.
+bare :=
+    "a sign of the user or the password has to be escaped: `@` is %40, `:` %3A, `/` %2F, `?` %3F, `#` %23, `%` %25 and a blank %20"
+
 plain := (text: &str) -> Result(str, SendError) {
     urls.unescape(text).ok_or(SendError.Config("the address has a `%` without two hex digits"))
 }
@@ -157,7 +195,27 @@ test "what an address may not say" {
         "smtp://a:hunter2@h?x=y"
         "smtp://a:hunter2@h?tls=off"
         "smtp://a:hunter2%00@h"
+        "smtp://a:12?hunter2@h"
+        "smtp://a:12/hunter2@h"
+        "smtp://a:12?x=hunter2@h"
+        "smtp://a:12?timeout=hunter2@h"
+        "smtp://a:12?tls=hunter2@h"
+        "smtp://a:p@ss?hunter2@h"
     ] {
         not said(address.copy()).has("hunter2")
     }
+    // Nor the sign of it that is wrong.
+    for address in [
+        "smtps://ann@gmail.com:pw@h"
+        "smtps://a:x y@h"
+        "smtps://a:x/y@h"
+        "smtps://a:1/y@h"
+        "smtps://a:1#y@h"
+        "smtps://a:x%@h"
+    ] {
+        said(address.copy()).has("has to be escaped: `@` is %40")
+    }
+    mut never := Options("h")
+    never.total = 0
+    never.checked() is Err(_)
 }

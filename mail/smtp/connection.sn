@@ -1,6 +1,7 @@
 pub(package, smtp)
 
 use outgoing
+use problem
 use smtp.errors
 use smtp.errors.SendError
 use smtp.features
@@ -26,8 +27,8 @@ pub Receipt := (
     refused: List(errors.Refused)
 )
 
-pub Connection(S: tls.Transport) := priv (
-    wire: wire.Wire(S)
+pub Connection(S: tls.Transport, C: time.Clock) := priv (
+    wire: wire.Wire(S, C)
     options: options.Options
     can: features.Features
 ) {
@@ -46,35 +47,47 @@ pub Connection(S: tls.Transport) := priv (
         it: &outgoing.Outgoing
         partial: bool = False
     ) -> Result(Receipt, SendError) {
+        self.wire.begin!(self.options.total)
         tail := self.needs(it)?
         refused := self.envelope!(it, &tail)?
         if refused.len() > 0 and (not partial or refused.len() == it.recipients().len()) {
-            self.reset!()?
+            self.reset!()
             return Err(Recipients(refused))
         }
         self.wire.say!("DATA", "DATA")?
         ready := self.wire.reply!("DATA")?
         if ready.code != 354 {
             if ready.code / 100 < 4 { return Err(self.wire.refuse!("it said {ready} to DATA")) }
-            self.reset!()?
+            self.reset!()
             return Err(Rejected("DATA", ready))
         }
+        // It would count as the answer to the message.
+        self.wire.has_some() => Err(self.wire.refuse!("it said more than was asked after DATA"))
         self.text!(it.bytes())?
         // From here on nobody knows what the server has.
-        self.wire.wait!(self.options.patience)?
         done := self.end!().map_err((why) { SendError.Unsure(why.str()) })?
-        if not self.wire.is_broken() { self.wire.wait!(self.options.timeout)? }
         done.code / 100 == 2 => Ok(Receipt(done, refused))
-        done.code / 100 == 3 => Err(Unsure("the server said {done}"))
+        done.code / 100 == 3 => {
+            why := "the server said {done}"
+            self.wire.spoil!(why)
+            Err(Unsure(why))
+        }
         Err(Rejected("the message", done))
     }
     // Asks whether the server is still there, for a connection that was idle.
-    pub check! := (&mut self) -> Result((), SendError) { self.ask!("NOOP", "NOOP") }
-    // Says goodbye. What was sent before stays so, whatever comes of this.
+    pub check! := (&mut self) -> Result((), SendError) {
+        self.wire.begin!(self.options.total)
+        self.ask!("NOOP", "NOOP")
+    }
+    // Says goodbye. What was sent before stays so, whatever comes of this. A server that hangs up
+    // at once has understood.
     pub close := (self) -> Result((), SendError) {
         mut it := self
         it.wire.is_broken() => Ok(())
-        it.ask!("QUIT", "QUIT")
+        it.wire.begin!(it.options.total)
+        done := it.ask!("QUIT", "QUIT")
+        done is Err(Broken(_) | Io(_)) => Ok(())
+        done
     }
 
     // What stands behind `MAIL`, or what the server would need for this message and has not.
@@ -126,10 +139,8 @@ pub Connection(S: tls.Transport) := priv (
                     refused.push!(errors.Refused(it.recipients()[i - 1].copy(), said))
                 }
             }
-            if no is Some(said) {
-                self.reset!()?
-                return Err(Rejected("MAIL", said.copy()))
-            }
+            // No message began, so there is nothing to go back from.
+            if no is Some(said) { return Err(Rejected("MAIL", said.copy())) }
             at = end
         }
         Ok(refused)
@@ -144,7 +155,8 @@ pub Connection(S: tls.Transport) := priv (
                 part.push!('.')
                 from = i
             }
-            if i - from + part.len() >= 65_536 {
+            // Small enough that the time is looked at often.
+            if i - from + part.len() >= 16 * 1024 {
                 part.extend_slice!(bytes, from, i)
                 from = i
                 self.wire.send!(&part, "the message")?
@@ -157,13 +169,13 @@ pub Connection(S: tls.Transport) := priv (
     }
     end! := (&mut self) -> Result(reply.Reply, SendError) {
         self.wire.send!(&".\r\n".bytes(), "the message")?
-        self.wire.reply!("the message")
+        self.wire.answer!("the message", self.options.patience)
     }
-    // Back to where a message can begin. A connection that is gone stays so, and the error that
-    // led here says more.
-    reset! := (&mut self) -> Result((), SendError) {
-        self.wire.is_broken() => Ok(())
-        self.ask!("RSET", "RSET")
+    // Back to where a message can begin. When this fails the connection is of no use, and the error
+    // that led here says more.
+    reset! := (&mut self) {
+        if self.wire.is_broken() { return }
+        if self.ask!("RSET", "RSET") is Err(why) { self.wire.spoil!(why.str()) }
     }
     ask! := (&mut self, line: &str, step: &str) -> Result((), SendError) {
         self.wire.say!(line, step)?
@@ -174,7 +186,10 @@ pub Connection(S: tls.Transport) := priv (
 
     // How a conversation begins.
     greet! := (&mut self) -> Result((), SendError) {
-        said := self.wire.reply!("the connection")?
+        said := self.wire.reply!("the connection").map_err((why) {
+            why is Timeout(_) and not self.wire.has_some() and not self.is_secure() => Silent
+            why
+        })?
         said.code != 220 => Err(Rejected("the connection", said))
         self.hello!()
     }
@@ -192,9 +207,15 @@ pub Connection(S: tls.Transport) := priv (
         self.ask!("HELO {name}", "HELO")
     }
     sign_in! := (&mut self, login: &options.Login) -> Result((), SendError) {
+        self.wire.hide!(login.secrets())
+        done := self.login!(login)
+        self.wire.hide!([])
+        done
+    }
+    login! := (&mut self, login: &options.Login) -> Result((), SendError) {
         login is {
             Password(user, secret) => {
-                self.can.auth.has("PLAIN") => self.plain!("PLAIN", &"\x00{user}\x00{secret}")
+                self.can.auth.has("PLAIN") => self.plain!("PLAIN", &login.proof())
                 self.can.auth.has("LOGIN") => {
                     self.wire.say!("AUTH LOGIN", "AUTH")?
                     self.goes_on!()?
@@ -205,16 +226,15 @@ pub Connection(S: tls.Transport) := priv (
                 }
                 Err(self.no_way("PLAIN or LOGIN"))
             }
-            Token(user, secret) => {
-                self.can.auth.has("XOAUTH2") =>
-                    self.plain!("XOAUTH2", &"user={user}\x01auth=Bearer {secret}\x01\x01")
+            Token(_, _) => {
+                self.can.auth.has("XOAUTH2") => self.plain!("XOAUTH2", &login.proof())
                 Err(self.no_way("XOAUTH2"))
             }
         }
     }
     no_way := (&self, wanted: str) -> SendError {
         has := {
-            self.can.auth.len() > 0 => "it has {self.can.auth.join(", ")}"
+            self.can.auth.len() > 0 => "it has {problem.shown(&self.can.auth.join(", "))}"
             self.is_secure() => "it has no way to sign in at all"
             "it has no way to sign in, maybe since the connection is not encrypted"
         }
@@ -245,7 +265,11 @@ pub Connection(S: tls.Transport) := priv (
         said.code == 235 => Ok(())
         said.code != 334 => Err(Auth(said, ""))
         // XOAUTH2 says what is wrong in base64, and the code only after an empty line.
-        detail := { base64.parse(&said.lines.join("")) is Ok(bytes) => str.from(&bytes), "" }
+        detail := {
+            base64.parse(&said.lines.join("")) is Ok(bytes)
+                and not self.wire.has_secret(&str.from(&bytes)) => str.from(&bytes)
+            ""
+        }
         self.wire.say!("", "AUTH")?
         last := self.wire.reply!("AUTH")?
         Err(Auth(last, detail))
@@ -259,13 +283,17 @@ pub over(S: tls.Transport, R: random.Source, C: time.Clock) := (
     roots: Option(&x509.Roots)
     source: &R
     clock: &C
-) -> Result(Connection(S), SendError) {
+) -> Result(Connection(S, C), SendError) {
     to.checked()?
+    began := clock.steady()
+    // What is left of the time for all of it.
+    left := () -> int { numbers.max(to.total - (clock.steady() - began), 0) }
     link := {
         to.tls is Implicit => encrypted(stream, &to, roots, source, clock)?
         wire.Link.Plain(stream)
     }
-    mut out := Connection(wire.Wire.new(link, to.timeout)?, to.copy(), features.Features())
+    mut out := Connection(wire.Wire.new(link, clock, to.timeout), to.copy(), features.Features())
+    out.wire.begin!(left())
     out.greet!()?
     if to.tls is Starttls {
         if not out.can.starttls {
@@ -279,7 +307,8 @@ pub over(S: tls.Transport, R: random.Source, C: time.Clock) := (
         Connection(below, _, _) := out
         wire.Link.Plain(bare) := below.stream() else => panic("it began without TLS")
         again := encrypted(bare, &to, roots, source, clock)?
-        out = Connection(wire.Wire.new(again, to.timeout)?, to.copy(), features.Features())
+        out = Connection(wire.Wire.new(again, clock, to.timeout), to.copy(), features.Features())
+        out.wire.begin!(left())
         // All that was said in the open counts no more, RFC 3207, 4.2.
         out.hello!()?
     }

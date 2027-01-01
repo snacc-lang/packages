@@ -1,5 +1,6 @@
 use problem
 use std.strings
+use words
 
 // What `Message-ID`, `References` and `Content-ID` name a message or a part by, without `<` and
 // `>`.
@@ -30,7 +31,7 @@ pub read := (raw: &str) -> (List(str), bool) {
             at = from
             break
         }
-        id := without_blanks(raw.view(from + 1, to))
+        id := words.dense(raw.view(from + 1, to))
         if is_known(&id) { out.push!(id) } else { is_odd = True }
         at = to + 1
     }
@@ -40,11 +41,6 @@ pub read := (raw: &str) -> (List(str), bool) {
         if out.len() == 0 and rest.has("@") and is_known(rest) { out.push!(rest.copy()) }
     }
     (out, is_odd)
-}
-without_blanks := (text: &str) -> str {
-    mut out: List(u8) = []
-    for i in 0..text.len() { if not text[i].is_space() { out.push!(text[i]) } }
-    str.from(&out)
 }
 
 test "ids" {

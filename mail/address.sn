@@ -1,6 +1,7 @@
 use fold
 use problem
 use scan
+use std.lists
 use std.maps
 use std.net.ip
 use std.strings
@@ -52,9 +53,9 @@ pub Address := priv (people: str, left: str, right: str) {
         self.left.find_by((c) { c > 127 }) is None and self.right.find_by((c) { c > 127 }) is None
     }
     // Whether both name the same mailbox. The case of a domain means nothing.
-    pub is_same := (&self, other: &Address) -> bool {
-        self.left == other.left and self.right.lower() == other.right.lower()
-    }
+    pub is_same := (&self, other: &Address) -> bool { self.box() == other.box() }
+    // What two addresses of one mailbox have in common.
+    pub(incoming) box := (&self) -> (str, str) { (self.left.copy(), self.right.lower()) }
     // `Ann <ann@example.org>`, for people.
     pub str := (&self) -> str {
         self.people == "" => self.spec()
@@ -115,7 +116,8 @@ pub quote := (text: &str) -> str {
     str.from(&out)
 }
 
-// What stands between two commas: an address, or why it is none.
+// What stands between two commas: an address, why it is none, or both where it can be read and has
+// something beside it that others may take for the address.
 pub Found := (text: str, address: Option(Address) = None, problem: Option(str) = None)
 
 // All addresses of a header, those of groups too. Each that is none says why.
@@ -124,13 +126,18 @@ pub found := (src: &str) -> List(Found) {
     mut out: List(Found) = []
     mut from := 0
     mut angle := False
+    // Within `<@a,@b:`, an old way to say how mail goes, RFC 5322, 4.4.
+    mut route := False
     mut sign := False
     for i in 0..all.len() {
         one := &all[i]
-        if one.is_sign('<') { angle = True }
+        if one.is_sign('<') {
+            if not angle { route = i + 1 < all.len() and all[i + 1].is_sign('@') }
+            angle = True
+        }
         if one.is_sign('>') { angle = False }
         if one.is_sign('@') { sign = True }
-        ends := (one.is_sign(',') and not (angle and is_route(&all, from, i))) or one.is_sign(';')
+        ends := (one.is_sign(',') and not (angle and route)) or one.is_sign(';')
         // The name of a group says nothing of where mail goes.
         group := one.is_sign(':') and not angle and not sign
         if not ends and not group { continue }
@@ -142,20 +149,19 @@ pub found := (src: &str) -> List(Found) {
     entry(src, &all, from, all.len(), &mut out)
     out
 }
-// Whether `<@a,@b:` is open, an old way to say how mail goes, RFC 5322, 4.4.
-is_route := (all: &List(scan.Piece), from: int, to: int) -> bool {
-    for i in from..to {
-        if all[i].is_sign('<') { return i + 1 < to and all[i + 1].is_sign('@') }
-    }
-    False
-}
 entry := (src: &str, all: &List(scan.Piece), from: int, to: int, out: &mut List(Found)) {
     mut open: Option(int) = None
     mut close := to
     mut some := False
     mut comment := ""
+    mut odd: Option(str) = None
     for i in from..to {
         if all[i].is_sign('<') and open is None { open = Some(i) }
+        is_comment := all[i].token is scan.Comment(_)
+        if not is_comment and close < to {
+            odd = Some("something stands behind the `>`, or a comma is missing")
+        }
+        if not all[i].closed { odd = Some("a quote, a bracket or a comment has no end") }
         if all[i].is_sign('>') and close == to { close = i }
         if all[i].token is scan.Comment(text) { comment = text } else { some = True }
     }
@@ -179,7 +185,7 @@ entry := (src: &str, all: &List(scan.Piece), from: int, to: int, out: &mut List(
         name = words.read(&comment)
     }
     spec(all, first, close) is {
-        Ok((local, domain)) => out.push!(Found(text, address = Some(Address(name, local, domain))))
+        Ok((local, domain)) => out.push!(Found(text, Some(Address(name, local, domain)), odd))
         Err(why) => out.push!(Found(text, problem = Some(why)))
     }
 }
@@ -258,12 +264,13 @@ has_hidden := (text: &str) -> bool {
 pub checked_domain := (domain: &str) -> Result((), str) {
     if domain.strip_prefix("[") is Some(rest) {
         Some(inside) := rest.strip_suffix("]") else => return Err("the `[` has no end")
-        plain := {
-            inside.lower().starts_with("ipv6:") => inside.slice(5, inside.len())
-            inside.copy()
-        }
-        ip.parse(&plain) is Ok(_) => return Ok(())
-        return Err("there is no IP address between `[` and `]`")
+        is_new := inside.lower().starts_with("ipv6:")
+        plain := { is_new => inside.slice(5, inside.len()), inside.copy() }
+        Ok(bytes) := ip.parse(&plain) else =>
+            return Err("there is no IP address between `[` and `]`")
+        // RFC 5321, 4.1.3. Servers refuse one without it.
+        is_new != (bytes.len() == 16) => return Err("write it as `[192.0.2.1]` or `[IPv6:::1]`")
+        return Ok(())
     }
     has_hidden(domain) => Err("the domain has a blank or a mark that nobody sees")
     for part in domain.split(".") {
@@ -279,13 +286,11 @@ pub checked_domain := (domain: &str) -> Result((), str) {
     }
     Ok(())
 }
-// The same mailbox once, in the order they came.
-pub unique := (all: &List(Address)) -> List(Address) {
-    mut known: maps.Set(str) = maps.Set.new()
+// The same mailbox once, in the order they came, and none of those that are `known`.
+pub unique := (all: &List(Address), known: &List(Address) = &[]) -> List(Address) {
+    mut seen := maps.Set.from(&known.map((one) { one.box() }))
     mut out: List(Address) = []
-    for one in all {
-        if known.push!(&"{one.left}@{one.right.lower()}") { out.push!(one.copy()) }
-    }
+    for one in all { if seen.push!(&one.box()) { out.push!(one.copy()) } }
     out
 }
 
@@ -318,7 +323,12 @@ test "what is no address" {
     why("a@b!c").has("no domain has")
     why("a@b@c").has("without quotes")
     why("Ann <a@b") == "the `<` has no `>`"
-    why("a@[1.2.3]").has("no IP address")
+    why("a@[1.2.3]").has("no IP address") and why("a@[::1]").has("[IPv6:::1]")
+    why("a@[IPv6:1.2.3.4]").has("[192.0.2.1]")
+    // What would say one address here and another one elsewhere.
+    why("<a@b> <c@d>").has("behind the `>`") and why("Ann <a@b> c@d").has("behind the `>`")
+    why("a@b (, c@d").has("no end") and why("Ann (x <a@b>") == "it has no `@`"
+    Address.parse("Ann <a@b> (at work)")?.name() == "Ann"
     why("a@b, c@d").has("several")
     why("") == "nothing is there"
     why("a@b\r\nBcc: x@y").has("without quotes")
@@ -332,7 +342,10 @@ test "a list as it arrives" {
     read := (text: str) -> str {
         mut out: List(str) = []
         for one in found(&text) {
-            out.push!({ one.address is Some(address) => address.str(), "?{one.text}" })
+            out.push!({
+                one.address is Some(address) => "{address}{ one.problem is Some(_) => "!", "" }"
+                "?{one.text}"
+            })
         }
         out.join("|")
     }
@@ -345,7 +358,11 @@ test "a list as it arrives" {
     read("a@b.c <a@b.c>") == "\"a@b.c\" <a@b.c>"
     read("John Q. Public <j@b>") == "\"John Q. Public\" <j@b>"
     read("a (x) @ (y) b . c") == "y <a@b.c>"
-    read("(nobody)") == ""
+    read("(nobody)") == "" and read("<a@b> <c@d>, e@f (x") == "a@b!|x <e@f>!"
+}
+test "a route takes one look" {
+    all := found("{"(a)".repeat(200_000)} <{"@,".repeat(200_000)}")
+    all.len() == 1 and all[0].problem == Some("the `<` has no `>`")
 }
 test "addresses in a header" {
     write := (all: List(Address)) -> str {

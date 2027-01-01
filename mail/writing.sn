@@ -100,12 +100,25 @@ test "what cannot go out" {
     it.pictures = []
     it.files = [message.File("a", [], kind.Kind.parse("multipart/mixed; boundary=b")?)]
     written(&it) == Err(MessageError.Multipart("files"))
+    it.files = [message.File("a", "A: b\n\n\x00".bytes(), kind.Kind.parse("message/rfc822")?)]
+    written(&it) == Err(MessageError.Zero("files"))
     it.files = []
     it.text = Some("\xFF")
     written(&it) == Err(MessageError.NotUtf8("text"))
     it.text = None
     it.date = Some(zones.parse("1800-01-01T00:00:00Z")?)
     written(&it) == Err(MessageError.Year(1800))
+}
+test "a long address in a header stays one" {
+    ann := address.Address.parse("ann@a.org")?
+    link := "<https://a.org/leave?who={"x".repeat(600)}>"
+    it := message.Message(
+        ann.copy()
+        to = [ann]
+        headers = [headers.Header.from("List-Unsubscribe", link)?]
+    )
+    written(&it)?.has("List-Unsubscribe:\r\n {link}\r\n")
+        or written(&it)?.has("List-Unsubscribe: {link}\r\n")
 }
 test "a message that goes along" {
     ann := address.Address.parse("ann@a.org")?

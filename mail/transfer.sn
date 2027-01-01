@@ -5,7 +5,7 @@ use std.strings
 
 // Bytes as lines of ASCII, RFC 2045, 6: quoted-printable and base64, and back from what arrives.
 
-pub hex := "0123456789ABCDEF"
+hex := "0123456789ABCDEF"
 // The longest line of both, without its end.
 most := 76
 
@@ -108,6 +108,9 @@ pub Encoding := Plain | Quoted | Base64 {
             "base64" => Some(Base64)
             _ => None
         }
+    }
+    pub name := (&self) -> str {
+        self is { Plain => "8bit", Quoted => "quoted-printable", Base64 => "base64" }
     }
     // The bytes that `text` stands for, and whether something in it was wrong.
     pub read := (&self, text: &str) -> (List(u8), bool) {

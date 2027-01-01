@@ -14,7 +14,17 @@ pub Form := Simple | Relaxed {
     // One header with its line end.
     pub header := (&self, src: &str, at: &headers.Span, out: &mut List(u8)) {
         self is Simple => {
-            out.push_slice!(src, at.from, at.to)
+            // A mailbox on disk has LF alone, as `body` has to take it too.
+            mut from := at.from
+            while from < at.to {
+                next := headers.line_end(src, from, at.to)
+                mut end := next
+                if end > from and src[end - 1] == '\n' { end -= 1 }
+                if end > from and end < next and src[end - 1] == '\r' { end -= 1 }
+                out.push_slice!(src, from, end)
+                if end < next { out.push_str!("\r\n") }
+                from = next
+            }
             return
         }
         out.push_str!(src.slice(at.from, at.end).lower())

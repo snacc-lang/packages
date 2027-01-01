@@ -124,6 +124,7 @@ attached := (file: &message.File) -> Result(Node, MessageError) {
     if file.kind.is_of("message") {
         text := transfer.crlf(&str.from(&file.bytes))
         bytes := text.bytes()
+        bytes.has(&0) => return Err(Zero("files"))
         fold.longest(&bytes) > fold.limit => return Err(TooLong("files", fold.limit))
         way := { text.find_by((c) { c > 127 }) is Some(_) => "8bit", "7bit" }
         return Ok(One(Leaf(file.kind.copy(), way, bytes, more)))

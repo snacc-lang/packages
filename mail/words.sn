@@ -12,9 +12,13 @@ start := "=?utf-8?"
 // Without the name, the letter and the signs around them.
 room := most - start.len() - 4
 
+// The longest word that stands as it is, so that a line holds it with the name of its header. Long
+// addresses in `List-Unsubscribe` are of no use when they are encoded.
+longest := 900
+
 // Whether a word can stand in a header as it is.
 pub is_plain := (word: &str) -> bool {
-    word != "" and not word.has("=?") and word.len() <= 200 and word.find_by((c) {
+    word != "" and not word.has("=?") and word.len() <= longest and word.find_by((c) {
         c <= ' ' or c >= 127
     }) is None
 }
@@ -121,6 +125,8 @@ found := (src: &str, at: int) -> Option(Found) {
         name.copy()
     })?
     src.get(first + 2) != Some('?') => None
+    // Before looking for the end, or many that are none would each look through all of the rest.
+    not src[first + 1].is_in("qQbB") => None
     end := src.find("?=", first + 3)?
     text := src.view(first + 3, end)
     bytes := src.get(first + 1)? is {
@@ -139,6 +145,12 @@ found := (src: &str, at: int) -> Option(Found) {
 until_mark := (src: &str, from: int, count: int) -> Option(int) {
     for i in from..from + count { if src.get(i)? == '?' { return Some(i) } }
     None
+}
+// Without any blank, for what folds can stand in.
+pub dense := (text: &str) -> str {
+    mut out: List(u8) = []
+    for i in 0..text.len() { if not text[i].is_space() { out.push!(text[i]) } }
+    str.from(&out)
 }
 // Without the line ends of folds, and without blanks around it.
 pub unfolded := (raw: &str) -> str {
@@ -197,4 +209,5 @@ test "words that are written" {
 test "many beginnings take one look each" {
     read("=?a?q?".repeat(20_000)).len() == 120_000
     read("{"=?".repeat(60_000)}?=").len() == 120_002
+    read("{"=?utf-8?x? ".repeat(200_000)}?=").len() == 2_200_002
 }

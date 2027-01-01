@@ -22,14 +22,14 @@ pub Client := (
     pub connect := (
         &self
         address: str
-    ) -> Result(connection.Connection(net.Stream), SendError) {
+    ) -> Result(connection.Connection(net.Stream, time.SystemClock), SendError) {
         self.open(options.Options.parse(&address)?)
     }
     // The same from its fields.
     pub open := (
         &self
         to: options.Options
-    ) -> Result(connection.Connection(net.Stream), SendError) {
+    ) -> Result(connection.Connection(net.Stream, time.SystemClock), SendError) {
         to.checked()?
         stream := self.net.host(to.host.copy(), to.port.or(to.tls.port()))
             .connect(to.timeout)

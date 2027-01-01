@@ -144,13 +144,10 @@ unended := (header: &str, form: &canon.Form) -> List(u8) {
     mut out: List(u8) = []
     Some(colon) := header.find(":") else => return out
     plain := "{header.view(0, colon + 1)}{without_value(header.view(colon + 1, header.len()))}"
-    form is Simple => plain.trim_end().bytes()
-    canon.Relaxed.header(
-        &plain
-        &headers.Span(0, colon, colon + 1, plain.len())
-        &mut out
-    )
-    out.truncate!(out.len() - 2)
+    form.header(&plain, &headers.Span(0, colon, colon + 1, plain.len()), &mut out)
+    // Only the line end goes: a blank in front of it was signed. In the simple form it can have
+    // gone with the value.
+    if str.from(&out).ends_with("\r\n") { out.truncate!(out.len() - 2) }
     out
 }
 without_value := (value: &str) -> str {
@@ -180,6 +177,9 @@ pub SignatureError :=
         Body |
         // The headers are others, or somebody else signed.
         Headers |
+        // A header that may stand once stands there more often than it was signed, so somebody may
+        // have added the one that is read.
+        Twice(header: str) |
         // The owner of the domain took the key back.
         Revoked |
         // The record in DNS is no key that fits.
@@ -193,23 +193,27 @@ pub SignatureError :=
             Partial => "only the beginning of the text is signed"
             Body => "the text is not the one that was signed"
             Headers => "the headers are not those that were signed, or another key signed them"
+            Twice(name) => "`{name}` stands there more often than it was signed"
             Revoked => "the domain took its key back"
             Key(why) => "the key in DNS: {why}"
         }
     }
 }
 
-// A signature that a message has. Nothing of it is true before `check` says so.
+// A signature that a message has. Nothing of it is true before `check` says so, and after that only
+// the text and the headers that it `covers`.
 pub Signature := (
     domain: str
     selector: str
-    // What is signed, in the order of the signature.
+    // What is signed, in the order of the signature, in lower case.
     headers: List(str)
     priv tags: tags.Tags
     priv at: headers.Span
 ) {
     // The name in DNS whose TXT record has the key.
     pub place := (&self) -> str { "{self.selector}._domainkey.{self.domain}" }
+    // Whether it signs this header. Another one may be from anybody.
+    pub covers := (&self, name: &str) -> bool { self.headers.has(&name.lower()) }
     // Whether the domain signed this message. `bytes` are those that `signatures` was given,
     // `record` is the text of the TXT record with its pieces joined, and `now` is that of
     // `sys.clock`. That the domain is the one of `From` is for the caller to see.
@@ -238,8 +242,18 @@ pub Signature := (
             self.tags.dense("i").or("").cut_last("@") is Some((_, host)) => host.lower()
             self.domain.lower()
         }
-        verifies(record, &way, &told, &signature, host == self.domain.lower())? => Ok(())
-        Err(Headers)
+        not verifies(record, &way, &told, &signature, host == self.domain.lower())? => Err(Headers)
+        self.alone(&headers.fields(&src, &block))
+    }
+    // The lowest of each name are signed, and the first is read, here and elsewhere.
+    alone := (&self, all: &headers.Headers) -> Result((), SignatureError) {
+        senders := all.count("From")
+        senders != 1 => Err(From(senders))
+        for name in headers.single.concat(&headers.described) {
+            told := self.headers.count((one) { one == name.lower() })
+            if told > 0 and all.count(&name) > told { return Err(Twice(name)) }
+        }
+        Ok(())
     }
 }
 decoded := (all: &tags.Tags, name: &str) -> Result(List(u8), SignatureError) {
@@ -311,8 +325,8 @@ read := (value: &str, at: &headers.Span) -> Result(Signature, SignatureError) {
     }
     (domain, selector) := (need("d")?, need("s")?)
     need("h")? == "" => Err(Malformed("h"))
-    names := all.list("h").or([])
-    not names.any((name) { name.lower() == "from" }) => Err(Malformed("h"))
+    names := all.list("h").or([]).map((name) { name.lower() })
+    not names.has("from") => Err(Malformed("h"))
     for (name, text) in [("d", &domain), ("s", &selector)] {
         if address.checked_domain(text) is Err(_) or text.starts_with("[") {
             return Err(Malformed(name))
@@ -332,4 +346,5 @@ test "the value of `b` counts as nothing, wherever it stands" {
     str.from(&unended(&text, &canon.Simple)) == "DKIM-Signature: v=1; b=; bh=x; d=y"
     str.from(&unended(&text, &canon.Relaxed)) == "dkim-signature:v=1; b=; bh=x; d=y"
     str.from(&unended("A: b=ab\r\n", &canon.Simple)) == "A: b="
+    str.from(&unended("A: b=ab; c=d \n", &canon.Simple)) == "A: b=; c=d "
 }

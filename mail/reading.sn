@@ -7,6 +7,7 @@ use moments
 use params
 use std.date.zones
 use std.lists
+use std.numbers
 use std.strings
 use transfer
 use words
@@ -18,11 +19,19 @@ State := (
     limits: incoming.Limits
     flaws: List(incoming.Flaw) = []
     count: int = 0
+    // Headers, and what stands in them.
+    headers: int = 0
     // Where the part stands that was decoded to a message, since the bytes in it have no place.
     outer: Option(int) = None
 ) {
     note! := (&mut self, at: int, what: incoming.Fault) {
         self.flaws.push!(incoming.Flaw(self.outer.or(at), what))
+    }
+    // So many bytes of a message could become a hundred times as many here.
+    add! := (&mut self, count: int) -> Result((), incoming.LimitError) {
+        self.headers += count
+        self.headers > self.limits.headers => Err(incoming.LimitError.Headers(self.limits.headers))
+        Ok(())
     }
 }
 
@@ -47,23 +56,16 @@ message := (
     before := state.flaws.len()
     part := one(src, from, to, "text/plain", depth, state)?
     all := &part.headers
-    for name in [
-        "From", "Sender", "Reply-To", "To", "Cc", "Bcc", "Subject", "Date", "Message-ID"
-        "In-Reply-To", "References"
-    ] {
-        if all.all.count((one) { headers.is_same(&one.name, name) }) > 1 {
-            state.note!(from, incoming.Fault.Twice(name))
-        }
-    }
-    writers := people(all, "From", from, state)
-    to_all := people(all, "To", from, state)
-    cc := people(all, "Cc", from, state)
-    bcc := people(all, "Bcc", from, state)
-    replies := people(all, "Reply-To", from, state)
-    senders := people(all, "Sender", from, state)
-    own := named(all, "Message-ID", from, state)
-    parents := named(all, "In-Reply-To", from, state)
-    references := named(all, "References", from, state)
+    twice(all, &headers.single, from, state)
+    writers := people(all, "From", from, state)?
+    to_all := people(all, "To", from, state)?
+    cc := people(all, "Cc", from, state)?
+    bcc := people(all, "Bcc", from, state)?
+    replies := people(all, "Reply-To", from, state)?
+    senders := people(all, "Sender", from, state)?
+    own := named(all, "Message-ID", from, state)?
+    parents := named(all, "In-Reply-To", from, state)?
+    references := named(all, "References", from, state)?
     mut date: Option(zones.Time) = None
     if all.raw("Date") is Some(text) {
         date = moments.parse(&text)
@@ -86,29 +88,40 @@ message := (
         flaws = state.flaws.slice(before, state.flaws.len())
     ))
 }
+twice := (all: &headers.Headers, names: &List(str), at: int, state: &mut State) {
+    for name in names { if all.count(name) > 1 { state.note!(at, incoming.Fault.Twice(name)) } }
+}
 people := (
     all: &headers.Headers
     name: &str
     at: int
     state: &mut State
-) -> List(address.Address) {
+) -> Result(List(address.Address), incoming.LimitError) {
     mut out: List(address.Address) = []
-    Some(raw) := all.raw(name) else => return out
-    for one in address.found(&raw) {
+    Some(raw) := all.raw(name) else => return Ok(out)
+    found := address.found(&raw)
+    state.add!(found.len())?
+    for one in found {
         if one.address is Some(who) { out.push!(who) }
         if one.problem is Some(why) {
             state.note!(at, incoming.Fault.Address(name.copy(), one.text.copy(), why))
         }
     }
-    out
+    Ok(out)
 }
-named := (all: &headers.Headers, name: &str, at: int, state: &mut State) -> List(str) {
-    Some(raw) := all.raw(name) else => return []
+named := (
+    all: &headers.Headers
+    name: &str
+    at: int
+    state: &mut State
+) -> Result(List(str), incoming.LimitError) {
+    Some(raw) := all.raw(name) else => return Ok([])
     (out, is_odd) := ids.read(&raw)
+    state.add!(out.len())?
     if is_odd or out.len() == 0 {
         state.note!(at, incoming.Fault.Value(name.copy(), words.clean(&raw)))
     }
-    out
+    Ok(out)
 }
 
 // The part between two bytes. `otherwise` is what it is when it does not say so.
@@ -120,18 +133,20 @@ one := (
     depth: int
     state: &mut State
 ) -> Result(incoming.Part, incoming.LimitError) {
-    depth > state.limits.depth => Err(incoming.LimitError.Depth(state.limits.depth))
+    deepest := numbers.min(state.limits.depth, incoming.deepest)
+    depth > deepest => Err(incoming.LimitError.Depth(deepest))
     state.count += 1
     state.count > state.limits.parts => Err(incoming.LimitError.Count(state.limits.parts))
-    Some(block) := headers.split(src, from, to, state.limits.headers) else =>
+    Some(block) := headers.split(src, from, to, state.limits.headers - state.headers) else =>
         return Err(incoming.LimitError.Headers(state.limits.headers))
+    state.add!(block.spans.len())?
+    block.spans.any((one) { one.to - one.from > state.limits.header }) =>
+        Err(incoming.LimitError.Header(state.limits.header))
+    if block.fold is Some(at) { state.note!(at, incoming.Fault.Fold) }
     if block.odd is Some(at) { state.note!(at, incoming.Fault.NoHeader) }
+    if returns(src, from, block.body) is Some(at) { state.note!(at, incoming.Fault.Return) }
     all := headers.fields(src, &block)
-    for name in ["Content-Type", "Content-Transfer-Encoding", "Content-Disposition", "Content-ID"] {
-        if all.all.count((one) { headers.is_same(&one.name, name) }) > 1 {
-            state.note!(from, incoming.Fault.Twice(name))
-        }
-    }
+    twice(&all, &headers.described, from, state)
     plain := kind.Kind.parse(otherwise).expect("a type")
     what := {
         all.raw("Content-Type") is Some(raw) => {
@@ -145,8 +160,9 @@ one := (
         }
         plain
     }
-    (place, name) := placed(&all, &what)
-    id := named(&all, "Content-ID", from, state)
+    (place, name, params) := placed(&all, &what)
+    state.add!(what.count() + params)?
+    id := named(&all, "Content-ID", from, state)?
     way := {
         all.raw("Content-Transfer-Encoding") is Some(raw) => {
             transfer.Encoding.find(raw.trim()) is {
@@ -169,10 +185,20 @@ one := (
         content = content
     ))
 }
-// What `Content-Disposition` says. A word that is unknown means a file, RFC 2183, 2.8.
-placed := (all: &headers.Headers, what: &kind.Kind) -> (Option(incoming.Place), Option(str)) {
+// The first carriage return that no line feed follows.
+returns := (src: &str, from: int, to: int) -> Option(int) {
+    for i in from..to { if src[i] == '\r' and src.get(i + 1) != Some('\n') { return Some(i) } }
+    None
+}
+// What `Content-Disposition` says, and how many parameters it has. A word that is unknown means a
+// file, RFC 2183, 2.8.
+placed := (
+    all: &headers.Headers
+    what: &kind.Kind
+) -> (Option(incoming.Place), Option(str), int) {
     mut place: Option(incoming.Place) = None
     mut name: Option(str) = None
+    mut count := 0
     if all.raw("Content-Disposition") is Some(raw) {
         end := raw.find(";").or(raw.len())
         word := raw.view(0, end).trim().lower()
@@ -182,11 +208,12 @@ placed := (all: &headers.Headers, what: &kind.Kind) -> (Option(incoming.Place), 
             place = Some(.Attachment)
         }
         for one in params.read(raw.view(end, raw.len())) {
+            count += 1
             if one.name == "filename" and name is None { name = Some(one.value.copy()) }
         }
     }
     if name is None { name = what.param("name") }
-    (place, name)
+    (place, name, count)
 }
 within := (
     src: &str
@@ -200,6 +227,9 @@ within := (
     if what.is_of("multipart") {
         pieces := ranges(src, from, to, what.param("boundary").or("").trim_end(), state)
         if pieces.len() > 0 {
+            if not (way is Plain) {
+                state.note!(from, incoming.Fault.Wrapped(way.name()))
+            }
             otherwise := { what.name() == "multipart/digest" => "message/rfc822", "text/plain" }
             mut parts: List(incoming.Part) = []
             for (start, end) in pieces {
@@ -214,7 +244,7 @@ within := (
         Ok(incoming.Content.Message(message(src, from, to, depth + 1, state)?))
     (bytes, is_odd) := way.read(src.view(from, to))
     if is_odd {
-        state.note!(from, incoming.Fault.Coded({ way is Base64 => "base64", "quoted-printable" }))
+        state.note!(from, incoming.Fault.Coded(way.name()))
     }
     not is_message => Ok(incoming.Content.Bytes(bytes))
     // RFC 2046, 5.2.1 wants none of this, and some programs do it.
@@ -225,24 +255,26 @@ within := (
     state.outer = outer
     Ok(incoming.Content.Message(it?))
 }
-// Where the parts begin and end. The line end in front of a boundary belongs to the boundary.
+// Where the parts begin and end. The line end in front of a boundary belongs to the boundary. It
+// looks for the boundary and not at each line, since those that stand in each other do so for the
+// same bytes again.
 ranges := (src: &str, from: int, to: int, boundary: &str, state: &mut State) -> List((int, int)) {
     mut out: List((int, int)) = []
     boundary == "" => out
-    sign := "--{boundary}"
+    sign := "\n--{boundary}"
+    region := src.view(0, to)
     mut start: Option(int) = None
-    mut at := from
-    while at < to {
-        next := headers.line_end(src, at, to)
-        if src.starts_with(&sign, at) and at + sign.len() <= next {
-            rest := src.view(at + sign.len(), next).trim_end()
-            if rest == "" or rest == "--" {
-                if start is Some(begin) { out.push!((begin, before(src, begin, at))) }
-                start = { rest == "" => Some(next), None }
-                if rest == "--" { return out }
-            }
+    // The empty line behind the headers ends right in front.
+    mut at := numbers.max(from - 1, 0)
+    while region.find(&sign, at) is Some(found) {
+        next := headers.line_end(src, found + 1, to)
+        rest := src.view(found + sign.len(), next).trim_end()
+        if rest == "" or rest == "--" {
+            if start is Some(begin) { out.push!((begin, before(src, begin, found + 1))) }
+            start = { rest == "" => Some(next), None }
+            if rest == "--" { return out }
         }
-        at = next
+        at = next - 1
     }
     if start is Some(begin) {
         out.push!((begin, to))

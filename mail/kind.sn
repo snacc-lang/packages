@@ -24,6 +24,7 @@ pub Kind := priv (main: str, sub: str, params: List(params.Param)) {
         for one in &self.params { if one.name == name { return Some(one.value) } }
         None
     }
+    pub(reading) count := (&self) -> int { self.params.len() }
     pub str := (&self) -> str {
         mut to := fold.Writer.new()
         self.write(&mut to)
@@ -41,12 +42,12 @@ wrong := (text: &str, why: str) -> problem.InputError {
 // What a header says, or None when it is no type.
 pub read := (raw: &str) -> Option(Kind) {
     end := raw.find(";").or(raw.len())
-    mut text := ""
+    mut kept: List(u8) = []
     for one in scan.pieces(raw.view(0, end)) {
         if one.token is scan.Comment(_) { continue }
-        text = "{text}{raw.view(one.from, one.to)}"
+        kept.push_slice!(raw, one.from, one.to)
     }
-    (main, sub) := text.cut("/")?
+    (main, sub) := str.from(&kept).cut("/")?
     not is_name(main) or not is_name(sub) => None
     Some(Kind(main.lower(), sub.lower(), params.read(raw.view(end, raw.len()))))
 }

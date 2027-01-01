@@ -6,17 +6,21 @@ use std.strings
 
 // What a server says.
 
+// At most so many characters of an answer stand in an error. Some have a link that says more.
+pub most := 500
+
 // An enhanced code, RFC 3463, such as 5.1.1: what went wrong, for programs.
 pub Status := (kind: int, subject: int, detail: int) {
     pub str := (&self) -> str { "{self.kind}.{self.subject}.{self.detail}" }
 }
-// One answer. `lines` are for people, without the codes.
+// One answer. `lines` are for people, without the codes, and as the server wrote them: `str` has
+// them without what a terminal would obey.
 pub Reply := (code: int, status: Option(Status), lines: List(str)) {
     // Whether the same may work later.
     pub is_temporary := (&self) -> bool { self.code / 100 == 4 }
     pub str := (&self) -> str {
         code := { self.status is Some(status) => "{self.code} {status}", self.code.str() }
-        "{code} {problem.shown(&self.lines.join(" "))}".trim_end()
+        "{code} {problem.shown(&self.lines.join(" "), most)}".trim_end()
     }
 }
 

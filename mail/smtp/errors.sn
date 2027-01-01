@@ -33,8 +33,11 @@ pub SendError :=
         TooLarge(size: int, most: int) |
         // The server said what it may not.
         Protocol(why: str) |
-        // A wait took too long. Nobody gets the message.
+        // An answer took longer than `timeout`, or all of it longer than `total`. Nobody gets the
+        // message.
         Timeout(step: str) |
+        // It took the connection and said nothing, as one does that waits for TLS.
+        Silent |
         // The whole message was sent, and no answer came: **it may have arrived or not**.
         Unsure(why: str) |
         // The connection is of no use anymore, and this is what happened to it.
@@ -44,8 +47,9 @@ pub SendError :=
         self is {
             Rejected(_, reply) => reply.is_temporary()
             Auth(reply, _) => reply.is_temporary()
-            Recipients(all) => all.any((one) { one.reply.is_temporary() })
-            Io(_) | Timeout(_) | Broken(_) => True
+            // The same message goes to the same people, so one who is refused for good is enough.
+            Recipients(all) => all.all((one) { one.reply.is_temporary() })
+            Io(_) | Timeout(_) | Silent | Broken(_) => True
             _ => False
         }
     }
@@ -61,11 +65,15 @@ pub SendError :=
         self is {
             Config(why) => why
             Io(error) => error.str()
-            Tls(error) => "TLS: {error}"
+            Tls(error) => {
+                error is tls.Protocol(_) =>
+                    "TLS: {error}. Where TLS begins later, as on port 587, the address has smtp://"
+                "TLS: {error}"
+            }
             Rejected(step, reply) => "the server refused {step}: {reply}"
-            Auth(reply, detail) => {
-                detail == "" => "cannot sign in: {reply}"
-                "cannot sign in: {reply} ({problem.shown(&detail)})"
+            Auth(said, detail) => {
+                detail == "" => "cannot sign in: {said}"
+                "cannot sign in: {said} ({problem.shown(&detail, reply.most)})"
             }
             Recipients(all) => {
                 text := all.map((one) { one.str() }).join("; ")
@@ -76,6 +84,8 @@ pub SendError :=
                 "the message has {size} bytes, and the server takes at most {most}"
             Protocol(why) => "the server broke the protocol: {why}"
             Timeout(step) => "no answer to {step} came in time"
+            Silent =>
+                "the server says nothing. Where TLS begins at once, as on port 465, the address has smtps://"
             Unsure(why) => "the message was sent and may have arrived or not: {why}"
             Broken(why) => "the connection is gone: {why}"
         }

@@ -21,6 +21,8 @@ pub MessageError :=
         Id(field: str, id: str) |
         // Pictures without a page that shows them.
         NoHtml |
+        // A message that goes along and has a zero byte, which no server takes.
+        Zero(field: str) |
         // A file or a picture whose kind says that it has parts, which a message makes itself.
         Multipart(field: str) |
         // A `Date` of four digits cannot say this year.
@@ -38,6 +40,8 @@ pub MessageError :=
             Id(field, id) =>
                 "`{field}` is `{shown(&id)}`: an id has the form `left@right`, without `<` and `>`"
             NoHtml => "`pictures` stand in `html`, and there is none: put them in `files`"
+            Zero(field) =>
+                "`{field}` has a message with a zero byte in it: give it the kind `application/octet-stream`"
             Multipart(field) =>
                 "`{field}` has one of a kind `multipart/..`: give the files in it one by one"
             Year(year) => "`date` is in the year {year}, and a header has 1900 to 9999"
@@ -46,12 +50,12 @@ pub MessageError :=
     }
 }
 
-// A text of somebody else as a message can show it: on one line, and not all of a long one.
-pub shown := (text: &str) -> str {
+// A text of somebody else as a message can show it: on one line, and at most so many characters.
+pub shown := (text: &str, most: int = 60) -> str {
     mut out: List(u8) = []
     mut count := 0
     for one in text.chars() {
-        if count == 60 {
+        if count == most {
             out.push_str!("...")
             break
         }
@@ -76,6 +80,6 @@ pub is_control := (c: u8) -> bool { (c < ' ' and c != '\t') or c == 127 }
 
 test "a text that is shown stays on its line" {
     shown("a\r\nb\xFF") == "a\xEF\xBF\xBD\xEF\xBF\xBDb\xEF\xBF\xBD"
-    shown("x".repeat(100)) == "{"x".repeat(60)}..."
+    shown("x".repeat(100)) == "{"x".repeat(60)}..." and shown("abc", most = 2) == "ab..."
     line("subject", "a\nBcc: b") == Err(Control("subject", 10, 1))
 }

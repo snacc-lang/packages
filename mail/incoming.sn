@@ -50,21 +50,21 @@ pub Incoming := (
         to := { self.replies.len() > 0 => self.replies.copy(), self.from.copy() }
         mut cc: List(address.Address) = []
         if all {
-            for one in self.to.concat(&self.cc) {
-                known := one.is_same(&from) or to.any((other) { other.is_same(one) })
-                if not known { cc.push!(one.copy()) }
-            }
+            others := self.to.concat(&self.cc)
+            cc = address.unique(&others, known = &to.copy().pushed(from.copy()))
         }
-        // RFC 5322, 3.6.4.
-        mut before := self.references.copy()
-        if before.len() == 0 and self.parents.len() == 1 { before = self.parents.copy() }
+        // RFC 5322, 3.6.4. An id beyond ASCII would ask for a server with SMTPUTF8, so who sends
+        // one could not be answered.
+        usual := problem.is_printable
+        mut before := self.references.filter(usual)
+        if before.len() == 0 and self.parents.len() == 1 { before = self.parents.filter(usual) }
         is_answer := self.subject.len() >= 3 and self.subject.slice(0, 3).lower() == "re:"
         message.Message(
             from
             to = to
             subject = { is_answer => self.subject, "Re: {self.subject}" }
-            cc = address.unique(&cc)
-            parent = self.id.copy()
+            cc = cc
+            parent = { self.id is Some(id) and usual(&id) => Some(id), None }
             references = before
         )
     }
@@ -152,9 +152,14 @@ pub Flaw := (at: int, what: Fault) {
     pub str := (&self) -> str { "byte {self.at}: {self.what}" }
 }
 pub Fault :=
-        // The headers end with a line that is none, which the text begins with.
+        // A line among the headers is none. It ends them, and the text begins with it.
         NoHeader |
-        // An address that is none was left out.
+        // The headers begin with a blank, and what stands on that line was left out.
+        Fold |
+        // A carriage return without a line feed in the headers. Some programs end a line there, and
+        // see other headers. Here it goes.
+        Return |
+        // An address that is none was left out, or one has something beside it that was.
         Address(header: str, text: str, why: str) |
         // A header that says nothing readable, such as a date. It was left out.
         Value(header: str, text: str) |
@@ -164,6 +169,9 @@ pub Fault :=
         Encoding(name: str) |
         // Base64 or quoted-printable with something else in it, which was left out or kept.
         Coded(name: str) |
+        // It has parts and says that all of them together are encoded, which cannot be. They were
+        // read as they stand there.
+        Wrapped(name: str) |
         // It says that it has parts, and none of them begins. Its bytes are in one.
         NoParts |
         // The last part has no end, so something may be missing.
@@ -171,12 +179,14 @@ pub Fault :=
     pub str := (&self) -> str {
         self is {
             NoHeader => "a line among the headers is none, and ends them"
-            Address(header, text, why) =>
-                "`{problem.shown(&text)}` in `{header}` is no address: {why}"
+            Fold => "the headers begin with the end of one"
+            Return => "a carriage return stands alone in the headers"
+            Address(header, text, why) => "`{problem.shown(&text)}` in `{header}`: {why}"
             Value(header, text) => "`{header}` cannot be read: `{problem.shown(&text)}`"
             Twice(header) => "`{header}` stands there more than once"
             Encoding(name) => "the encoding `{problem.shown(&name)}` is not known"
             Coded(name) => "there is something else in the {name}"
+            Wrapped(name) => "parts are encoded as `{problem.shown(&name)}`, each and not together"
             NoParts => "a message with parts has none"
             NoEnd => "the last part has no end"
         }
@@ -187,19 +197,33 @@ pub Fault :=
 pub Limits := (
     // Bytes in all.
     size: int = 64 * 1024 * 1024
-    // How far parts and messages stand in each other.
+    // How far parts and messages stand in each other. Never more than 100, whatever this says,
+    // since each level takes one more look at all that is in it.
     depth: int = 32
     parts: int = 10_000
-    // Headers of one part.
-    headers: int = 10_000
+    // Headers of all parts, and the addresses, ids and parameters in them.
+    headers: int = 100_000
+    // Bytes of one header.
+    header: int = 1024 * 1024
 )
-pub LimitError := Size(int) | Depth(int) | Count(int) | Headers(int) {
+// What no `depth` goes beyond.
+pub deepest := 100
+
+pub LimitError := Size(int) | Depth(int) | Count(int) | Headers(int) | Header(int) {
     pub str := (&self) -> str {
         self is {
             Size(most) => "the message has more than {most} bytes: raise `size` of the limits"
-            Depth(most) => "more than {most} parts stand in each other: raise `depth` of the limits"
+            Depth(most) => {
+                more := {
+                    most < deepest => ": raise `depth` of the limits"
+                    ", which is never read"
+                }
+                "more than {most} parts stand in each other{more}"
+            }
             Count(most) => "the message has more than {most} parts: raise `parts` of the limits"
-            Headers(most) => "a part has more than {most} headers: raise `headers` of the limits"
+            Headers(most) =>
+                "the message has more than {most} headers and things in them: raise `headers` of the limits"
+            Header(most) => "a header has more than {most} bytes: raise `header` of the limits"
         }
     }
 }

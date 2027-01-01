@@ -19,7 +19,11 @@ fits := (text: &str) -> bool {
     all := mail.signatures(&bytes)
     one := all[0].copy().expect("a signature")
     other := str.from(&bytes).replace("there", "where").bytes()
+    // As it stands in a mailbox on disk.
+    local := str.from(&bytes).replace("\r\n", "\n").bytes()
+    its := mail.signatures(&local)[0].copy().expect("a signature")
     one.check(&bytes, &record, now) == Ok(())
+        and its.check(&local, &record, now) == Ok(())
         and one.check(&other, &record, now) == Err(mail.SignatureError.Body)
 }
 

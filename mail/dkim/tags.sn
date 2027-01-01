@@ -1,6 +1,7 @@
 pub(package, dkim)
 
 use std.strings
+use words
 
 // `name=value; name=value`, RFC 6376, 3.2, of a signature and of a key in DNS.
 
@@ -23,12 +24,7 @@ pub Tags := (all: List((str, str))) {
         None
     }
     // One that folds can stand in, such as base64.
-    pub dense := (&self, name: &str) -> Option(str) {
-        mut out: List(u8) = []
-        value := self.get(name)?
-        for i in 0..value.len() { if not value[i].is_space() { out.push!(value[i]) } }
-        Some(str.from(&out))
-    }
+    pub dense := (&self, name: &str) -> Option(str) { Some(words.dense(&self.get(name)?)) }
     // What stands between `:`.
     pub list := (&self, name: &str) -> Option(List(str)) {
         Some(self.dense(name)?.split(":").strs())
