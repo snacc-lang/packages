@@ -1,0 +1,84 @@
+use jpeg.color
+use jpeg.markers
+use jpeg.render
+use meta.Meta
+use pixels.Layout
+use problem.(Error, Limits)
+use sheet.Sheet
+
+// Reads baseline, extended and progressive JPEG of 8 bits, gray or three colors.
+
+// Whether the three components are red, green and blue as they are.
+plain := (file: &markers.File) -> bool {
+    file.jfif => False
+    file.adobe is Some(transform) => transform == 0
+    parts := &file.frame.parts
+    parts[0].id == 'R' and parts[1].id == 'G' and parts[2].id == 'B'
+}
+
+// The gray or RGB samples of the components of a file.
+assemble := (file: &markers.File) -> Sheet {
+    frame := &file.frame
+    width := frame.width
+    height := frame.height
+    mut planes: List(render.Plane) = []
+    for part in &frame.parts { planes.push!(render.plane(part)) }
+    if planes.len() == 1 {
+        mut data: List(u8) = []
+        data.reserve!(width * height)
+        for y in 0..height {
+            start := y * planes[0].stride
+            data.extend_slice!(&planes[0].samples, start, start + width)
+        }
+        return Sheet(width, height, Layout(False, False, 8), data)
+    }
+    room := (width + 31) / 8 * 8 + 32
+    mut sums: List(u16) = List.repeat(u16(0), room + 2)
+    mut rows: List(List(u8)) = List.repeat(List.repeat(u8(0), room), 3)
+    mut data: List(u8) = List.repeat(0, width * height * 3 + 32)
+    rgb := plain(file)
+    for y in 0..height {
+        for i in 0..3 {
+            part := &frame.parts[i]
+            color.widened(
+                &planes[i]
+                y
+                frame.h / part.h
+                frame.v / part.v
+                &mut sums
+                &mut rows[i]
+            )
+        }
+        to := y * width * 3
+        if rgb {
+            for x in 0..width {
+                for i in 0..3 { data[to + x * 3 + i] = rows[i][x] }
+            }
+        } else {
+            color.rgb(&rows[0], &rows[1], &rows[2], width, &mut data, to)
+        }
+    }
+    data.truncate!(width * height * 3)
+    Sheet(width, height, Layout(True, False, 8), data)
+}
+
+pub read := (src: &List(u8), limits: &Limits) -> Result((Sheet, Meta), Error) {
+    file := markers.read(src, limits, False)?
+    for part in &file.frame.parts {
+        if file.frame.h % part.h != 0 or file.frame.v % part.v != 0 {
+            return Err(Error(
+                Some(.Jpeg)
+                0,
+                .Unsupported("sampling factors that do not divide each other")
+            ))
+        }
+    }
+    Ok((assemble(&file), file.meta.copy()))
+}
+
+// Width, height and layout, and what stands in front of the first scan.
+pub head := (src: &List(u8), limits: &Limits) -> Result(((int, int, Layout), Meta), Error) {
+    file := markers.read(src, limits, True)?
+    layout := Layout(file.frame.parts.len() == 3, False, 8)
+    Ok(((file.frame.width, file.frame.height, layout), file.meta.copy()))
+}

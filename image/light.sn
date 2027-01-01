@@ -1,0 +1,60 @@
+use std.floats
+
+// Arithmetic on colors happens in linear light. sRGB samples are taken there and back by tables.
+
+pub Curve := Srgb | Linear
+
+steps := 4096
+
+encoded := (x: f64) -> f64 {
+    x <= 0.0031308 => x * 12.92
+    1.055 * x.pow(1.0 / 2.4) - 0.055
+}
+
+decoded := (x: f64) -> f64 {
+    x <= 0.04045 => x / 12.92
+    ((x + 0.055) / 1.055).pow(2.4)
+}
+
+// sRGB of the square of `i / steps`: by the square root a table this small is fine near black,
+// where the curve is steep.
+table := {
+    mut out: List(f32) = []
+    for i in 0..steps + 2 {
+        root := f64(i) / f64(steps)
+        out.push!(f32(encoded(root * root) * 65_535.0))
+    }
+    out
+}
+
+// The linear light of each sample that a pixel of this depth can hold.
+pub Decoder := (values: List(f32), shift: int) {
+    pub new := (depth: int, curve: Curve) -> Decoder {
+        most := { depth == 8 => 255, 65_535 }
+        mut values: List(f32) = []
+        values.reserve!(most + 1)
+        for i in 0..most + 1 {
+            x := f64(i) / f64(most)
+            values.push!(f32(curve is { Srgb => decoded(x), Linear => x }))
+        }
+        // The high byte of `v * 257` is `v`.
+        Decoder(values, { depth == 8 => 8, 0 })
+    }
+    // 0 to 1.
+    pub of := (&self, sample: u16) -> f32 { self.values[int(bits.shr(sample, self.shift))] }
+}
+
+// A linear value as a 16-bit sample. What is outside of 0 to 1 becomes the nearer end.
+pub sample := (x: f32, curve: Curve) -> u16 {
+    not (x > 0) => 0
+    x >= 1 => 65_535
+    curve is {
+        Linear => u16((x * 65_535 + 0.5).floor())
+        Srgb => {
+            at := x.sqrt() * 4096
+            i := int(at.floor())
+            low := table[i]
+            u16((low + (table[i + 1] - low) * (at - f32(i)) + 0.5).floor())
+        }
+    }
+}

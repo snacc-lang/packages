@@ -1,0 +1,132 @@
+// The cosine transforms in whole numbers, as `jidctint.c` and `jfdctint.c` of the Independent JPEG
+// Group do them, to the last bit. Eight columns go at once.
+
+pub Row := Simd(i32, 8)
+pub Square := Array(Row, 8)
+
+// A shift that keeps the sign, for numbers below 2^30.
+@Inline(Always)
+pub down := (v: Row, by: int) -> Row {
+    bias: Row = Simd.splat(0x4000_0000)
+    (v +% bias).shr(by) -% bias.shr(by)
+}
+
+@Inline(Always)
+round := (v: Row, by: int) -> Row { down(v +% Simd.splat(bits.shl(i32(1), by - 1)), by) }
+
+@Inline(Always)
+times := (v: Row, by: i32) -> Row { v *% Simd.splat(by) }
+
+// Rows become columns: three rounds of interleaving the first half with the second.
+@Inline(Always)
+shuffled := (m: &Square) -> Square {
+    (a, b) := m[0].zip(m[4])
+    (c, d) := m[1].zip(m[5])
+    (e, f) := m[2].zip(m[6])
+    (g, h) := m[3].zip(m[7])
+    [a, b, c, d, e, f, g, h]
+}
+
+@Inline(Always)
+pub transpose := (m: &Square) -> Square {
+    once := shuffled(m)
+    twice := shuffled(&once)
+    shuffled(&twice)
+}
+
+// What both passes of the inverse transform do before they shift.
+@Inline(Always)
+inverse := (v: &Square) -> Square {
+    z1 := times(v[2] +% v[6], 4433)
+    even2 := z1 +% times(v[6], -15137)
+    even3 := z1 +% times(v[2], 6270)
+    even0 := (v[0] +% v[4]).shl(13)
+    even1 := (v[0] -% v[4]).shl(13)
+    t10 := even0 +% even3
+    t13 := even0 -% even3
+    t11 := even1 +% even2
+    t12 := even1 -% even2
+
+    y1 := v[7] +% v[1]
+    y2 := v[5] +% v[3]
+    y3 := v[7] +% v[3]
+    y4 := v[5] +% v[1]
+    y5 := times(y3 +% y4, 9633)
+    w1 := times(y1, -7373)
+    w2 := times(y2, -20995)
+    w3 := times(y3, -16069) +% y5
+    w4 := times(y4, -3196) +% y5
+    odd0 := times(v[7], 2446) +% w1 +% w3
+    odd1 := times(v[5], 16819) +% w2 +% w4
+    odd2 := times(v[3], 25172) +% w2 +% w3
+    odd3 := times(v[1], 12299) +% w1 +% w4
+
+    [
+        t10 +% odd3
+        t11 +% odd2
+        t12 +% odd1
+        t13 +% odd0
+        t13 -% odd0
+        t12 -% odd1
+        t11 -% odd2
+        t10 -% odd3
+    ]
+}
+
+// Dequantized coefficients to samples around 0.
+@Inline(Always)
+pub idct := (m: &Square) -> Square {
+    mut first := inverse(m)
+    for i in 0..8 { first[i] = round(first[i], 11) }
+    mut second := inverse(&transpose(&first))
+    for i in 0..8 { second[i] = round(second[i], 18) }
+    transpose(&second)
+}
+
+// One pass of the forward transform along the eight values of `v`. The first scales up by 4, the
+// second takes that back.
+@Inline(Always)
+forward := (v: &Square, first: bool) -> Square {
+    t0 := v[0] +% v[7]
+    t7 := v[0] -% v[7]
+    t1 := v[1] +% v[6]
+    t6 := v[1] -% v[6]
+    t2 := v[2] +% v[5]
+    t5 := v[2] -% v[5]
+    t3 := v[3] +% v[4]
+    t4 := v[3] -% v[4]
+    t10 := t0 +% t3
+    t13 := t0 -% t3
+    t11 := t1 +% t2
+    t12 := t1 -% t2
+    by := { first => 11, 15 }
+    z1 := times(t12 +% t13, 4433)
+
+    y1 := t4 +% t7
+    y2 := t5 +% t6
+    y3 := t4 +% t6
+    y4 := t5 +% t7
+    y5 := times(y3 +% y4, 9633)
+    w1 := times(y1, -7373)
+    w2 := times(y2, -20995)
+    w3 := times(y3, -16069) +% y5
+    w4 := times(y4, -3196) +% y5
+
+    [
+        { first => (t10 +% t11).shl(2), round(t10 +% t11, 2) }
+        round(times(t7, 12299) +% w1 +% w4, by)
+        round(z1 +% times(t13, 6270), by)
+        round(times(t6, 25172) +% w2 +% w3, by)
+        { first => (t10 -% t11).shl(2), round(t10 -% t11, 2) }
+        round(times(t5, 16819) +% w2 +% w4, by)
+        round(z1 +% times(t12, -15137), by)
+        round(times(t4, 2446) +% w1 +% w3, by)
+    ]
+}
+
+// Samples around 0 to coefficients, each 8 times as large as the transform says.
+@Inline(Always)
+pub fdct := (m: &Square) -> Square {
+    rows := forward(&transpose(m), True)
+    forward(&transpose(&rows), False)
+}

@@ -1,0 +1,32 @@
+// The fourth filter of PNG: of the byte to the left, the one above and the one above left, the one
+// that is nearest to left + above - above left.
+
+pub scalar := (a: int, b: int, c: int) -> int {
+    p := b - c
+    q := a - c
+    pa := { p < 0 => -p, p }
+    pb := { q < 0 => -q, q }
+    both := p + q
+    pc := { both < 0 => -both, both }
+    pa <= pb and pa <= pc => a
+    pb <= pc => b
+    c
+}
+
+// The same for many bytes at once.
+pub guess(n: int) := (a: Simd(u8, n), b: Simd(u8, n), c: Simd(u8, n)) -> Simd(u8, n) {
+    x: Simd(i16, n) = a.truncate()
+    y: Simd(i16, n) = b.truncate()
+    z: Simd(i16, n) = c.truncate()
+    zero: Simd(i16, n) = Simd.splat(0)
+    p := y -% z
+    q := x -% z
+    both := p +% q
+    pa := p.max(zero -% p)
+    pb := q.max(zero -% q)
+    pc := both.max(zero -% both)
+    // `a` unless another is strictly nearer, then `b` unless `c` is.
+    other := pb.lt(pc).or(pb.eq(pc)).select(y, z)
+    best := pb.min(pc)
+    best.lt(pa).select(other, x).truncate()
+}

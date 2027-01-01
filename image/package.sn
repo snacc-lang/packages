@@ -1,0 +1,192 @@
+use blend
+use bmp
+use format
+use gif
+use jpeg
+use meta
+use picture
+use pixels
+use png
+use pnm
+use problem
+use qoi
+use resize
+use shape
+use sheet
+use std.lists
+use std.package
+use std.time
+
+// Pictures in memory, and PNG, JPEG, GIF, QOI, BMP and PPM.
+
+about := package.About("snacc/image", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+pub Picture := picture.Picture
+pub Pixel := pixels.Pixel
+pub Sample := pixels.Sample
+pub Layout := pixels.Layout
+pub Gray := pixels.Gray
+pub GrayAlpha := pixels.GrayAlpha
+pub Rgb := pixels.Rgb
+pub Rgba := pixels.Rgba
+
+pub Axis := shape.Axis
+pub Filter := resize.Filter
+pub Mode := blend.Mode
+pub Curve := blend.Curve
+
+pub Kind := problem.Kind
+pub Error := problem.Error
+pub Problem := problem.Problem
+pub Limits := problem.Limits
+pub Meta := meta.Meta
+pub Text := meta.Text
+
+pub Format := format.Format
+pub Chroma := jpeg.Chroma
+pub PngOptions := png.Options
+pub JpegOptions := jpeg.Options
+pub PngForm := png.Form
+pub PngColor := png.Color
+
+// What the beginning of a file says, without its pixels. `layout` is that of the samples in the
+// file, so the pixel type that loses nothing.
+pub Info := (kind: problem.Kind, width: int, height: int, layout: pixels.Layout, meta: meta.Meta)
+
+// The frames of an animation, each as it is seen.
+pub Animation(P) := (
+    frames: List(Frame(P))
+    // How often it runs again, 0 for ever. `None` is once.
+    loops: Option(int)
+)
+
+Animation(P: pixels.Pixel) {
+    // An animation as a GIF. Each frame has at most 256 colors, and delays are rounded to
+    // hundredths of a second.
+    pub print := (
+        &self
+        comments: List(meta.Text) = []
+    ) -> Result(List(u8), problem.Error) {
+        mut stills: List(gif.Still) = []
+        step := 10 * time.millisecond
+        for frame in &self.frames {
+            stills.push!(gif.Still(sheet.of(&frame.picture), (frame.delay + step / 2) / step))
+        }
+        gif.write(&stills, self.loops.copy(), &comments)
+    }
+}
+
+// `delay` is how long the frame stays, as `std.time` has it. GIF counts hundredths of a second.
+pub Frame(P) := (picture: picture.Picture(P), delay: int)
+
+// Which format a file is, by its first bytes.
+pub kind := format.kind
+
+unknown := (src: &List(u8)) -> problem.Error {
+    problem.Error(None, 0, { src.len() == 0 => .Truncated("the first byte"), .Unknown })
+}
+
+// The pixels of any of the formats, as the pixel type that is expected.
+samples := (src: &List(u8), limits: &problem.Limits) -> Result(sheet.Sheet, problem.Error) {
+    Some(found) := format.kind(src) else => return Err(unknown(src))
+    found is {
+        Png => {
+            (out, _) := png.read(src, limits)?
+            Ok(out)
+        }
+        Jpeg => {
+            (out, _) := jpeg.read(src, limits)?
+            Ok(out)
+        }
+        Gif => {
+            read := gif.read(src, limits, True)?
+            gif.Read(stills, ..) := read
+            mut all := stills
+            Ok(all.swap_remove!(0).sheet)
+        }
+        Qoi => qoi.read(src, limits)
+        Bmp => bmp.read(src, limits)
+        Pnm => pnm.read(src, limits)
+    }
+}
+
+pub parse(P: pixels.Pixel) := (src: &List(u8), limits: problem.Limits = problem.Limits()) -> Result(
+    picture.Picture(P)
+    problem.Error
+) {
+    Ok(samples(src, &limits)?.picture())
+}
+
+// Every frame of a GIF, and one for any other format.
+pub parse_frames(P: pixels.Pixel) := (
+    src: &List(u8)
+    limits: problem.Limits = problem.Limits()
+) -> Result(Animation(P), problem.Error) {
+    if format.kind(src) is Some(Gif) {
+        read := gif.read(src, &limits, False)?
+        mut frames: List(Frame(P)) = []
+        for still in &read.stills {
+            delay := still.delay * 10 * time.millisecond
+            frames.push!(Frame(still.sheet.picture(), delay))
+        }
+        return Ok(Animation(frames, read.loops.copy()))
+    }
+    Ok(Animation([Frame(parse(src, limits.copy())?, 0)], None))
+}
+
+pub info := (
+    src: &List(u8)
+    limits: problem.Limits = problem.Limits()
+) -> Result(Info, problem.Error) {
+    Some(found) := format.kind(src) else => return Err(unknown(src))
+    made := (size: (int, int, pixels.Layout), meta: meta.Meta) -> Info {
+        (width, height, layout) := size
+        Info(found.copy(), width, height, layout, meta)
+    }
+    found is {
+        Png => {
+            (size, said) := png.head(src, &limits)?
+            Ok(made(size, said))
+        }
+        Jpeg => {
+            (size, said) := jpeg.head(src, &limits)?
+            Ok(made(size, said))
+        }
+        Gif => Ok(made(gif.head(src)?, meta.Meta()))
+        Qoi => Ok(made(qoi.head(src)?, meta.Meta()))
+        Bmp => Ok(made(bmp.head(src)?, meta.Meta()))
+        Pnm => Ok(made(pnm.head(src)?, meta.Meta()))
+    }
+}
+
+// The file of a picture. A picture that the format cannot hold as it is gives `Unfit`.
+pub print(P: pixels.Pixel) := (
+    from: &picture.Picture(P)
+    as: format.Format
+) -> Result(List(u8), problem.Error) {
+    out := sheet.of(from)
+    as is {
+        Png(options) => png.write(&out, &options)
+        Jpeg(options) => jpeg.write(&out.plain(.Jpeg, False)?, &options)
+        Gif => gif.write(&[gif.Still(out, 0)], None, &[])
+        Qoi => qoi.write(&out)
+        Bmp => bmp.write(&out)
+        Pnm => pnm.write(&out)
+    }
+}
+
+test "every format there and back" {
+    small: picture.Picture(pixels.Rgb(u8)) = picture.Picture(3, 2, [
+        pixels.Rgb(0, 0, 0)
+        pixels.Rgb(255, 0, 0)
+        pixels.Rgb(0, 255, 0)
+        pixels.Rgb(0, 0, 255)
+        pixels.Rgb(9, 9, 9)
+        pixels.Rgb(9, 9, 9)
+    ])
+    for as in &[format.Format.Png(), .Gif, .Qoi, .Bmp, .Pnm] {
+        bytes := print(&small, as.copy())?
+        got: picture.Picture(pixels.Rgb(u8)) = parse(&bytes)?
+        got == small
+    }
+}

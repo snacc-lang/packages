@@ -1,0 +1,72 @@
+use light
+use picture.Picture
+use pixels.(Pixel, Rgba)
+use std.numbers
+
+// Drawing one picture onto another, as CSS compositing does it, but in linear light.
+
+pub Curve := light.Curve
+
+// `Over` lays one on the other, `Add` adds the light, `Multiply` darkens and `Screen` brightens.
+pub Mode := Over | Add | Multiply | Screen
+
+// Red, green, blue and alpha in linear light, the colors already times alpha.
+pub lit := (c: &Rgba(u16), from: &light.Decoder) -> Simd(f32, 4) {
+    alpha := f32(c.a) / 65_535
+    Simd([from.of(c.r), from.of(c.g), from.of(c.b), 1]) * Simd.splat(alpha)
+}
+
+pub unlit := (v: Simd(f32, 4), curve: Curve) -> Rgba(u16) {
+    alpha := v.lanes[3]
+    not (alpha > 0) => Rgba(0, 0, 0, 0)
+    shown := numbers.min(alpha, f32(1))
+    c := (v / Simd.splat(alpha)).lanes
+    Rgba(
+        light.sample(c[0], curve)
+        light.sample(c[1], curve)
+        light.sample(c[2], curve)
+        u16((shown * 65_535 + 0.5).floor())
+    )
+}
+
+mixed := (s: Simd(f32, 4), d: Simd(f32, 4), mode: Mode) -> Simd(f32, 4) {
+    one: Simd(f32, 4) = Simd.splat(1)
+    rest := one - Simd.splat(s.lanes[3])
+    mode is {
+        Over => s + d * rest
+        Add => (s + d).min(one)
+        // The alpha lane of both comes out as that of `Over`.
+        Screen => s + d - s * d
+        Multiply => s * (one - Simd.splat(d.lanes[3])) + d * rest + s * d
+    }
+}
+
+pub draw(P: Pixel) := (
+    base: &mut Picture(P)
+    top: &Picture(P)
+    x: int
+    y: int
+    mode: Mode
+    opacity: f32
+    curve: Curve
+) {
+    strength := numbers.clamp(opacity, f32(0), f32(1))
+    from := light.Decoder.new(P.layout().depth, curve)
+    // Offsets far outside would overflow the sums below, and touch nothing.
+    if x >= base.width or y >= base.height or x <= -top.width or y <= -top.height { return }
+    for row in numbers.max(0, -y)..numbers.min(top.height, base.height - y) {
+        for column in numbers.max(0, -x)..numbers.min(top.width, base.width - x) {
+            source := top.pixels[row * top.width + column].rgba()
+            if source.a == 0 { continue }
+            at := (row + y) * base.width + column + x
+            // What covers all stays exactly as it is.
+            if source.a == 65_535 and strength == 1 and mode is Over {
+                base.pixels[at] = P.of(source)
+                continue
+            }
+            s := lit(&source, &from) * Simd.splat(strength)
+            under := base.pixels[at].rgba()
+            base.pixels[at] = P.of(unlit(mixed(s, lit(&under, &from), mode), curve))
+        }
+    }
+}

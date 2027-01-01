@@ -1,0 +1,71 @@
+use blend
+use pixels.Pixel
+use quantize
+use resize
+use shape
+
+// A picture: rows from the top, each from the left, all in one list of `width * height` pixels.
+pub Picture(P) := (width: int, height: int, pixels: List(P)) {
+    // A picture of one color.
+    pub filled := (width: int, height: int, with: P) -> Picture(P) {
+        Picture(width, height, List.repeat(with, area(width, height)))
+    }
+    pub get := (&self, x: int, y: int) -> Option(&P) {
+        x < 0 or y < 0 or x >= self.width or y >= self.height => None
+        self.pixels.get(y * self.width + x)
+    }
+    // Panics outside of the picture, as a list does.
+    pub set! := (&mut self, x: int, y: int, to: P) {
+        if x < 0 or x >= self.width { panic("x = {x} is outside a width of {self.width}") }
+        self.pixels[y * self.width + x] = to
+    }
+    // The part of this width and height whose first pixel is at `x`, `y`. Panics when it is not
+    // all inside.
+    pub cropped := (&self, x: int, y: int, width: int, height: int) -> Picture(P) {
+        shape.cropped(self, x, y, width, height)
+    }
+    pub flipped := (&self, axis: shape.Axis) -> Picture(P) { shape.flipped(self, axis) }
+    // By quarter turns clockwise. -1 is one to the left.
+    pub turned := (&self, quarters: int) -> Picture(P) { shape.turned(self, quarters) }
+    // As the orientation of Exif says how a camera was held, 1 to 8.
+    pub oriented := (&self, orientation: int) -> Picture(P) { shape.oriented(self, orientation) }
+}
+
+Picture(P: Pixel) {
+    // The same picture with another pixel type, which is the one that is expected.
+    pub converted(Q: Pixel) := (&self) -> Picture(Q) {
+        mut out: List(Q) = []
+        out.reserve!(self.pixels.len())
+        for one in &self.pixels { out.push!(Q.of(one.rgba())) }
+        Picture(self.width, self.height, out)
+    }
+    // In linear light, unless `curve` says that the samples are linear already.
+    pub resized := (
+        &self
+        width: int
+        height: int
+        filter: resize.Filter = .Lanczos
+        curve: blend.Curve = .Srgb
+    ) -> Picture(P) {
+        resize.resized(self, width, height, filter, curve)
+    }
+    // Draws `top` with its first pixel at `x`, `y`. What falls outside is left out.
+    pub draw! := (
+        &mut self
+        top: &Picture(P)
+        x: int = 0
+        y: int = 0
+        mode: blend.Mode = .Over
+        opacity: f32 = 1
+        curve: blend.Curve = .Srgb
+    ) {
+        blend.draw(self, top, x, y, mode, opacity, curve)
+    }
+    // The same picture with at most `most` colors.
+    pub quantized := (&self, most: int = 256) -> Picture(P) { quantize.quantized(self, most) }
+}
+
+pub area := (width: int, height: int) -> int {
+    if width < 0 or height < 0 { panic("a picture of {width} by {height}") }
+    width * height
+}

@@ -1,0 +1,108 @@
+use picture.Picture
+use pixels.(Pixel, Rgba)
+use std.lists
+use std.maps
+use std.sort
+
+// Median cut: the box of colors that spreads the most is halved until there are enough boxes, and
+// each becomes the mean of what is in it.
+
+Entry := (color: Rgba(u16), count: int)
+
+channel := (c: &Rgba(u16), which: int) -> u16 {
+    which is {
+        0 => c.r
+        1 => c.g
+        2 => c.b
+        _ => c.a
+    }
+}
+
+// The channel of `from..to` that spreads the most, and how far.
+widest := (all: &List(Entry), from: int, to: int) -> (which: int, spread: int) {
+    mut best := (which = 0, spread = 0)
+    for which in 0..4 {
+        mut low: u16 = 65_535
+        mut high: u16 = 0
+        for i in from..to {
+            v := channel(&all[i].color, which)
+            if v < low { low = v }
+            if v > high { high = v }
+        }
+        spread := int(high) - int(low)
+        if spread > best.spread { best = (which = which, spread = spread) }
+    }
+    best
+}
+
+mean := (all: &List(Entry), from: int, to: int) -> Rgba(u16) {
+    mut sums: Array(int, 4) = .repeat(0)
+    mut count := 0
+    for i in from..to {
+        n := all[i].count
+        for which in 0..4 { sums[which] += int(channel(&all[i].color, which)) * n }
+        count += n
+    }
+    of := (which: int) -> u16 { u16((sums[which] + count / 2) / count) }
+    Rgba(of(0), of(1), of(2), of(3))
+}
+
+key := (c: &Rgba(u16)) -> u64 {
+    u64(c.r) * 0x1_0000_0000_0000 + u64(c.g) * 0x1_0000_0000 + u64(c.b) * 0x1_0000 + u64(c.a)
+}
+
+pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
+    if most < 1 { panic("cannot quantize to {most} colors") }
+    mut seen: maps.Map(u64, int) = maps.Map.new()
+    mut all: List(Entry) = []
+    for pixel in &from.pixels {
+        c := pixel.rgba()
+        id := key(&c)
+        seen.find(&id) is {
+            Some(at) => all[seen.values()[at]].count += 1
+            None => {
+                seen.set!(id, all.len())
+                all.push!(Entry(c, 1))
+            }
+        }
+    }
+    all.len() <= most => Picture(from.width, from.height, from.pixels.copy())
+    mut boxes: List((from: int, to: int)) = [(from = 0, to = all.len())]
+    while boxes.len() < most {
+        mut pick := -1
+        mut split := (which = 0, spread = 0)
+        for i in 0..boxes.len() {
+            found := widest(&all, boxes[i].from, boxes[i].to)
+            if found.spread > split.spread { pick = i, split = found }
+        }
+        if pick < 0 { break }
+        range := boxes[pick].copy()
+        mut part := all.slice(range.from, range.to)
+        which := split.which
+        part.sort_on!((e) { channel(&e.color, which) })
+        mut total := 0
+        for e in &part { total += e.count }
+        mut before := 0
+        mut cut := 1
+        for i in 0..part.len() - 1 {
+            before += part[i].count
+            cut = i + 1
+            if before * 2 >= total { break }
+        }
+        for i in 0..part.len() { all[range.from + i] = part[i].copy() }
+        boxes[pick] = (from = range.from, to = range.from + cut)
+        boxes.push!((from = range.from + cut, to = range.to))
+    }
+    mut chosen: maps.Map(u64, Rgba(u16)) = maps.Map.new()
+    for range in &boxes {
+        color := mean(&all, range.from, range.to)
+        for i in range.from..range.to { chosen.set!(key(&all[i].color), color.copy()) }
+    }
+    mut out: List(P) = []
+    out.reserve!(from.pixels.len())
+    for pixel in &from.pixels {
+        c := pixel.rgba()
+        out.push!(P.of(chosen.get(&key(&c)).expect("every color was counted")))
+    }
+    Picture(from.width, from.height, out)
+}

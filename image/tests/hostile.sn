@@ -1,0 +1,160 @@
+use image
+use std.compress
+use std.hash.crc32
+use std.lists
+use std.strings
+use std.testing
+
+// Files that nobody can trust: cut short, larger than they say, or changed at random. Each gets an
+// answer, never a panic. `snacc test --fuzz` searches further with the same properties.
+
+Dot := image.Rgba(u8)
+
+// Small limits, so that a lie about a size costs little.
+limits := () -> image.Limits { image.Limits(pixels = 65_536, bytes = 4 * 1024 * 1024, scans = 20) }
+
+// Reads everything that a file can be asked for.
+read := (src: &List(u8)) -> str {
+    _ = image.info(src, limits())
+    frames: Result(image.Animation(Dot), image.Error) = image.parse_frames(src, limits())
+    _ = frames.ok()
+    one: Result(image.Picture(Dot), image.Error) = image.parse(src, limits())
+    one is { Ok(_) => "", Err(why) => why.str() }
+}
+
+sample := () -> image.Picture(Dot) {
+    mut all: List(Dot) = []
+    for i in 0..19 * 13 { all.push!(image.Rgba(u8((i % 7) * 30), u8(i / 19 * 19), u8(i % 3), 255)) }
+    image.Picture(19, 13, all)
+}
+
+written := () -> List(List(u8)) {
+    pic := sample()
+    mut out: List(List(u8)) = []
+    formats := [
+        image.Format.Png(),
+        .Png((interlaced = True)),
+        .Png((form = Some(image.PngForm(.Indexed, 8)))),
+        .Jpeg(),
+        .Gif,
+        .Qoi,
+        .Bmp,
+        .Pnm
+    ]
+    for format in &formats {
+        out.push!(image.print(&pic, format.copy()).expect("a sample"))
+    }
+    out
+}
+
+// Files that others wrote, with what this package does not write: progressive and restart markers,
+// several frames, packed rows.
+samples := use "samples/"
+
+others := () -> List(List(u8)) { samples.map((file) { file.text.bytes() }) }
+
+test "every file cut anywhere is an error" {
+    for whole in &written().concat(&others()) {
+        read(whole) == ""
+        for len in 0..whole.len() { read(&whole.slice(0, len)) != "" }
+    }
+}
+
+test "every byte changed gets an answer" {
+    for whole in &written().concat(&others()) {
+        mut bytes := whole.copy()
+        for at in 0..bytes.len() {
+            was := bytes[at]
+            for value in [0, 1, 127, 128, 254, 255, was +% 1] {
+                bytes[at] = value
+                _ = read(&bytes)
+            }
+            bytes[at] = was
+        }
+    }
+}
+
+// A PNG of these parts with check sums that fit, so that what is wrong in it is reached.
+png := (header: &List(u8), data: &List(u8), extra: &List((str, List(u8)))) -> List(u8) {
+    mut out: List(u8) = [137, 'P', 'N', 'G', 13, 10, 26, 10]
+    chunk := (to: &mut List(u8), name: &str, body: &List(u8)) {
+        for shift in [16_777_216, 65_536, 256, 1] { to.push!(u8.truncate(body.len() / shift)) }
+        start := to.len()
+        to.push_str!(name)
+        to.extend!(body)
+        sum := int(crc32.of(to, from = start))
+        for shift in [16_777_216, 65_536, 256, 1] { to.push!(u8.truncate(sum / shift)) }
+    }
+    chunk(&mut out, "IHDR", header)
+    for (name, body) in extra { chunk(&mut out, name, body) }
+    chunk(&mut out, "IDAT", &compress.pack(data, .Zlib))
+    chunk(&mut out, "IEND", &[])
+    out
+}
+
+header := (width: u32, height: u32, depth: u8, color: u8, lace: u8) -> List(u8) {
+    mut out: List(u8) = []
+    for v in [width, height] {
+        shifts: List(u32) = [16_777_216, 65_536, 256, 1]
+        for shift in shifts { out.push!(u8.truncate(v / shift)) }
+    }
+    out.extend!(&[depth, color, 0, 0, lace])
+    out
+}
+
+test "sizes that lie and bombs" {
+    says := (file: &List(u8), what: str) -> bool { read(file).has(what) }
+    says(&png(&header(0xFFFF_FFFF, 0xFFFF_FFFF, 8, 2, 0), &[], &[]), "pixels")
+    says(&png(&header(0x7FFF_FFFF, 0x7FFF_FFFF, 16, 6, 0), &[], &[]), "raise `Limits(pixels = ..)`")
+    says(&png(&header(0, 5, 8, 2, 0), &[], &[]), "a picture of 0 by 5")
+    says(&png(&header(4, 4, 8, 2, 0), &[1, 2, 3], &[]), "fewer bytes")
+    // Ten megabytes of zeros behind a picture of one pixel.
+    bomb: List(u8) = List.repeat(0, 10_000_000)
+    says(&png(&header(1, 1, 8, 0, 0), &bomb, &[]), "more bytes")
+    mut packed: List(u8) = []
+    packed.push_str!("k\x00\x00")
+    packed.extend!(&compress.pack(&bomb, .Zlib))
+    says(&png(&header(1, 1, 8, 0, 0), &[0, 0], &[("zTXt", packed)]), "Limits(bytes")
+    says(&png(&header(1, 1, 8, 0, 0), &[9, 0], &[]), "unknown filter")
+    says(&png(&header(1, 1, 8, 3, 0), &[0, 7], &[("PLTE", [1, 2, 3])]), "not in the palette")
+    says(&png(&header(1, 1, 8, 0, 0), &[0, 0], &[("ABCD", [])]), "critical chunk `ABCD`")
+    says(&"BM".bytes(), "BMP: byte")
+    says(&"P6 99999999999999999999 1 255 ".bytes(), "too large")
+    says(&"P6 60000 60000 255 ".bytes(), "pixels")
+    // A QOI and a GIF that claim more than they hold.
+    says(&[u8('q'), 'o', 'i', 'f', 0, 1, 0, 0, 0, 0, 1, 0, 3, 0], "pixels")
+    says(&[u8('G'), 'I', 'F', '8', '9', 'a', 255, 255, 255, 255, 0, 0, 0], "pixels")
+    says(&[u8(1), 2, 3], "no PNG, JPEG")
+    says(&[], "ends inside")
+}
+
+test "any bytes are read without a panic" {
+    testing.counterexample(
+        (src: &List(u8)) {
+            _ = read(src)
+            True
+        }
+        cases = written().concat(&others())
+    ) == None
+}
+
+// Mutations alone rarely get past a check sum, so this builds the file around the parts.
+test "any PNG parts are read without a panic" {
+    testing.counterexample((it: &(u8, u8, u8, u8, u8, List(u8), List(u8), List(u8))) {
+        (width, height, depth, color, lace, data, palette, clear) := it
+        depths: List(u8) = [1, 2, 4, 8, 16]
+        colors: List(u8) = [0, 2, 3, 4, 6]
+        head := header(
+            u32(width % 20)
+            u32(height % 20)
+            depths[int(depth % 5)]
+            colors[int(color % 5)]
+            lace % 2
+        )
+        mut extra: List((str, List(u8))) = []
+        if palette.len() > 0 { extra.push!(("PLTE", palette.copy())) }
+        if clear.len() > 0 { extra.push!(("tRNS", clear.copy())) }
+        _ = read(&png(&head, data, &extra))
+        True
+    }) == None
+}

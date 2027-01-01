@@ -1,0 +1,114 @@
+use cursor
+use pixels.Layout
+use problem.(Error, Limits)
+use sheet.Sheet
+
+// PGM and PPM, as text (`P2`, `P3`) or binary (`P5`, `P6`), up to 16 bits.
+
+// A file behind its header. `most` is the value that stands for full.
+Head := (kind: int, width: int, height: int, most: int) {
+    layout := (&self) -> Layout {
+        Layout(self.kind == 3 or self.kind == 6, False, { self.most > 255 => 16, 8 })
+    }
+}
+
+blank := (c: u8) -> bool { c == ' ' or c == '\n' or c == '\r' or c == '\t' }
+
+// The next number, behind blanks and comments.
+number := (from: &mut cursor.Cursor, what: str) -> Result(int, Error) {
+    while from.left() > 0 {
+        c := from.src[from.at]
+        if c == '#' {
+            while from.left() > 0 and from.src[from.at] != '\n' { from.at += 1 }
+        } else if blank(c) {
+            from.at += 1
+        } else {
+            break
+        }
+    }
+    from.left() == 0 => Err(from.fail(.Truncated(what)))
+    mut value := 0
+    mut digits := 0
+    while from.left() > 0 and from.src[from.at] >= '0' and from.src[from.at] <= '9' {
+        value = value * 10 + int(from.src[from.at] - '0')
+        digits += 1
+        from.at += 1
+        if value > 0xFFFF_FFFF { return Err(from.broken("{what} is too large")) }
+    }
+    digits == 0 => Err(from.broken("{what} is no number"))
+    Ok(value)
+}
+
+header := (from: &mut cursor.Cursor) -> Result(Head, Error) {
+    from.byte!("the header")? != 'P' => Err(from.broken("no PNM begins like this"))
+    kind := from.byte!("the header")? - '0'
+    kind != 2 and kind != 3 and kind != 5 and kind != 6 =>
+        Err(from.fail(.Unsupported("a PNM other than P2, P3, P5 and P6")))
+    width := number(from, "the width")?
+    height := number(from, "the height")?
+    most := number(from, "the largest value")?
+    most < 1 or most > 65_535 => Err(from.broken("a largest value of {most}"))
+    // One blank stands between the header and binary data.
+    not blank(u8.truncate(from.byte!("the header")?)) =>
+        Err(from.broken("no blank behind the header"))
+    Ok(Head(kind, width, height, most))
+}
+
+pub head := (src: &List(u8)) -> Result((int, int, Layout), Error) {
+    mut from := cursor.Cursor(src, 0, .Pnm)
+    found := header(&mut from)?
+    Ok((found.width, found.height, found.layout()))
+}
+
+// Samples are brought to the full range of 8 or 16 bits, each to the nearest value.
+pub read := (src: &List(u8), limits: &Limits) -> Result(Sheet, Error) {
+    mut from := cursor.Cursor(src, 0, .Pnm)
+    found := header(&mut from)?
+    layout := found.layout()
+    bytes := layout.depth / 8
+    limits.room(found.width, found.height, layout.channels() * bytes).map_err((why) {
+        from.fail(why)
+    })?
+    count := found.width * found.height * layout.channels()
+    text := found.kind < 4
+    // A value takes at least one byte, and two in text.
+    count > from.left() + 1 => Err(from.fail(.Truncated("the pixels")))
+    full := { bytes == 2 => 65_535, 255 }
+    mut out: List(u8) = []
+    out.reserve!(count * bytes)
+    for _ in 0..count {
+        mut value := 0
+        if text {
+            value = number(&mut from, "a sample")?
+        } else if bytes == 2 {
+            value = from.be16!("the pixels")?
+        } else {
+            value = from.byte!("the pixels")?
+        }
+        if value > found.most {
+            return Err(from.broken("a sample of {value} where {found.most} is the most"))
+        }
+        scaled := (value * full + found.most / 2) / found.most
+        if bytes == 2 { out.push!(u8.truncate(scaled / 256)) }
+        out.push!(u8.truncate(scaled))
+    }
+    Ok(Sheet(found.width, found.height, layout, out))
+}
+
+// Gray becomes `P5` and color `P6`. There is no place for alpha.
+pub write := (from: &Sheet) -> Result(List(u8), Error) {
+    not from.opaque() => Err(Error(
+        Some(.Pnm)
+        -1,
+        .Unfit(
+            "PNM has no transparency: draw the picture on a background first"
+        )
+    ))
+    source := from.without_alpha()
+    mut out: List(u8) = []
+    kind := { source.layout.color => "P6", "P5" }
+    most := { source.layout.depth == 16 => 65_535, 255 }
+    out.push_str!("{kind}\n{source.width} {source.height}\n{most}\n")
+    out.extend!(&source.data)
+    Ok(out)
+}

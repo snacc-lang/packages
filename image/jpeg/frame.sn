@@ -1,0 +1,53 @@
+use jpeg.huffman
+
+// What the markers of a file say about its picture, and the coefficients as the scans fill them in.
+
+pub Component := (
+    id: int
+    // Samples in each minimum coded unit, across and down.
+    h: int
+    v: int
+    // The number of its quantization table.
+    table: int
+    // Blocks that are stored, which fill whole units, and those that the picture reaches.
+    wide: int
+    high: int
+    across: int
+    down: int
+    // Samples that belong to the picture.
+    width: int
+    height: int
+    // Taken from the table when the first scan of the component comes.
+    steps: List(i32)
+    coefficients: List(i16)
+    // Bit 0 once a scan has brought the first coefficient.
+    seen: bool
+    last: int
+)
+
+pub Frame := (
+    width: int
+    height: int
+    progressive: bool
+    parts: List(Component)
+    // The largest `h` and `v`, and how many units the picture is across and down.
+    h: int
+    v: int
+    across: int
+    down: int
+)
+
+pub Tables := (
+    steps: Array(Option(List(i32)), 4)
+    dc: Array(Option(huffman.Table), 4)
+    ac: Array(Option(huffman.Table), 4)
+    // Units between restart markers, 0 for none.
+    interval: int
+)
+
+// One component of a scan and the Huffman tables it uses.
+pub Member := (part: int, dc: int, ac: int)
+
+// The coefficients `from..=to` that a scan brings, and with `high` above 0 only one more bit of
+// them, the bit `low`.
+pub Scan := (members: List(Member), from: int, to: int, high: int, low: int)

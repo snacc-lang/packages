@@ -1,0 +1,32 @@
+use jpeg
+use png
+use problem.Kind
+
+// The formats as one says them, and which one a file is.
+
+pub Format :=
+    Png(options: png.Options = png.Options()) |
+    Jpeg(options: jpeg.Options = jpeg.Options()) |
+    Gif |
+    Qoi |
+    Bmp |
+    Pnm
+
+begins := (src: &List(u8), with: &List(u8)) -> bool {
+    src.len() < with.len() => False
+    for i in 0..with.len() {
+        if src[i] != with[i] { return False }
+    }
+    True
+}
+
+// By the first bytes, never by a name.
+pub kind := (src: &List(u8)) -> Option(Kind) {
+    begins(src, &[137, 'P', 'N', 'G']) => Some(.Png)
+    begins(src, &[0xFF, 0xD8, 0xFF]) => Some(.Jpeg)
+    begins(src, &['G', 'I', 'F', '8']) => Some(.Gif)
+    begins(src, &['q', 'o', 'i', 'f']) => Some(.Qoi)
+    begins(src, &['B', 'M']) => Some(.Bmp)
+    src.len() > 2 and src[0] == 'P' and src[1] >= '1' and src[1] <= '7' => Some(.Pnm)
+    None
+}

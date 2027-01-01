@@ -1,0 +1,220 @@
+use cursor
+use jpeg.color
+use jpeg.dct
+use jpeg.entropy
+use jpeg.format
+use problem.(Error, Problem)
+use sheet.Sheet
+use std.lists
+use std.numbers
+
+// Writes baseline JPEG with the same numbers as `cjpeg`: the same tables for a quality, the same
+// rounding, and the same bytes.
+
+unfit := (what: str) -> Error { Error(Some(.Jpeg), -1, Unfit(what)) }
+
+// The table of the standard for a quality from 1 to 100.
+scaled := (base: &List(int), quality: int) -> List(i32) {
+    percent := { quality < 50 => 5000 / quality, 200 - quality * 2 }
+    base.map((step) { i32(numbers.clamp((step * percent + 50) / 100, 1, 255)) })
+}
+
+// One component, padded to whole blocks: the samples that the blocks take.
+Channel := (
+    h: int
+    v: int
+    wide: int
+    high: int
+    samples: List(u8)
+    steps: List(i32)
+    // The number of its tables, 0 for luma and 1 for color.
+    class: int
+    last: int
+) {
+    // The block of a component at `x`, `y`, transformed and divided by its steps.
+    @PerLevel
+    quantized := (&self, x: int, y: int, out: &mut List(i16)) {
+        stride := self.wide * 8
+        mut block: dct.Square = .repeat(Simd.splat(0))
+        for row in 0..8 {
+            bytes: Simd(u8, 8) = Simd.load(&self.samples, (y * 8 + row) * stride + x * 8)
+            wide: dct.Row = bytes.truncate()
+            block[row] = wide -% Simd.splat(128)
+        }
+        coefficients := dct.fdct(&block)
+        zero: dct.Row = Simd.splat(0)
+        for row in 0..8 {
+            // The transform is 8 times as large.
+            mut step: dct.Row = Simd.load(&self.steps, row * 8)
+            step = step.shl(3)
+            value := coefficients[row]
+            size := value.max(zero -% value) +% step.shr(1)
+            // Numbers this small divide exactly as floats.
+            over: Simd(f32, 8) = size.float()
+            by: Simd(f32, 8) = step.float()
+            quotient: dct.Row = (over / by).truncate()
+            signed := value.lt(zero).select(zero -% quotient, quotient)
+            short: Simd(i16, 8) = signed.truncate()
+            short.store(out, row * 8)
+        }
+    }
+}
+
+// The component `which` of a picture in blocks of `wide` by `high`, each sample the mean of
+// `across` by `down` pixels.
+sampled := (
+    from: &Sheet
+    which: int
+    wide: int
+    high: int
+    across: int
+    down: int
+) -> List(u8) {
+    width := wide * 8
+    mut out: List(u8) = List.repeat(0, width * high * 8)
+    mut line: List(u8) = []
+    mut full: List(u8) = List.repeat(0, width * across)
+    mut sums: List(u16) = List.repeat(u16(0), width)
+    // Rows behind the last one that the picture reaches repeat it, as it came out.
+    last := (from.height + down - 1) / down - 1
+    for y in 0..high * 8 {
+        source := numbers.min(y, last)
+        for i in 0..width { sums[i] = 0 }
+        for j in 0..down {
+            row := numbers.min(source * down + j, from.height - 1)
+            color.padded(from, row, width * across, &mut line)
+            color.ycc(&line, which, from.layout.channels(), &mut full)
+            color.summed(&full, across, &mut sums)
+        }
+        color.mean(&sums, across * down, &mut out, y * width)
+    }
+    out
+}
+
+// The markers in front of the data.
+head := (
+    from: &Sheet
+    options: &format.Options
+    channels: &List(Channel)
+) -> Result(List(u8), Error) {
+    mut out: List(u8) = [0xFF, 0xD8]
+    mut jfif: List(u8) = []
+    jfif.push_str!("JFIF\x00")
+    jfif.extend!(&[1, 1, 0, 0, 1, 0, 1, 0, 0])
+    entropy.segment(&mut out, 0xE0, &jfif)
+    meta := &options.meta
+    meta.gamma is Some(_) or meta.srgb is Some(_) =>
+        Err(unfit("JPEG has no place for gamma or an sRGB intent"))
+    if meta.exif.len() > 0 {
+        if meta.exif.len() > 65_527 { return Err(unfit("Exif of more than 65 527 bytes")) }
+        mut data: List(u8) = []
+        data.push_str!("Exif\x00\x00")
+        data.extend!(&meta.exif)
+        entropy.segment(&mut out, 0xE1, &data)
+    }
+    for text in &meta.text {
+        if text.key != "Comment" or text.value.len() > 65_533 {
+            return Err(unfit("JPEG keeps only texts called `Comment`, of at most 65 533 bytes"))
+        }
+        mut data: List(u8) = []
+        data.push_str!(&text.value)
+        entropy.segment(&mut out, 0xFE, &data)
+    }
+    tables := { channels.len() == 1 => 1, 2 }
+    for class in 0..tables {
+        steps := &channels[class].steps
+        mut data: List(u8) = [u8.truncate(class)]
+        for k in 0..64 { data.push!(u8.truncate(steps[int(format.zigzag[k])])) }
+        entropy.segment(&mut out, 0xDB, &data)
+    }
+    mut frame: List(u8) = [8]
+    cursor.be16(&mut frame, from.height)
+    cursor.be16(&mut frame, from.width)
+    frame.push!(u8.truncate(channels.len()))
+    for i in 0..channels.len() {
+        channel := &channels[i]
+        frame.push!(u8.truncate(i + 1))
+        frame.push!(u8.truncate(channel.h * 16 + channel.v))
+        frame.push!(u8.truncate(channel.class))
+    }
+    entropy.segment(&mut out, 0xC0, &frame)
+    for class in 0..tables {
+        for (kind, lengths) in [
+            (0, { class == 0 => format.dc_light(), format.dc_shade() })
+            (1, { class == 0 => format.ac_light(), format.ac_shade() })
+        ] {
+            mut data: List(u8) = [u8.truncate(kind * 16 + class)]
+            data.extend!(&lengths.counts)
+            data.extend!(&lengths.symbols)
+            entropy.segment(&mut out, 0xC4, &data)
+        }
+    }
+    mut scan: List(u8) = [u8.truncate(channels.len())]
+    for i in 0..channels.len() {
+        scan.push!(u8.truncate(i + 1))
+        scan.push!(u8.truncate(channels[i].class * 17))
+    }
+    scan.extend!(&[0, 63, 0])
+    entropy.segment(&mut out, 0xDA, &scan)
+    Ok(out)
+}
+
+// `from` is gray or RGB of 8 bits.
+pub write := (from: &Sheet, options: &format.Options) -> Result(List(u8), Error) {
+    from.width < 1 or from.height < 1 or from.width > 65_535 or from.height > 65_535 =>
+        Err(unfit("JPEG has no picture of {from.width} by {from.height}"))
+    options.quality < 1 or options.quality > 100 =>
+        Err(unfit("a quality of {options.quality}: it goes from 1 to 100"))
+    gray := from.layout.channels() == 1
+    most_h := { gray => 1, options.chroma.across() }
+    most_v := { gray => 1, options.chroma.down() }
+    count := { gray => 1, 3 }
+    mut channels: List(Channel) = []
+    for i in 0..count {
+        h := { i == 0 => most_h, 1 }
+        v := { i == 0 => most_v, 1 }
+        width := (from.width * h + most_h - 1) / most_h
+        height := (from.height * v + most_v - 1) / most_v
+        wide := (width + 7) / 8
+        high := (height + 7) / 8
+        class := { i == 0 => 0, 1 }
+        samples := sampled(from, i, wide, high, most_h / h, most_v / v)
+        base := { class == 0 => &format.light, &format.shade }
+        steps := scaled(base, options.quality)
+        channels.push!(Channel(h, v, wide, high, samples, steps, class, 0))
+    }
+    start := head(from, options, &channels)?
+    mut writer := entropy.Writer.new(start)
+    dc := [entropy.codes(&format.dc_light()), entropy.codes(&format.dc_shade())]
+    ac := [entropy.codes(&format.ac_light()), entropy.codes(&format.ac_shade())]
+    across := (from.width + 8 * most_h - 1) / (8 * most_h)
+    down := (from.height + 8 * most_v - 1) / (8 * most_v)
+    mut block: List(i16) = List.repeat(i16(0), 64)
+    mut empty: List(i16) = List.repeat(i16(0), 64)
+    for row in 0..down {
+        for column in 0..across {
+            for channel in &mut channels {
+                for j in 0..channel.v {
+                    for i in 0..channel.h {
+                        x := column * channel.h + i
+                        y := row * channel.v + j
+                        class := channel.class
+                        if x < channel.wide and y < channel.high {
+                            channel.quantized(x, y, &mut block)
+                            writer.block!(&block, channel.last, &dc[class], &ac[class])
+                            channel.last = int(block[0])
+                        } else {
+                            // A unit reaches past the component: a block that costs little, which
+                            // says no more than that its mean is that of the one before.
+                            empty[0] = i16.truncate(channel.last)
+                            writer.block!(&empty, channel.last, &dc[class], &ac[class])
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mut out := writer.finish()
+    out.extend!(&[0xFF, 0xD9])
+    Ok(out)
+}

@@ -1,0 +1,257 @@
+use jpeg.format
+use jpeg.frame
+use jpeg.huffman
+
+// Decodes the data of one scan into the coefficients.
+
+// What goes on from one block to the next.
+State := (data: huffman.Bits, run: int) {
+    // A block of a sequential file: all 64 coefficients.
+    whole! := (
+        &mut self
+        dc: &huffman.Table
+        ac: &huffman.Table
+        part: &mut frame.Component
+        at: int
+    ) -> Option(str) {
+        length := self.data.symbol!(dc) is { Some(found) => found, None => return Some("a code") }
+        length > 15 => Some("the size of a difference")
+        part.last = (part.last + self.data.signed!(length)) % 65_536
+        part.coefficients[at] = coefficient(part.last)
+        mut k := 1
+        while k < 64 {
+            found := self.data.symbol!(ac) is {
+                Some(found) => found
+                None => return Some("a code")
+            }
+            zeros := found / 16
+            size := found % 16
+            if size == 0 {
+                if zeros != 15 { break }
+                k += 16
+                continue
+            }
+            k += zeros
+            if k > 63 { return Some("a run past the end of a block") }
+            part.coefficients[at + int(format.zigzag[k])] = coefficient(self.data.signed!(size))
+            k += 1
+        }
+        None
+    }
+
+    // The first coefficient of a progressive file.
+    first! := (
+        &mut self
+        scan: &frame.Scan
+        dc: &huffman.Table
+        part: &mut frame.Component
+        at: int
+    ) -> Option(str) {
+        if scan.high > 0 {
+            if self.data.take!(1) == 1 {
+                part.coefficients[at] = coefficient(
+                    int(part.coefficients[at]) + bits.shl(1, scan.low)
+                )
+            }
+            return None
+        }
+        size := self.data.symbol!(dc) is { Some(size) => size, None => return Some("a code") }
+        size > 15 => Some("the size of a difference")
+        part.last = (part.last + self.data.signed!(size)) % 65_536
+        part.coefficients[at] = coefficient(part.last * bits.shl(1, scan.low))
+        None
+    }
+
+    // A band of the others, the first time.
+    band! := (
+        &mut self
+        scan: &frame.Scan
+        ac: &huffman.Table
+        part: &mut frame.Component
+        at: int
+    ) -> Option(str) {
+        if self.run > 0 {
+            self.run -= 1
+            return None
+        }
+        mut k := scan.from
+        while k <= scan.to {
+            found := self.data.symbol!(ac) is {
+                Some(found) => found
+                None => return Some("a code")
+            }
+            zeros := found / 16
+            size := found % 16
+            if size == 0 {
+                if zeros < 15 {
+                    // So many blocks, this one among them, have nothing more.
+                    self.run = bits.shl(1, zeros) + self.data.take!(zeros) - 1
+                    break
+                }
+                k += 16
+                continue
+            }
+            k += zeros
+            if k > scan.to { return Some("a run past the end of a band") }
+            value := self.data.signed!(size) * bits.shl(1, scan.low)
+            part.coefficients[at + int(format.zigzag[k])] = coefficient(value)
+            k += 1
+        }
+        None
+    }
+
+    // One more bit for a coefficient that already is not 0.
+    sharpen! := (&mut self, part: &mut frame.Component, at: int, step: int) {
+        if self.data.take!(1) == 0 { return }
+        value := int(part.coefficients[at])
+        magnitude := { value < 0 => -value, value }
+        if bits.and(magnitude, step) != 0 { return }
+        part.coefficients[at] = coefficient({ value < 0 => value - step, value + step })
+    }
+
+    // A band of the others, one bit more.
+    refine! := (
+        &mut self
+        scan: &frame.Scan
+        ac: &huffman.Table
+        part: &mut frame.Component
+        at: int
+    ) -> Option(str) {
+        step := bits.shl(1, scan.low)
+        mut k := scan.from
+        if self.run == 0 {
+            while k <= scan.to {
+                found := self.data.symbol!(ac) is {
+                    Some(found) => found
+                    None => return Some("a code")
+                }
+                mut zeros := found / 16
+                size := found % 16
+                mut value := 0
+                if size != 0 {
+                    if size != 1 { return Some("a refinement of more than one bit") }
+                    value = { self.data.take!(1) == 1 => step, -step }
+                } else if zeros != 15 {
+                    self.run = bits.shl(1, zeros) + self.data.take!(zeros)
+                    break
+                }
+                // Past `zeros` coefficients that are 0, sharpening all others on the way.
+                while k <= scan.to {
+                    place := at + int(format.zigzag[k])
+                    if part.coefficients[place] != 0 {
+                        self.sharpen!(part, place, step)
+                    } else {
+                        if zeros == 0 { break }
+                        zeros -= 1
+                    }
+                    k += 1
+                }
+                if value != 0 {
+                    if k > scan.to { return Some("a run past the end of a band") }
+                    part.coefficients[at + int(format.zigzag[k])] = coefficient(value)
+                }
+                k += 1
+            }
+        }
+        if self.run > 0 {
+            while k <= scan.to {
+                place := at + int(format.zigzag[k])
+                if part.coefficients[place] != 0 { self.sharpen!(part, place, step) }
+                k += 1
+            }
+            self.run -= 1
+        }
+        None
+    }
+
+    block! := (
+        &mut self
+        of: &mut frame.Frame
+        tables: &frame.Tables
+        scan: &frame.Scan
+        member: &frame.Member
+        x: int
+        y: int
+    ) -> Option(str) {
+        sequential := not of.progressive
+        part := &mut of.parts[member.part]
+        at := (y * part.wide + x) * 64
+        // The tables that a scan needs were looked for before it began.
+        if sequential {
+            Some(dc) := &tables.dc[member.dc] else => return Some("a table")
+            Some(ac) := &tables.ac[member.ac] else => return Some("a table")
+            return self.whole!(dc, ac, part, at)
+        }
+        if scan.from == 0 {
+            if scan.high > 0 {
+                if self.data.take!(1) == 1 {
+                    part.coefficients[at] = coefficient(
+                        int(part.coefficients[at]) + bits.shl(1, scan.low)
+                    )
+                }
+                return None
+            }
+            Some(dc) := &tables.dc[member.dc] else => return Some("a table")
+            return self.first!(scan, dc, part, at)
+        }
+        Some(ac) := &tables.ac[member.ac] else => return Some("a table")
+        scan.high == 0 => self.band!(scan, ac, part, at)
+        self.refine!(scan, ac, part, at)
+    }
+}
+
+coefficient := (v: int) -> i16 { i16.truncate(v) }
+
+// Decodes the scan whose data begins at `at` in `src`, and gives where it ends. Otherwise what is
+// wrong, and the byte where that showed.
+pub decode := (
+    src: &List(u8)
+    at: int
+    of: &mut frame.Frame
+    tables: &frame.Tables
+    scan: &frame.Scan
+) -> Result(int, (at: int, what: str)) {
+    mut state := State(huffman.Bits.new(src, at), 0)
+    // A scan of one component goes block by block through what the picture reaches of it, one of
+    // several unit by unit.
+    alone := scan.members.len() == 1
+    only := scan.members[0].part
+    across := { alone => of.parts[only].across, of.across }
+    units := across * { alone => of.parts[only].down, of.down }
+    mut restarts := 0
+    for member in &scan.members { of.parts[member.part].last = 0 }
+    for unit in 0..units {
+        if tables.interval > 0 and unit > 0 and unit % tables.interval == 0 {
+            broken := (at = state.data.at, what = "a restart marker is missing or out of turn")
+            Some(next) := state.data.rest() else => return Err(broken)
+            marker: u8 = u8.truncate(0xD0 + restarts % 8)
+            if next + 2 > src.len() or src[next] != 0xFF or src[next + 1] != marker {
+                return Err(broken)
+            }
+            state = State(huffman.Bits.new(src, next + 2), 0)
+            restarts += 1
+            for member in &scan.members { of.parts[member.part].last = 0 }
+        }
+        column := unit % across
+        row := unit / across
+        for member in &scan.members {
+            wide := { alone => 1, of.parts[member.part].h }
+            high := { alone => 1, of.parts[member.part].v }
+            for j in 0..high {
+                for i in 0..wide {
+                    x := column * wide + i
+                    y := row * high + j
+                    if state.block!(of, tables, scan, member, x, y) is Some(what) {
+                        return Err((at = state.data.at, what = "{what} that the data cannot have"))
+                    }
+                }
+            }
+        }
+        if state.data.overrun() {
+            return Err((at = state.data.at, what = "the data of a scan ends too early"))
+        }
+    }
+    Some(end) := state.data.rest() else =>
+        return Err((at = state.data.at, what = "bytes left over behind a scan"))
+    Ok(end)
+}

@@ -1,0 +1,74 @@
+use cursor
+use problem.Error
+use sheet.Sheet
+
+// Gray as 8 bits with a palette, color as 24, and color with alpha as 32 with the newer header
+// that names the channels. Rows stand from the bottom up, as everything expects.
+
+pub write := (from: &Sheet) -> Result(List(u8), Error) {
+    unfit := (what: str) -> Error { Error(Some(.Bmp), -1, .Unfit(what)) }
+    width := from.width
+    height := from.height
+    width < 1 or height < 1 or width > 65_535 or height > 65_535 =>
+        Err(unfit("this BMP writer takes pictures of up to 65 535 on a side"))
+    source := from.plain(.Bmp, not from.opaque())?
+    channels := source.layout.channels()
+    gray := not source.layout.color and not source.layout.alpha
+    alpha := source.layout.alpha
+    size := { gray => 1, alpha => 4, 3 }
+    stride := (width * size + 3) / 4 * 4
+    head := { alpha => 108, 40 }
+    palette := { gray => 1024, 0 }
+    start := 14 + head + palette
+    start + stride * height > 0xFFFF_FFFF => Err(unfit("more than 4 GiB"))
+    mut out: List(u8) = []
+    out.reserve!(start + stride * height)
+    out.push_str!("BM")
+    cursor.le32(&mut out, start + stride * height)
+    cursor.le32(&mut out, 0)
+    cursor.le32(&mut out, start)
+    cursor.le32(&mut out, head)
+    cursor.le32(&mut out, width)
+    cursor.le32(&mut out, height)
+    cursor.le16(&mut out, 1)
+    cursor.le16(&mut out, size * 8)
+    // `BI_BITFIELDS` for alpha, `BI_RGB` otherwise.
+    cursor.le32(&mut out, { alpha => 3, 0 })
+    cursor.le32(&mut out, stride * height)
+    // 72 dots for each inch.
+    cursor.le32(&mut out, 2835)
+    cursor.le32(&mut out, 2835)
+    cursor.le32(&mut out, { gray => 256, 0 })
+    cursor.le32(&mut out, 0)
+    if alpha {
+        for mask in [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000] {
+            cursor.le32(&mut out, mask)
+        }
+        // "sRGB", and 48 bytes of end points and gammas that it does not use.
+        cursor.le32(&mut out, 0x7352_4742)
+        for _ in 0..48 { out.push!(0) }
+    }
+    if gray {
+        for i in 0..256 { out.extend!(&List.repeat(u8.truncate(i), 3).pushed(0)) }
+    }
+    for y in 0..height {
+        row := (height - 1 - y) * width * channels
+        begin := out.len()
+        for x in 0..width {
+            at := row + x * channels
+            if gray {
+                out.push!(source.data[at])
+                continue
+            }
+            r := source.data[at]
+            g := { source.layout.color => source.data[at + 1], r }
+            b := { source.layout.color => source.data[at + 2], r }
+            out.push!(b)
+            out.push!(g)
+            out.push!(r)
+            if alpha { out.push!(source.data[at + channels - 1]) }
+        }
+        while out.len() - begin < stride { out.push!(0) }
+    }
+    Ok(out)
+}

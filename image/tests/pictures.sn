@@ -1,0 +1,205 @@
+use image
+use std.strings
+
+// The functions on pictures: parts, turning, drawing, resizing, colors and what files say.
+
+Dot := image.Rgba(u8)
+Shade := image.Gray(u8)
+
+// Three by two, each pixel its own shade: 0 1 2 above 3 4 5.
+small := () -> image.Picture(Shade) {
+    image.Picture(3, 2, [
+        image.Gray(0)
+        image.Gray(1)
+        image.Gray(2)
+        image.Gray(3)
+        image.Gray(4)
+        image.Gray(5)
+    ])
+}
+
+shades := (pic: &image.Picture(Shade)) -> (int, int, List(u8)) {
+    mut out: List(u8) = []
+    for p in &pic.pixels { out.push!(p.v) }
+    (pic.width, pic.height, out)
+}
+
+test "parts, flips and turns" {
+    pic := small()
+    shades(&pic.cropped(1, 0, 2, 2)) == (2, 2, [1, 2, 4, 5])
+    shades(&pic.flipped(.Horizontal)) == (3, 2, [2, 1, 0, 5, 4, 3])
+    shades(&pic.flipped(.Vertical)) == (3, 2, [3, 4, 5, 0, 1, 2])
+    shades(&pic.turned(1)) == (2, 3, [3, 0, 4, 1, 5, 2])
+    shades(&pic.turned(2)) == (3, 2, [5, 4, 3, 2, 1, 0])
+    shades(&pic.turned(-1)) == (2, 3, [2, 5, 1, 4, 0, 3])
+    shades(&pic.turned(4)) == shades(&pic)
+    // The eight ways of Exif.
+    shades(&pic.oriented(5)) == (2, 3, [0, 3, 1, 4, 2, 5])
+    shades(&pic.oriented(7)) == (2, 3, [5, 2, 4, 1, 3, 0])
+    shades(&pic.oriented(6)) == shades(&pic.turned(1))
+    shades(&pic.oriented(1)) == shades(&pic)
+    pic.get(2, 1) == Some(image.Gray(5))
+    pic.get(3, 0) == None
+    empty := pic.cropped(3, 2, 0, 0)
+    shades(&empty.turned(1)) == (0, 0, [])
+}
+
+test "converting" {
+    red: image.Picture(Dot) = image.Picture.filled(1, 1, image.Rgba(255, 0, 0, 128))
+    gray: image.Picture(image.GrayAlpha(u8)) = red.converted()
+    gray.pixels[0] == image.GrayAlpha(76, 128)
+    deep: image.Picture(image.Rgba(u16)) = red.converted()
+    deep.pixels[0] == image.Rgba(65_535, 0, 0, 32_896)
+    back: image.Picture(Dot) = deep.converted()
+    back == red
+    // Every gray stays as it is.
+    mut all: List(Shade) = []
+    for i in 0..256 { all.push!(image.Gray(u8(i))) }
+    ramp := image.Picture(256, 1, all)
+    color: image.Picture(image.Rgb(u8)) = ramp.converted()
+    again: image.Picture(Shade) = color.converted()
+    again == ramp
+}
+
+test "resizing is in linear light" {
+    // Half black and half white is half the light, which sRGB writes as 188.
+    checked := image.Picture(2, 1, [image.Gray(u8(0)), image.Gray(u8(255))])
+    checked.resized(1, 1, .Box).pixels[0] == image.Gray(188)
+    checked.resized(1, 1, .Box, .Linear).pixels[0] == image.Gray(128)
+    checked.resized(4, 1, .Nearest).pixels
+        == [image.Gray(0), image.Gray(0), image.Gray(255), image.Gray(255)]
+    // A clear pixel lends no color to its neighbour.
+    half := image.Picture(2, 1, [image.Rgba(u8(255), 0, 0, 0), image.Rgba(u8(0), 0, 255, 255)])
+    half.resized(1, 1, .Box).pixels[0] == image.Rgba(0, 0, 255, 128)
+}
+
+// A picture of one color stays that color, whatever the filter and the sizes.
+test "every filter keeps a flat picture" {
+    for filter in &[image.Filter.Nearest, .Box, .Triangle, .CatmullRom, .Mitchell, .Lanczos] {
+        for v in [0, 1, 11, 127, 200, 254, 255] {
+            flat: image.Picture(Shade) = image.Picture.filled(7, 5, image.Gray(u8(v)))
+            for (w, h) in [(1, 1), (3, 2), (16, 11), (7, 9)] {
+                out := flat.resized(w, h, filter.copy())
+                out == image.Picture.filled(w, h, image.Gray(u8(v)))
+            }
+        }
+    }
+    deep: image.Picture(image.Gray(u16)) = image.Picture.filled(3, 3, image.Gray(1))
+    deep.resized(5, 5).pixels[12] == image.Gray(1)
+}
+
+test "drawing" {
+    mut base: image.Picture(Dot) = image.Picture.filled(3, 1, image.Rgba(0, 0, 0, 255))
+    white: image.Picture(Dot) = image.Picture.filled(2, 1, image.Rgba(255, 255, 255, 255))
+    base.draw!(&white, x = 2)
+    base.pixels[1] == image.Rgba(0, 0, 0, 255)
+    base.pixels[2] == image.Rgba(255, 255, 255, 255)
+    base.draw!(&white, x = -1, opacity = 0.5)
+    base.pixels[0] == image.Rgba(188, 188, 188, 255)
+    base.pixels[1] == image.Rgba(0, 0, 0, 255)
+    // Outside altogether, however far.
+    base.draw!(&white, x = int.max(), y = int.min())
+    gray: image.Picture(Dot) = image.Picture.filled(3, 1, image.Rgba(188, 188, 188, 255))
+    for (mode, light) in &[(image.Mode.Add, 255), (.Multiply, 138), (.Screen, 225)] {
+        mut out := image.Picture(gray.width, 1, gray.pixels.copy())
+        out.draw!(&gray, mode = mode.copy())
+        out.pixels[0].r == u8(light)
+    }
+}
+
+test "fewer colors" {
+    mut all: List(image.Rgb(u8)) = []
+    for i in 0..1000 { all.push!(image.Rgb(u8(i % 250), u8(i / 4), 7)) }
+    pic := image.Picture(100, 10, all)
+    few := pic.quantized(16)
+    mut seen: List(image.Rgb(u8)) = []
+    for p in &few.pixels {
+        if not seen.has(p) { seen.push!(p.copy()) }
+    }
+    seen.len() == 16
+    // With room for all, nothing changes.
+    pic.quantized(1000) == pic
+}
+
+test "what a file says goes with it" {
+    pic: image.Picture(Dot) = image.Picture.filled(2, 2, image.Rgba(1, 2, 3, 255))
+    long := "ô".repeat(600)
+    meta := image.Meta(
+        gamma = Some(45_455)
+        srgb = Some(1)
+        text = [
+            image.Text("Title", "plain")
+            image.Text("Comment", "café")
+            image.Text("Author", "Ωμέγα")
+            image.Text("Description", long)
+        ]
+        // A TIFF structure with one entry: orientation 6.
+        exif = [
+            'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1
+            0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0
+        ]
+    )
+    bytes := image.print(&pic, .Png((meta = meta.copy())))?
+    info := image.info(&bytes)?
+    info.kind is Png and info.width == 2 and info.height == 2
+    info.layout == image.Layout(True, True, 8)
+    info.meta.gamma == Some(45_455) and info.meta.srgb == Some(1)
+    info.meta.text == meta.text
+    info.meta.exif == meta.exif
+    info.meta.orientation() == Some(6)
+    // JPEG keeps Exif and comments, and refuses what it has no place for.
+    kept := image.Meta(text = [image.Text("Comment", "café")], exif = meta.exif.copy())
+    jpeg := image.print(&pic, .Jpeg((meta = kept.copy())))?
+    image.info(&jpeg)?.meta == kept
+    refused := image.print(&pic, .Jpeg((meta = meta.copy())))
+    refused is Err(why) and why.str().has("gamma")
+}
+
+why := (got: Result(List(u8), image.Error)) -> str {
+    got is { Ok(_) => "it was written", Err(error) => error.str() }
+}
+
+many_of_one := () -> image.Picture(Shade) { image.Picture.filled(2, 2, image.Gray(9)) }
+
+test "nothing is lost without a word" {
+    clear: image.Picture(Dot) = image.Picture.filled(2, 2, image.Rgba(1, 2, 3, 4))
+    why(image.print(&clear, .Jpeg()))
+        == "JPEG: transparency does not fit: draw the picture on a background first"
+    why(image.print(&clear, .Gif))
+        == "GIF: GIF has no half transparency: draw the picture on a background first"
+    why(image.print(&clear, .Pnm)).has("PNM has no transparency")
+    deep: image.Picture(image.Rgb(u16)) = image.Picture.filled(2, 2, image.Rgb(1, 2, 3))
+    for format in &[image.Format.Jpeg(), .Gif, .Qoi, .Bmp] {
+        why(image.print(&deep, format.copy())).has("16-bit samples do not fit")
+    }
+    why(image.print(&deep, .Png((form = Some(image.PngForm(.Rgb, 8)))))).has("without rounding")
+    mut many: List(image.Rgb(u8)) = []
+    for i in 0..300 { many.push!(image.Rgb(u8(i % 256), u8(i / 256), 0)) }
+    wide := image.Picture(300, 1, many)
+    why(image.print(&wide, .Gif)).has("quantize")
+    why(image.print(&wide, .Png((form = Some(image.PngForm(.Indexed, 8)))))).has("quantize")
+    why(image.print(&wide, .Png((form = Some(image.PngForm(.Gray, 8)))))).has("convert")
+    why(image.print(&wide.quantized(), .Gif)) == "it was written"
+    why(image.print(&many_of_one(), .Jpeg((quality = 101)))).has("quality")
+    none: image.Picture(Dot) = image.Picture(0, 0, [])
+    for format in &[image.Format.Png(), .Jpeg(), .Gif, .Qoi, .Bmp] {
+        why(image.print(&none, format.copy())) != "it was written"
+    }
+}
+
+test "animations" {
+    a: image.Picture(Dot) = image.Picture.filled(4, 3, image.Rgba(255, 0, 0, 255))
+    b: image.Picture(Dot) = image.Picture.filled(4, 3, image.Rgba(0, 0, 0, 0))
+    millisecond := 1_000_000
+    animation := image.Animation(
+        [image.Frame(a, 100 * millisecond), image.Frame(b, 33 * millisecond)]
+        Some(0)
+    )
+    bytes := animation.print([image.Text("Comment", "two")])?
+    got: image.Animation(Dot) = image.parse_frames(&bytes)?
+    got.loops == Some(0) and got.frames.len() == 2
+    got.frames[0].picture == animation.frames[0].picture
+    got.frames[1].picture == animation.frames[1].picture
+    // Hundredths of a second are what a GIF counts.
+    got.frames[1].delay == 30 * millisecond
+}

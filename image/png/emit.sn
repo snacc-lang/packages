@@ -1,0 +1,258 @@
+use cursor
+use meta.Meta
+use pixels.Layout
+use png.filter
+use png.format
+use problem.(Error, Problem)
+use sheet.Sheet
+use std.compress
+use std.hash.crc32
+use std.lists
+use std.maps
+use std.numbers
+use std.strings
+
+unfit := (what: str) -> Error { Error(Some(.Png), -1, Unfit(what)) }
+
+// The form in which the samples go into the file as they are.
+natural := (layout: &Layout) -> format.Form {
+    color: format.Color = {
+        layout.color and layout.alpha => .Rgba
+        layout.color => .Rgb
+        layout.alpha => .GrayAlpha,
+        .Gray
+    }
+    format.Form(color, layout.depth)
+}
+
+// The four channels of a pixel at 16 bits.
+wide := (from: &Sheet, at: int) -> (r: int, g: int, b: int, a: int) {
+    layout := &from.layout
+    bytes := layout.depth / 8
+    start := at * layout.channels() * bytes
+    one := (channel: int) -> int {
+        place := start + channel * bytes
+        bytes == 1 => int(from.data[place]) * 257
+        int(from.data[place]) * 256 + int(from.data[place + 1])
+    }
+    r := one(0)
+    g := { layout.color => one(1), r }
+    b := { layout.color => one(2), r }
+    a := { layout.alpha => one(layout.channels() - 1), 65_535 }
+    (r = r, g = g, b = b, a = a)
+}
+
+// A 16-bit value as a sample of `depth` bits, if it is exactly one.
+narrow := (value: int, depth: int) -> Result(int, Error) {
+    step := 65_535 / (bits.shl(1, depth) - 1)
+    value % step != 0 => Err(unfit("a sample does not fit in {depth} bits without rounding"))
+    Ok(value / step)
+}
+
+// Packs samples of 1, 2 or 4 bits into bytes, the first in the high bits. A row begins on a byte.
+packed := (values: &List(u8), width: int, height: int, depth: int) -> List(u8) {
+    depth == 8 => values.copy()
+    mut out: List(u8) = []
+    for y in 0..height {
+        mut byte := 0
+        for x in 0..width {
+            byte = byte * bits.shl(1, depth) + int(values[y * width + x])
+            if x % (8 / depth) == 8 / depth - 1 {
+                out.push!(u8.truncate(byte))
+                byte = 0
+            }
+        }
+        rest := width % (8 / depth)
+        if rest != 0 { out.push!(u8.truncate(bits.shl(byte, 8 - rest * depth))) }
+    }
+    out
+}
+
+// The samples of each pixel in `form`, one byte each and two for 16 bits, and the palette and
+// its alpha for an indexed one.
+Stored := (data: List(u8), palette: List(u8), clear: List(u8))
+
+stored := (from: &Sheet, form: &format.Form) -> Result(Stored, Error) {
+    mut out := Stored([], [], [])
+    count := from.width * from.height
+    color := &form.color
+    depth := form.depth
+    if color is Indexed {
+        mut seen: maps.Map(int, int) = maps.Map.new()
+        mut alphas: List(u8) = []
+        for at in 0..count {
+            p := wide(from, at)
+            r := narrow(p.r, 8)?
+            g := narrow(p.g, 8)?
+            b := narrow(p.b, 8)?
+            a := narrow(p.a, 8)?
+            id := ((r * 256 + g) * 256 + b) * 256 + a
+            seen.find(&id) is {
+                Some(index) => out.data.push!(u8.truncate(index))
+                None => {
+                    index := seen.len()
+                    if index >= bits.shl(1, depth) {
+                        return Err(unfit(
+                            "more than {index} colors do not fit a palette of {depth} bits: quantize the picture first"
+                        ))
+                    }
+                    seen.set!(id, index)
+                    out.data.push!(u8.truncate(index))
+                    out.palette.push!(u8.truncate(r))
+                    out.palette.push!(u8.truncate(g))
+                    out.palette.push!(u8.truncate(b))
+                    alphas.push!(u8.truncate(a))
+                }
+            }
+        }
+        // Behind the last color that is not opaque, `tRNS` says nothing.
+        mut used := alphas.len()
+        while used > 0 and alphas[used - 1] == 255 { used -= 1 }
+        out.clear = alphas.slice(0, used)
+        return Ok(out)
+    }
+    gray := color is Gray or color is GrayAlpha
+    see := color is GrayAlpha or color is Rgba
+    put := (to: &mut List(u8), value: int) -> Result((), Error) {
+        sample := narrow(value, depth)?
+        if depth == 16 { to.push!(u8.truncate(sample / 256)) }
+        to.push!(u8.truncate(sample))
+        Ok(())
+    }
+    for at in 0..count {
+        p := wide(from, at)
+        if gray and (p.r != p.g or p.g != p.b) {
+            return Err(unfit("a color does not fit a gray form: convert the picture first"))
+        }
+        if not see and p.a != 65_535 {
+            return Err(unfit("transparency does not fit a form without alpha"))
+        }
+        put(&mut out.data, p.r)?
+        if not gray {
+            put(&mut out.data, p.g)?
+            put(&mut out.data, p.b)?
+        }
+        if see { put(&mut out.data, p.a)? }
+    }
+    Ok(out)
+}
+
+chunk := (out: &mut List(u8), name: str, data: &List(u8)) {
+    cursor.be32(out, data.len())
+    start := out.len()
+    out.push_str!(&name)
+    out.extend!(data)
+    cursor.be32(out, int(crc32.of(out, from = start)))
+}
+
+// UTF-8 as Latin-1, if every character of it is one of those.
+latin := (text: &str) -> Option(List(u8)) {
+    mut out: List(u8) = []
+    mut i := 0
+    while i < text.len() {
+        byte := text[i]
+        if byte < 128 {
+            out.push!(byte)
+            i += 1
+        } else {
+            byte < 194 or byte > 195 or i + 1 >= text.len() => return None
+            out.push!((byte - 192) * 64 + text[i + 1] % 64)
+            i += 2
+        }
+    }
+    Some(out)
+}
+
+describe := (out: &mut List(u8), meta: &Meta, tries: int) -> Result((), Error) {
+    if meta.gamma is Some(gamma) {
+        mut data: List(u8) = []
+        cursor.be32(&mut data, gamma)
+        chunk(out, "gAMA", &data)
+    }
+    if meta.srgb is Some(intent) { chunk(out, "sRGB", &[u8.truncate(intent)]) }
+    if meta.exif.len() > 0 { chunk(out, "eXIf", &meta.exif) }
+    for text in &meta.text {
+        key := latin(&text.key).or([])
+        if key.len() < 1 or key.len() > 79 or key.has(&0) {
+            return Err(unfit("the key `{text.key}` is not 1 to 79 characters of Latin-1"))
+        }
+        mut data := key
+        data.push!(0)
+        latin(&text.value) is {
+            Some(value) => {
+                // Packing pays for itself only for longer text.
+                if value.len() < 512 {
+                    data.extend!(&value)
+                    chunk(out, "tEXt", &data)
+                } else {
+                    data.push!(0)
+                    data.extend!(&compress.pack(&value, .Zlib, tries = tries))
+                    chunk(out, "zTXt", &data)
+                }
+            }
+            None => {
+                // Not packed, no language and no translated key word.
+                for _ in 0..4 { data.push!(0) }
+                data.push_str!(&text.value)
+                chunk(out, "iTXt", &data)
+            }
+        }
+    }
+    Ok(())
+}
+
+pub write := (from: &Sheet, options: &format.Options) -> Result(List(u8), Error) {
+    from.width < 1 or from.height < 1 or from.width > 0x7FFF_FFFF or from.height > 0x7FFF_FFFF =>
+        Err(unfit("PNG has no picture of {from.width} by {from.height}"))
+    own := natural(&from.layout)
+    form := options.form is { Some(form) => form, None => own.copy() }
+    color := &form.color
+    depth := form.depth
+    not color.fits(depth) => Err(unfit("this color type has no depth of {depth} bits"))
+    as_is := color.code() == own.color.code() and depth == own.depth
+    mut converted := Stored([], [], [])
+    if not as_is { converted = stored(from, &form)? }
+    data := { as_is => &from.data, &converted.data }
+    channels := color.channels()
+    step := numbers.max(channels * depth / 8, 1)
+    pixel := channels * numbers.max(depth, 8) / 8
+    plain := depth < 8 or color is Indexed
+    mut raw: List(u8) = []
+    for pass in &format.passes(options.interlaced) {
+        width := format.part(from.width, pass.x, pass.right)
+        height := format.part(from.height, pass.y, pass.down)
+        if width == 0 or height == 0 { continue }
+        mut part: List(u8) = []
+        if options.interlaced {
+            part.reserve!(width * height * pixel)
+            for y in 0..height {
+                line := (pass.y + y * pass.down) * from.width
+                for x in 0..width {
+                    at := (line + pass.x + x * pass.right) * pixel
+                    part.extend_slice!(data, at, at + pixel)
+                }
+            }
+        }
+        whole := { options.interlaced => &part, data }
+        if depth < 8 {
+            bytes := packed(whole, width, height, depth)
+            filter.filtered(&bytes, height, (width * depth + 7) / 8, step, plain, &mut raw)
+        } else {
+            filter.filtered(whole, height, width * pixel, step, plain, &mut raw)
+        }
+    }
+    mut out: List(u8) = []
+    out.extend!(&format.signature)
+    mut head: List(u8) = []
+    cursor.be32(&mut head, from.width)
+    cursor.be32(&mut head, from.height)
+    head.extend!(&[u8.truncate(depth), u8.truncate(color.code()), 0, 0])
+    head.push!({ options.interlaced => 1, 0 })
+    chunk(&mut out, "IHDR", &head)
+    describe(&mut out, &options.meta, options.tries)?
+    if converted.palette.len() > 0 { chunk(&mut out, "PLTE", &converted.palette) }
+    if converted.clear.len() > 0 { chunk(&mut out, "tRNS", &converted.clear) }
+    chunk(&mut out, "IDAT", &compress.pack(&raw, .Zlib, tries = options.tries))
+    chunk(&mut out, "IEND", &[])
+    Ok(out)
+}

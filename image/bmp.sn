@@ -1,0 +1,8 @@
+use bmp.parse
+use bmp.print
+
+// BMP, the picture format of Windows.
+
+pub head := parse.head
+pub read := parse.read
+pub write := print.write

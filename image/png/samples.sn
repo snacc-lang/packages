@@ -1,0 +1,129 @@
+use png.chunks
+use png.format
+use png.unfilter
+use problem.(Error, Problem)
+use sheet.Sheet
+use std.compress
+use std.numbers
+
+// Unpacks the pixels of a file.
+
+// The samples of one row as whole bytes: indices looked up, small depths widened, and the
+// transparent color turned into alpha. Gives the index that the palette lacks, if one does.
+widen := (
+    file: &chunks.File
+    row: &List(u8)
+    start: int
+    count: int
+    out: &mut List(u8)
+) -> Option(int) {
+    depth := file.form.depth
+    color := &file.form.color
+    channels := color.channels()
+    most := bits.shl(1, numbers.min(depth, 8)) - 1
+    see := file.clear.len() > 0
+    for x in 0..count {
+        if color is Indexed {
+            bit := x * depth
+            index := bits.shr(int(row[start + bit / 8]), 8 - depth - bit % 8) % (most + 1)
+            if index * 3 >= file.palette.len() { return Some(index) }
+            out.extend_slice!(&file.palette, index * 3, index * 3 + 3)
+            if see {
+                out.push!({ index < file.clear.len() => file.clear[index], 255 })
+            }
+        } else if depth < 8 {
+            bit := x * depth
+            value := bits.shr(int(row[start + bit / 8]), 8 - depth - bit % 8) % (most + 1)
+            out.push!(u8.truncate(value * (255 / most)))
+            if see {
+                key := int(file.clear[0]) * 256 + int(file.clear[1])
+                out.push!({ value == key => 0, 255 })
+            }
+        } else {
+            wide := depth / 8
+            at := start + x * channels * wide
+            out.extend_slice!(row, at, at + channels * wide)
+            if see {
+                // The key has two bytes for each channel, also for 8-bit pictures.
+                mut same := True
+                for c in 0..channels {
+                    mut value := 0
+                    for b in 0..wide { value = value * 256 + int(row[at + c * wide + b]) }
+                    key := int(file.clear[c * 2]) * 256 + int(file.clear[c * 2 + 1])
+                    if value != key { same = False }
+                }
+                alpha: u8 = { same => 0, 255 }
+                for _ in 0..wide { out.push!(alpha) }
+            }
+        }
+    }
+    None
+}
+
+pub unpack := (file: &chunks.File) -> Result(Sheet, Error) {
+    fail := (problem: Problem) -> Error { Error(Some(.Png), file.at, problem) }
+    color := &file.form.color
+    depth := file.form.depth
+    channels := color.channels()
+    step := numbers.max(channels * depth / 8, 1)
+    passes := format.passes(file.interlaced)
+    mut size := 0
+    for pass in &passes {
+        width := format.part(file.width, pass.x, pass.right)
+        height := format.part(file.height, pass.y, pass.down)
+        if width > 0 { size += height * (1 + (width * channels * depth + 7) / 8) }
+    }
+    short: Problem = .Broken("`IDAT` holds fewer bytes than the picture needs")
+    long: Problem = .Broken("`IDAT` holds more bytes than the picture needs")
+    mut raw := compress.unpack(&file.data, .Zlib, most = size) is {
+        Ok(bytes) => bytes
+        Err(Truncated) => return Err(fail(Truncated("the compressed data of `IDAT`")))
+        Err(TooLarge(_)) => return Err(fail(long))
+        Err(why) => return Err(fail(Broken("the compressed data of `IDAT`: {why}")))
+    }
+    raw.len() != size => Err(fail(short))
+    // Room to read past the last row, which takes the filters a register at a time.
+    for _ in 0..8 { raw.push!(0) }
+    layout := file.layout()
+    pixel := layout.channels() * layout.depth / 8
+    // Whether the bytes of the file are the samples as they are.
+    direct := depth >= 8 and not (color is Indexed) and file.clear.len() == 0
+    mut data: List(u8) = []
+    if file.interlaced { data = List.repeat(0, file.width * file.height * pixel) }
+    mut at := 0
+    for pass in &passes {
+        width := format.part(file.width, pass.x, pass.right)
+        height := format.part(file.height, pass.y, pass.down)
+        if width == 0 or height == 0 { continue }
+        stride := (width * channels * depth + 7) / 8
+        mut flat: List(u8) = List.repeat(0, height * stride + 8)
+        if unfilter.unfilter(&raw, at, height, stride, step, &mut flat, 0) is Some(row) {
+            return Err(fail(Broken("an unknown filter in row {row}")))
+        }
+        flat.truncate!(height * stride)
+        at += height * (stride + 1)
+        if not direct {
+            mut out: List(u8) = []
+            out.reserve!(width * height * pixel)
+            for row in 0..height {
+                if widen(file, &flat, row * stride, width, &mut out) is Some(index) {
+                    return Err(fail(Broken("color {index} is not in the palette")))
+                }
+            }
+            flat = out
+        }
+        if not file.interlaced {
+            data = flat
+            continue
+        }
+        for y in 0..height {
+            line := (pass.y + y * pass.down) * file.width
+            for x in 0..width {
+                to := (line + pass.x + x * pass.right) * pixel
+                here := (y * width + x) * pixel
+                for b in 0..pixel { data[to + b] = flat[here + b] }
+            }
+        }
+    }
+    Ok(Sheet(file.width, file.height, layout, data))
+}

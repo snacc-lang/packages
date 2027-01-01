@@ -1,0 +1,194 @@
+use image
+use std.lists
+
+// Turns files into raw samples and back, for comparing with other libraries, and times decoding.
+//   decode IN OUT           every frame as 16-bit RGBA behind a line `width height frames`
+//   encode IN OUT FORMAT..  from a line `width height channels depth` and the samples
+//   bench IN TIMES          megapixels per second of `parse` into the pixels of the file
+
+Raw := (width: int, height: int, channels: int, depth: int, data: List(u8)) {
+    made(P) := (&self, by: (int) -> P) -> image.Picture(P) {
+        mut out: List(P) = []
+        for i in 0..self.width * self.height { out.push!(by(i)) }
+        image.Picture(self.width, self.height, out)
+    }
+}
+
+word := (out: &mut List(u8), v: u16) {
+    out.push!(u8.truncate(u32(v) / 256))
+    out.push!(u8.truncate(v))
+}
+
+decode := (src: &List(u8)) -> Result(List(u8), str) {
+    all: image.Animation(image.Rgba(u16)) = image.parse_frames(src).map_err((why) { why.str() })?
+    first := &all.frames[0].picture
+    mut out: List(u8) = []
+    out.push_str!("{first.width} {first.height} {all.frames.len()}\n")
+    for frame in &all.frames {
+        for p in &frame.picture.pixels {
+            word(&mut out, p.r)
+            word(&mut out, p.g)
+            word(&mut out, p.b)
+            word(&mut out, p.a)
+        }
+    }
+    Ok(out)
+}
+
+printed(P: image.Pixel) := (
+    pic: image.Picture(P)
+    options: &List(str)
+) -> Result(List(u8), str) {
+    as: image.Format = options[0] is {
+        "png" => {
+            mut o := image.PngOptions()
+            for one in options {
+                if one == "interlaced" { o.interlaced = True }
+                if one == "indexed" { o.form = Some(image.PngForm(.Indexed, 8)) }
+                if one == "gray1" { o.form = Some(image.PngForm(.Gray, 1)) }
+                if one == "gray2" { o.form = Some(image.PngForm(.Gray, 2)) }
+                if one == "gray4" { o.form = Some(image.PngForm(.Gray, 4)) }
+            },
+            .Png(o)
+        }
+        "jpeg" => {
+            chroma: image.Chroma = options[2] is {
+                "444" => .Full
+                "422" => .Half
+                _ => .Quarter
+            },
+            .Jpeg(image.JpegOptions(quality = int.parse(&options[1]).or(75), chroma = chroma))
+        }
+        "gif" => .Gif
+        "qoi" => .Qoi
+        "bmp" => .Bmp
+        _ => .Pnm
+    }
+    image.print(&pic, as).map_err((why) { why.str() })
+}
+
+unraw := (src: &List(u8)) -> Raw {
+    mut at := 0
+    mut numbers: List(int) = [0]
+    while src[at] != '\n' {
+        if src[at] == ' ' {
+            numbers.push!(0)
+        } else {
+            numbers[numbers.len() - 1] = numbers[numbers.len() - 1] * 10 + int(src[at] - '0')
+        }
+        at += 1
+    }
+    Raw(numbers[0], numbers[1], numbers[2], numbers[3], src.slice(at + 1, src.len()))
+}
+
+encode := (src: &List(u8), options: &List(str)) -> Result(List(u8), str) {
+    raw := unraw(src)
+    d := &raw.data
+    wide := (i: int) -> u16 { u16(d[i * 2]) * 256 + u16(d[i * 2 + 1]) }
+    raw.depth == 8 => {
+        raw.channels is {
+            1 => printed(raw.made((i) { image.Gray(d[i]) }), options)
+            2 => printed(raw.made((i) { image.GrayAlpha(d[i * 2], d[i * 2 + 1]) }), options)
+            3 => printed(
+                raw.made((i) { image.Rgb(d[i * 3], d[i * 3 + 1], d[i * 3 + 2]) })
+                options
+            )
+            _ => printed(
+                raw.made((i) { image.Rgba(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3]) })
+                options
+            )
+        }
+    }
+    raw.channels is {
+        1 => printed(raw.made((i) { image.Gray(wide(i)) }), options)
+        2 => printed(raw.made((i) { image.GrayAlpha(wide(i * 2), wide(i * 2 + 1)) }), options)
+        3 => printed(
+            raw.made((i) { image.Rgb(wide(i * 3), wide(i * 3 + 1), wide(i * 3 + 2)) })
+            options
+        )
+        _ => printed(
+            raw.made((i) {
+                image.Rgba(wide(i * 4), wide(i * 4 + 1), wide(i * 4 + 2), wide(i * 4 + 3))
+            })
+            options
+        )
+    }
+}
+
+timed(P: image.Pixel) := (sys: System, src: &List(u8), times: int, _: Option(P)) -> Result {
+    mut best := int.max()
+    mut pixels := 0
+    for _ in 0..times {
+        start := sys.clock.steady()
+        pic: image.Picture(P) = image.parse(src)?
+        took := sys.clock.steady() - start
+        if took < best { best = took }
+        pixels = pic.pixels.len()
+    }
+    rate := f64(pixels) * 1000.0 / f64(best)
+    sys.stdout.print("{rate.fixed(1)} Mpx/s")
+    Ok(())
+}
+
+bench := (sys: System, src: &List(u8), times: int) -> Result {
+    info := image.info(src)?
+    (color, alpha, depth) := (info.layout.color, info.layout.alpha, info.layout.depth)
+    if depth == 16 {
+        none: Option(image.Rgba(u16)) = None
+        return timed(sys, src, times, none)
+    }
+    if color and alpha {
+        none: Option(image.Rgba(u8)) = None
+        return timed(sys, src, times, none)
+    }
+    if color {
+        none: Option(image.Rgb(u8)) = None
+        return timed(sys, src, times, none)
+    }
+    none: Option(image.Gray(u8)) = None
+    timed(sys, src, times, none)
+}
+
+best := (sys: &System, name: str, pixels: int, work: () -> int) {
+    mut least := int.max()
+    mut seen := 0
+    for _ in 0..3 {
+        start := sys.clock.steady()
+        seen = work()
+        took := sys.clock.steady() - start
+        if took < least { least = took }
+    }
+    rate := f64(pixels) * 1000.0 / f64(least)
+    sys.stdout.print("{name}: {rate.fixed(1)} Mpx/s ({seen})")
+}
+
+// Writing and the functions on pictures, in megapixels of the source per second.
+work := (sys: System, src: &List(u8)) -> Result {
+    pic: image.Picture(image.Rgb(u8)) = image.parse(src)?
+    count := pic.pixels.len()
+    size := (as: image.Format) -> int {
+        image.print(&pic, as) is { Ok(bytes) => bytes.len(), Err(_) => 0 }
+    }
+    best(&sys, "write jpeg 75", count, () { size(.Jpeg()) })
+    best(&sys, "write png", count, () { size(.Png()) })
+    best(&sys, "write png tries 8", count, () { size(.Png((tries = 8))) })
+    best(&sys, "write qoi", count, () { size(.Qoi) })
+    best(&sys, "halve, lanczos", count, () {
+        pic.resized(pic.width / 2, pic.height / 2).pixels.len()
+    })
+    best(&sys, "turn", count, () { pic.turned(1).pixels.len() })
+    Ok(())
+}
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    src := sys.fs.read(args[1])?
+    args[0] is {
+        "decode" => sys.fs.write(args[2], &decode(&src)?)?
+        "encode" => sys.fs.write(args[2], &encode(&src, &args.slice(3, args.len()))?)?
+        "bench" => bench(sys, &src, int.parse(&args[2]).or(5))?
+        "work" => work(sys, &src)?
+        _ => return Err("decode, encode or bench")
+    }
+    Ok(())
+}

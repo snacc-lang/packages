@@ -7,6 +7,7 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 | [base58](base58) | keys and addresses as Bitcoin writes them |
 | [cbor](cbor) | CBOR, to and from any type |
 | [idna](idna) | host names in every script |
+| [image](image) | pictures, and PNG, JPEG, GIF, QOI, BMP and PPM |
 | [jwt](jwt) | signed tokens |
 | [msgpack](msgpack) | MessagePack, to and from any type |
 | [noise](noise) | encrypted connections between programs that know keys and no names |

@@ -1,0 +1,59 @@
+use problem.(Error, Kind, Problem)
+
+// Reads numbers out of a file, and says where it ended when it ends too early.
+pub Cursor := (src: &List(u8), at: int, kind: Kind) {
+    pub left := (&self) -> int { self.src.len() - self.at }
+    pub fail := (&self, problem: Problem) -> Error {
+        Error(Some(self.kind.copy()), self.at, problem)
+    }
+    pub broken := (&self, what: str) -> Error { self.fail(Broken(what)) }
+    // Goes on by so many bytes, and gives where they began.
+    pub take! := (&mut self, count: int, what: str) -> Result(int, Error) {
+        count < 0 or count > self.left() => Err(self.fail(.Truncated(what)))
+        start := self.at
+        self.at += count
+        Ok(start)
+    }
+    pub byte! := (&mut self, what: str) -> Result(int, Error) {
+        at := self.take!(1, what)?
+        Ok(int(self.src[at]))
+    }
+    pub be16! := (&mut self, what: str) -> Result(int, Error) {
+        at := self.take!(2, what)?
+        Ok(int(self.src[at]) * 256 + int(self.src[at + 1]))
+    }
+    pub be32! := (&mut self, what: str) -> Result(int, Error) {
+        high := self.be16!(what)?
+        low := self.be16!(what)?
+        Ok(high * 65_536 + low)
+    }
+    pub le16! := (&mut self, what: str) -> Result(int, Error) {
+        at := self.take!(2, what)?
+        Ok(int(self.src[at]) + int(self.src[at + 1]) * 256)
+    }
+    pub le32! := (&mut self, what: str) -> Result(int, Error) {
+        low := self.le16!(what)?
+        high := self.le16!(what)?
+        Ok(high * 65_536 + low)
+    }
+}
+
+pub be16 := (out: &mut List(u8), n: int) {
+    out.push!(u8.truncate(n / 256))
+    out.push!(u8.truncate(n))
+}
+
+pub be32 := (out: &mut List(u8), n: int) {
+    be16(out, n / 65_536)
+    be16(out, n % 65_536)
+}
+
+pub le16 := (out: &mut List(u8), n: int) {
+    out.push!(u8.truncate(n))
+    out.push!(u8.truncate(n / 256))
+}
+
+pub le32 := (out: &mut List(u8), n: int) {
+    le16(out, n % 65_536)
+    le16(out, n / 65_536)
+}

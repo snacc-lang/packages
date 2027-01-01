@@ -1,0 +1,83 @@
+use cursor
+use jpeg.format
+use std.numbers
+
+// Writes coefficients with the Huffman codes of the standard.
+
+// For each symbol its code, and how long it is.
+pub Codes := (code: List(int), size: List(int))
+
+pub codes := (from: &format.Lengths) -> Codes {
+    mut out := Codes(List.repeat(0, 256), List.repeat(0, 256))
+    mut code := 0
+    mut at := 0
+    for length in 1..=16 {
+        for _ in 0..int(from.counts[length - 1]) {
+            symbol := int(from.symbols[at])
+            out.code[symbol] = code
+            out.size[symbol] = length
+            code += 1
+            at += 1
+        }
+        code *= 2
+    }
+    out
+}
+
+pub Writer := (out: List(u8), held: u64, count: int) {
+    pub new := (out: List(u8)) -> Writer { Writer(out, 0, 0) }
+    // The low `size` bits of `value`, at most 16. A byte `FF` of data gets a 0 behind it.
+    put! := (&mut self, value: int, size: int) {
+        mask := bits.shl(1, size) - 1
+        self.held = bits.or(bits.shl(self.held, size), u64.truncate(bits.and(value, mask)))
+        self.count += size
+        while self.count >= 8 {
+            self.count -= 8
+            byte := u8.truncate(bits.shr(self.held, self.count))
+            self.out.push!(byte)
+            if byte == 0xFF { self.out.push!(0) }
+        }
+    }
+    // The last byte is filled with ones.
+    pub finish := (self) -> List(u8) {
+        mut last := self
+        if last.count > 0 { last.put!(0x7F, 8 - last.count) }
+        replace(&mut last.out, [])
+    }
+    // A run of `zeros` and then `value`, as one symbol and the bits of the value.
+    value! := (&mut self, table: &Codes, zeros: int, value: int) {
+        magnitude := { value < 0 => -value, value }
+        size := 64 - numbers.leading_zeros(magnitude)
+        symbol := zeros * 16 + size
+        self.put!(table.code[symbol], table.size[symbol])
+        if size > 0 { self.put!({ value < 0 => value - 1, value }, size) }
+    }
+    // A block of quantized coefficients, row by row. `last` is the first one of the block before
+    // it of the same component.
+    pub block! := (&mut self, coefficients: &List(i16), last: int, dc: &Codes, ac: &Codes) {
+        self.value!(dc, 0, int(coefficients[0]) - last)
+        mut zeros := 0
+        for k in 1..64 {
+            value := int(coefficients[int(format.zigzag[k])])
+            if value == 0 {
+                zeros += 1
+                continue
+            }
+            while zeros > 15 {
+                self.put!(ac.code[0xF0], ac.size[0xF0])
+                zeros -= 16
+            }
+            self.value!(ac, zeros, value)
+            zeros = 0
+        }
+        if zeros > 0 { self.put!(ac.code[0], ac.size[0]) }
+    }
+}
+
+// A marker with its length in front of `data`.
+pub segment := (out: &mut List(u8), marker: u8, data: &List(u8)) {
+    out.push!(0xFF)
+    out.push!(marker)
+    cursor.be16(out, data.len() + 2)
+    out.extend!(data)
+}

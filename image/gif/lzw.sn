@@ -1,0 +1,124 @@
+// LZW as GIF has it: codes of 3 to 12 bits, the low one of each byte first.
+
+most := 4096
+
+// `size` is the bits of a value, 2 to 8. Gives exactly `count` values, or why not.
+pub unpack := (src: &List(u8), size: int, count: int) -> Result(List(u8), str) {
+    clear := bits.shl(1, size)
+    end := clear + 1
+    // For each code: the one without its last value, that value, its first one and how many.
+    mut prefix: List(u16) = List.repeat(u16(0), most)
+    mut last: List(u8) = List.repeat(0, most)
+    mut first: List(u8) = List.repeat(0, most)
+    mut length: List(int) = List.repeat(0, most)
+    for i in 0..clear {
+        last[i] = u8.truncate(i)
+        first[i] = u8.truncate(i)
+        length[i] = 1
+    }
+    mut out: List(u8) = List.repeat(0, count)
+    mut done := 0
+    mut held := 0
+    mut have := 0
+    mut at := 0
+    mut width := size + 1
+    mut next := clear + 2
+    mut before := -1
+    while done < count {
+        while have < width {
+            if at >= src.len() { return Err("the packed pixels end too early") }
+            held += bits.shl(int(src[at]), have)
+            have += 8
+            at += 1
+        }
+        code := held % bits.shl(1, width)
+        held = bits.shr(held, width)
+        have -= width
+        if code == clear {
+            width = size + 1
+            next = clear + 2
+            before = -1
+            continue
+        }
+        if code == end { return Err("the packed pixels end too early") }
+        // A code that is not there yet is the one before with its own first value behind it.
+        if code > next or (code == next and before < 0) or code >= most {
+            return Err("a code that was never made")
+        }
+        if before >= 0 and next < most {
+            prefix[next] = u16(before)
+            first[next] = first[before]
+            last[next] = { code == next => first[before], first[code] }
+            length[next] = length[before] + 1
+            next += 1
+            if next == bits.shl(1, width) and width < 12 { width += 1 }
+        }
+        here := length[code]
+        if here > count - done { return Err("more pixels than the frame holds") }
+        mut walk := code
+        for back in 0..here {
+            out[done + here - 1 - back] = last[walk]
+            walk = int(prefix[walk])
+        }
+        done += here
+        before = code
+    }
+    Ok(out)
+}
+
+Bits := (out: List(u8), held: int, have: int) {
+    put! := (&mut self, code: int, width: int) {
+        self.held += bits.shl(code, self.have)
+        self.have += width
+        while self.have >= 8 {
+            self.out.push!(u8.truncate(self.held))
+            self.held = bits.shr(self.held, 8)
+            self.have -= 8
+        }
+    }
+}
+
+// Packs values below `2^size`. The table of what was seen is a hash table of `key, code`.
+pub pack := (src: &List(u8), size: int) -> List(u8) {
+    clear := bits.shl(1, size)
+    room := 8191
+    mut keys: List(int) = List.repeat(-1, room)
+    mut codes: List(int) = List.repeat(0, room)
+    mut writer := Bits([], 0, 0)
+    mut width := size + 1
+    mut next := clear + 2
+    writer.put!(clear, width)
+    if src.len() > 0 {
+        mut seen := int(src[0])
+        for i in 1..src.len() {
+            value := int(src[i])
+            key := seen * 256 + value
+            mut slot := key % room
+            while keys[slot] >= 0 and keys[slot] != key { slot = (slot + 1) % room }
+            if keys[slot] == key {
+                seen = codes[slot]
+                continue
+            }
+            writer.put!(seen, width)
+            seen = value
+            if next < most {
+                keys[slot] = key
+                codes[slot] = next
+                // A reader makes its entry one code later, so the width grows one later here.
+                if next == bits.shl(1, width) and width < 12 { width += 1 }
+                next += 1
+            } else {
+                writer.put!(clear, width)
+                for k in 0..room { keys[k] = -1 }
+                width = size + 1
+                next = clear + 2
+            }
+        }
+        writer.put!(seen, width)
+        // The reader made one more entry for that code.
+        if next == bits.shl(1, width) and width < 12 { width += 1 }
+    }
+    writer.put!(clear + 1, width)
+    if writer.have > 0 { writer.out.push!(u8.truncate(writer.held)) }
+    replace(&mut writer.out, [])
+}

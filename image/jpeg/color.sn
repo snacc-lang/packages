@@ -1,0 +1,227 @@
+use jpeg.dct
+use jpeg.render
+use sheet.Sheet
+use std.lists
+use std.numbers
+
+// Brings the color to the size of the picture as libjpeg does by default, with its smoother
+// filter for factors of 2, and turns YCbCr into RGB.
+
+// One row of a component at full width. `across` and `down` are how many samples of the picture
+// one of the component stands for. `sums` is room for the rows that are mixed, `out` for the
+// result, which is at least 32 bytes longer than the picture is wide.
+pub widened := (
+    plane: &render.Plane
+    y: int
+    across: int
+    down: int
+    sums: &mut List(u16)
+    out: &mut List(u8)
+) {
+    width := plane.width
+    room := out.len()
+    smooth := (across == 1 and down == 2) or (across == 2 and down <= 2 and width > 2)
+    if not smooth {
+        line := y / down * plane.stride
+        if across == 1 {
+            out.clear!()
+            out.extend_slice!(&plane.samples, line, line + width)
+            for _ in width..room { out.push!(0) }
+            return
+        }
+        for x in 0..width {
+            value := plane.samples[line + x]
+            for i in 0..across { out[x * across + i] = value }
+        }
+        return
+    }
+    near := y / down * plane.stride
+    mut far := near
+    if down == 2 {
+        other := { y % 2 == 0 => y / 2 - 1, y / 2 + 1 }
+        far = numbers.clamp(other, 0, plane.height - 1) * plane.stride
+    }
+    mut at := 0
+    while at + 16 <= width {
+        row: Simd(u8, 16) = Simd.load(&plane.samples, near + at)
+        mut sum: Simd(u16, 16) = row.truncate()
+        if down == 2 {
+            next: Simd(u8, 16) = Simd.load(&plane.samples, far + at)
+            wide: Simd(u16, 16) = next.truncate()
+            sum = sum *% Simd.splat(3) +% wide
+        }
+        sum.store(sums, at + 1)
+        at += 16
+    }
+    for x in at..width {
+        value := u16(plane.samples[near + x])
+        sums[x + 1] = { down == 1 => value, value * 3 + u16(plane.samples[far + x]) }
+    }
+    if across == 1 {
+        bias: u16 = { y % 2 == 0 => 1, 2 }
+        for x in 0..width { out[x] = u8.truncate((sums[x + 1] + bias) / 4) }
+        return
+    }
+    sums[0] = sums[1]
+    sums[width + 1] = sums[width]
+    // Rows that were mixed are 4 times as large.
+    left: u16 = { down == 1 => 1, 8 }
+    right: u16 = { down == 1 => 2, 7 }
+    shift := { down == 1 => 2, 4 }
+    mut x := 0
+    while x + 16 <= width {
+        before: Simd(u16, 16) = Simd.load(sums, x)
+        here: Simd(u16, 16) = Simd.load(sums, x + 1)
+        after: Simd(u16, 16) = Simd.load(sums, x + 2)
+        three := here *% Simd.splat(3)
+        even: Simd(u8, 16) = (three +% before +% Simd.splat(left)).shr(shift).truncate()
+        odd: Simd(u8, 16) = (three +% after +% Simd.splat(right)).shr(shift).truncate()
+        (low, high) := even.zip(odd)
+        low.store(out, x * 2)
+        high.store(out, x * 2 + 16)
+        x += 16
+    }
+    while x < width {
+        three := sums[x + 1] * 3
+        out[x * 2] = u8.truncate(bits.shr(three + sums[x] + left, shift))
+        out[x * 2 + 1] = u8.truncate(bits.shr(three + sums[x + 2] + right, shift))
+        x += 1
+    }
+}
+
+// Which 24 of 32 bytes are red, green and blue, when each pixel has a fourth.
+packing := {
+    mut out: Array(u8, 32) = .repeat(255)
+    for i in 0..24 { out[i] = u8(i / 3 * 4 + i % 3) }
+    out
+}
+
+@Inline(Always)
+clamped := (v: dct.Row) -> Simd(u32, 8) {
+    zero: dct.Row = Simd.splat(0)
+    most: dct.Row = Simd.splat(255)
+    v.max(zero).min(most).bits()
+}
+
+// Writes `width` pixels from `to` on. The rows and `out` have room up to the next multiple of 8
+// pixels, and `out` 8 bytes more.
+@PerLevel
+pub rgb := (
+    ys: &List(u8)
+    cbs: &List(u8)
+    crs: &List(u8)
+    width: int
+    out: &mut List(u8)
+    to: int
+) {
+    center: dct.Row = Simd.splat(128)
+    half: dct.Row = Simd.splat(32_768)
+    order := packing
+    mut x := 0
+    while x < width {
+        luma: Simd(u8, 8) = Simd.load(ys, x)
+        blue: Simd(u8, 8) = Simd.load(cbs, x)
+        red: Simd(u8, 8) = Simd.load(crs, x)
+        y: dct.Row = luma.truncate()
+        mut cb: dct.Row = blue.truncate()
+        mut cr: dct.Row = red.truncate()
+        cb -%= center
+        cr -%= center
+        r := y +% dct.down(cr *% Simd.splat(91_881) +% half, 16)
+        mixed := cb *% Simd.splat(-22_554) +% cr *% Simd.splat(-46_802) +% half
+        g := y +% dct.down(mixed, 16)
+        b := y +% dct.down(cb *% Simd.splat(116_130) +% half, 16)
+        packed := clamped(r).or(clamped(g).shl(8)).or(clamped(b).shl(16))
+        bytes: Simd(u8, 32) = packed.bits()
+        shown := bytes.swizzle(order)
+        shown.store(out, to + x * 3)
+        x += 8
+    }
+}
+
+// For writing: the same the other way round.
+
+// Row `y` of a picture, with its last pixel again up to `width` pixels.
+pub padded := (from: &Sheet, y: int, width: int, out: &mut List(u8)) {
+    channels := from.layout.channels()
+    start := y * from.width * channels
+    out.clear!()
+    out.extend_slice!(&from.data, start, start + from.width * channels)
+    for _ in from.width..width {
+        for c in 0..channels { out.push!(from.data[start + (from.width - 1) * channels + c]) }
+    }
+    // Room for a register to read past the last pixel.
+    for _ in 0..8 { out.push!(0) }
+}
+
+// One of Y, Cb and Cr of each pixel of a row, by the weights of `jccolor.c`. A gray row is Y.
+@PerLevel
+pub ycc := (line: &List(u8), which: int, channels: int, out: &mut List(u8)) {
+    if channels == 1 {
+        for x in 0..out.len() { out[x] = line[x] }
+        return
+    }
+    (red, green, blue, add) := which is {
+        0 => (19_595, 38_470, 7_471, 32_768)
+        1 => (-11_059, -21_709, 32_768, 8_421_375)
+        _ => (32_768, -27_439, -5_329, 8_421_375)
+    }
+    mut x := 0
+    while x < out.len() {
+        bytes: Simd(u8, 32) = Simd.load(line, x * 3)
+        r8: Simd(u8, 8) = bytes.swizzle(reds)
+        g8: Simd(u8, 8) = bytes.swizzle(greens)
+        b8: Simd(u8, 8) = bytes.swizzle(blues)
+        r: dct.Row = r8.truncate()
+        g: dct.Row = g8.truncate()
+        b: dct.Row = b8.truncate()
+        sum := r *% Simd.splat(i32(red)) +% g *% Simd.splat(i32(green))
+        value := (sum +% b *% Simd.splat(i32(blue)) +% Simd.splat(i32(add))).shr(16)
+        narrow: Simd(u8, 8) = value.truncate()
+        narrow.store(out, x)
+        x += 8
+    }
+}
+
+reds: Array(u8, 8) = [0, 3, 6, 9, 12, 15, 18, 21]
+greens: Array(u8, 8) = [1, 4, 7, 10, 13, 16, 19, 22]
+blues: Array(u8, 8) = [2, 5, 8, 11, 14, 17, 20, 23]
+
+// Adds a row to `sums`, which has one place for `across` of its samples.
+pub summed := (row: &List(u8), across: int, sums: &mut List(u16)) {
+    mut x := 0
+    while x < sums.len() {
+        mut sum: Simd(u16, 8) = Simd.load(sums, x)
+        if across == 1 {
+            bytes: Simd(u8, 8) = Simd.load(row, x)
+            wide: Simd(u16, 8) = bytes.truncate()
+            sum +%= wide
+        } else {
+            first: Simd(u8, 8) = Simd.load(row, x * 2)
+            second: Simd(u8, 8) = Simd.load(row, x * 2 + 8)
+            (even, odd) := first.unzip(second)
+            left: Simd(u16, 8) = even.truncate()
+            right: Simd(u16, 8) = odd.truncate()
+            sum = sum +% left +% right
+        }
+        sum.store(sums, x)
+        x += 8
+    }
+}
+
+// The means of `count` samples each. The rounding alternates, so that halves do not all go up.
+pub mean := (sums: &List(u16), count: int, out: &mut List(u8), to: int) {
+    bias: Simd(u16, 8) = count is {
+        4 => Simd([1, 2, 1, 2, 1, 2, 1, 2])
+        2 => Simd([0, 1, 0, 1, 0, 1, 0, 1])
+        _ => Simd.splat(0)
+    }
+    shift := count is { 4 => 2, 2 => 1, _ => 0 }
+    mut x := 0
+    while x < sums.len() {
+        sum: Simd(u16, 8) = Simd.load(sums, x)
+        narrow: Simd(u8, 8) = (sum +% bias).shr(shift).truncate()
+        narrow.store(out, to + x)
+        x += 8
+    }
+}

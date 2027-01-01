@@ -1,0 +1,100 @@
+use png.paeth
+
+// Filters rows for writing. Each row takes the filter whose bytes are smallest when read as signed
+// numbers, as libpng picks it. Nothing waits for the byte before it, so 32 go at once.
+
+Block := Simd(u8, 32)
+
+// What a byte is guessed to be from the one to the left, the one above and the one above left.
+guess := (filter: int, a: Block, b: Block, c: Block) -> Block {
+    filter is {
+        0 => Simd.splat(0)
+        1 => a
+        2 => b
+        // Half of the sum, without going over.
+        3 => a.and(b) +% a.xor(b).shr(1)
+        _ => paeth.guess(a, b, c)
+    }
+}
+
+// One row filtered into `out`, and how big its bytes are. `pad` holds the row and the row above,
+// each behind `step` zeros and with zeros behind it up to a whole block.
+tried := (
+    pad: &List(u8)
+    up: int
+    here: int
+    stride: int
+    step: int
+    filter: int
+    out: &mut List(u8)
+) -> int {
+    mut total := 0
+    mut i := 0
+    zero: Block = Simd.splat(0)
+    while i < stride {
+        x: Block = Simd.load(pad, here + i)
+        a: Block = Simd.load(pad, here + i - step)
+        b: Block = Simd.load(pad, up + i)
+        c: Block = Simd.load(pad, up + i - step)
+        mut left := x -% guess(filter, a, b, c)
+        left.store(out, i)
+        // The padding counts for nothing.
+        if stride - i < 32 {
+            rest := stride - i
+            mut mask: Array(u8, 32) = .repeat(0)
+            for k in 0..rest { mask[k] = 255 }
+            left = left.and(Simd(mask))
+        }
+        size := left.min(zero -% left)
+        wide: Simd(u16, 32) = size.truncate()
+        total += int(wide.sum())
+        i += 32
+    }
+    total
+}
+
+// The rows of `data`, each behind the byte of its filter. `step` is the bytes of a pixel, and a
+// picture with `plain` takes no filter at all, which suits palettes and small depths.
+pub filtered := (
+    data: &List(u8)
+    rows: int
+    stride: int
+    step: int
+    plain: bool
+    out: &mut List(u8)
+) {
+    if plain {
+        for row in 0..rows {
+            out.push!(0)
+            out.extend_slice!(data, row * stride, (row + 1) * stride)
+        }
+        return
+    }
+    room := (stride + 31) / 32 * 32
+    // Two rows, each behind 8 zeros, which is the most bytes a pixel has.
+    up := 8
+    here := room + 16
+    mut pad: List(u8) = List.repeat(0, 2 * room + 16)
+    mut best: List(u8) = List.repeat(0, room)
+    mut trial: List(u8) = List.repeat(0, room)
+    for row in 0..rows {
+        for i in 0..stride {
+            pad[up + i] = pad[here + i]
+            pad[here + i] = data[row * stride + i]
+        }
+        mut least := int.max()
+        mut chosen := 0
+        for filter in 0..5 {
+            size := tried(&pad, up, here, stride, step, filter, &mut trial)
+            if size < least {
+                least = size
+                chosen = filter
+                swap := best
+                best = trial
+                trial = swap
+            }
+        }
+        out.push!(u8.truncate(chosen))
+        out.extend_slice!(&best, 0, stride)
+    }
+}

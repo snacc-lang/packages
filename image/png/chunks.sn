@@ -1,0 +1,229 @@
+use cursor
+use meta.(Meta, Text)
+use pixels.Layout
+use png.format
+use problem.(Error, Limits, Problem)
+use std.compress
+use std.hash.crc32
+use std.lists
+use std.numbers
+
+// A file as its chunks say it, before the pixels are unpacked.
+pub File := (
+    width: int
+    height: int
+    form: format.Form
+    interlaced: bool
+    // Three bytes for each color.
+    palette: List(u8)
+    // The `tRNS` chunk as it is.
+    clear: List(u8)
+    // All `IDAT` chunks in one, and where the first of them begins.
+    data: List(u8)
+    at: int
+    meta: Meta
+) {
+    // How many channels the pixels have once the palette and the transparent color are applied.
+    pub layout := (&self) -> Layout {
+        see := self.clear.len() > 0
+        deep := numbers.max(self.form.depth, 8)
+        self.form.color is {
+            Gray => Layout(False, see, deep)
+            GrayAlpha => Layout(False, True, deep)
+            Rgb => Layout(True, see, deep)
+            Rgba => Layout(True, True, deep)
+            Indexed => Layout(True, see, 8)
+        }
+    }
+}
+
+color_of := (code: int) -> Option(format.Color) {
+    code is {
+        0 => Some(.Gray)
+        2 => Some(.Rgb)
+        3 => Some(.Indexed)
+        4 => Some(.GrayAlpha)
+        6 => Some(.Rgba)
+        _ => None
+    }
+}
+
+// A key word of a text chunk, and where what follows it begins.
+word := (from: &List(u8), start: int, end: int) -> Option((str, int)) {
+    mut out: List(u8) = []
+    for at in start..end {
+        from[at] == 0 => return Some((latin(&out, 0, out.len()), at + 1))
+        out.push!(from[at])
+    }
+    None
+}
+
+// Latin-1, which `tEXt` and `zTXt` are in, as UTF-8.
+latin := (from: &List(u8), start: int, end: int) -> str {
+    mut out: List(u8) = []
+    out.reserve!(end - start)
+    for at in start..end {
+        byte := from[at]
+        if byte < 128 {
+            out.push!(byte)
+        } else {
+            out.push!(192 + byte / 64)
+            out.push!(128 + byte % 64)
+        }
+    }
+    str.from(&out)
+}
+
+utf := (from: &List(u8), start: int, end: int) -> str { str.from(&from.slice(start, end)) }
+
+// Reads one text chunk. `room` is how many bytes packed text may still unpack to.
+text := (
+    src: &List(u8)
+    kind: &str
+    start: int
+    end: int
+    room: int
+) -> Result(Text, Problem) {
+    broken: Problem = .Broken("a `{kind}` chunk without all its parts")
+    Some((key, begin)) := word(src, start, end) else => return Err(broken)
+    mut at := begin
+    unpacked := (from: int) -> Result(List(u8), Problem) {
+        compress.unpack(&src.slice(from, end), .Zlib, most = room) is {
+            Ok(bytes) => Ok(bytes)
+            Err(TooLarge(_)) => Err(Large("bytes", room + 1, room))
+            Err(why) => Err(Broken("packed text: {why}"))
+        }
+    }
+    kind == "tEXt" => Ok(Text(key, latin(src, at, end)))
+    if kind == "zTXt" {
+        if at >= end or src[at] != 0 { return Err(broken) }
+        bytes := unpacked(at + 1)?
+        return Ok(Text(key, latin(&bytes, 0, bytes.len())))
+    }
+    // `iTXt`: a flag, a method, a language and the key word in that language, then the text.
+    at + 2 > end => Err(broken)
+    packed := src[at]
+    method := src[at + 1]
+    packed > 1 or method != 0 => Err(broken)
+    at += 2
+    for _ in 0..2 {
+        Some((_, next)) := word(src, at, end) else => return Err(broken)
+        at = next
+    }
+    packed == 0 => Ok(Text(key, utf(src, at, end)))
+    bytes := unpacked(at)?
+    Ok(Text(key, utf(&bytes, 0, bytes.len())))
+}
+
+// All chunks, each with its check sum. The pixels stay packed.
+pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
+    mut from := cursor.Cursor(src, 0, .Png)
+    _ = from.take!(8, "the signature")?
+    for i in 0..8 {
+        if src[i] != format.signature[i] { return Err(from.broken("no PNG signature")) }
+    }
+    mut file := File(0, 0, format.Form(.Gray, 8), False, [], [], [], 0, Meta())
+    mut first := True
+    mut last := ""
+    mut unpacked := 0
+    while {
+        place := from.at
+        length := from.be32!("the length of a chunk")?
+        bad := (what: str) -> Error { Error(Some(.Png), place, Broken(what)) }
+        if length > 0x7FFF_FFFF { return Err(bad("a chunk of {length} bytes")) }
+        name := from.take!(4, "the name of a chunk")?
+        kind := str.from(&src.slice(name, name + 4))
+        start := from.take!(length, "the `{kind}` chunk")?
+        end := start + length
+        sum := from.be32!("the check sum of `{kind}`")?
+        if int(crc32.of(src, from = name, to = end)) != sum {
+            return Err(bad("the check sum of the `{kind}` chunk does not fit"))
+        }
+        if first != (kind == "IHDR") { return Err(bad("`IHDR` has to come first, and once")) }
+        first = False
+        before := last
+        last = kind
+        if kind == "IHDR" {
+            if length != 13 { return Err(bad("`IHDR` of {length} bytes")) }
+            mut head := cursor.Cursor(src, start, .Png)
+            file.width = head.be32!("IHDR")?
+            file.height = head.be32!("IHDR")?
+            depth := head.byte!("IHDR")?
+            code := head.byte!("IHDR")?
+            Some(color) := color_of(code) else => return Err(bad("color type {code}"))
+            if not color.fits(depth) {
+                return Err(bad("color type {code} with {depth} bits"))
+            }
+            file.form = format.Form(color, depth)
+            if head.byte!("IHDR")? != 0 { return Err(bad("an unknown compression method")) }
+            if head.byte!("IHDR")? != 0 { return Err(bad("an unknown filter method")) }
+            lace := head.byte!("IHDR")?
+            if lace > 1 { return Err(bad("interlace method {lace}")) }
+            file.interlaced = lace == 1
+            // Room for the widest that these channels can become.
+            each := { color is Indexed => 4, color.channels() * numbers.max(depth, 8) / 8 }
+            limits.room(file.width, file.height, each).map_err((why) {
+                Error(Some(.Png), place, why)
+            })?
+        } else if kind == "PLTE" {
+            if file.palette.len() > 0 or file.data.len() > 0 {
+                return Err(bad("`PLTE` twice or behind the pixels"))
+            }
+            gray := file.form.color is Gray or file.form.color is GrayAlpha
+            if gray { return Err(bad("`PLTE` in a gray picture")) }
+            if length == 0 or length % 3 != 0 or length > 768 {
+                return Err(bad("`PLTE` of {length} bytes"))
+            }
+            if file.form.color is Indexed and length / 3 > bits.shl(1, file.form.depth) {
+                return Err(bad("more colors in `PLTE` than {file.form.depth} bits can name"))
+            }
+            file.palette = src.slice(start, end)
+        } else if kind == "tRNS" {
+            if file.clear.len() > 0 or file.data.len() > 0 {
+                return Err(bad("`tRNS` twice or behind the pixels"))
+            }
+            fits := file.form.color is {
+                Gray => length == 2
+                Rgb => length == 6
+                Indexed => length > 0 and length <= file.palette.len() / 3
+                GrayAlpha | Rgba => False
+            }
+            if not fits { return Err(bad("`tRNS` of {length} bytes for this color type")) }
+            file.clear = src.slice(start, end)
+        } else if kind == "IDAT" {
+            if file.data.len() > 0 and before != "IDAT" {
+                return Err(bad("`IDAT` chunks with something between them"))
+            }
+            if file.at == 0 { file.at = place }
+            file.data.extend_slice!(src, start, end)
+        } else if kind == "IEND" {
+            if length != 0 { return Err(bad("`IEND` with content")) }
+            break
+        } else if kind == "gAMA" {
+            if length != 4 { return Err(bad("`gAMA` of {length} bytes")) }
+            mut head := cursor.Cursor(src, start, .Png)
+            file.meta.gamma = Some(head.be32!("gAMA")?)
+        } else if kind == "sRGB" {
+            if length != 1 or src[start] > 3 { return Err(bad("an `sRGB` chunk that is none")) }
+            file.meta.srgb = Some(int(src[start]))
+        } else if kind == "eXIf" {
+            file.meta.exif = src.slice(start, end)
+        } else if kind == "tEXt" or kind == "zTXt" or kind == "iTXt" {
+            one := text(src, &kind, start, end, limits.bytes - unpacked).map_err((why) {
+                Error(Some(.Png), place, why)
+            })?
+            unpacked += one.value.len() + one.key.len()
+            if unpacked > limits.bytes {
+                return Err(Error(Some(.Png), place, Large("bytes", unpacked, limits.bytes)))
+            }
+            file.meta.text.push!(one)
+        } else if src[name] >= 'A' and src[name] <= 'Z' {
+            // A capital first letter says that the picture cannot be shown without the chunk.
+            return Err(Error(Some(.Png), place, Unsupported("the critical chunk `{kind}`")))
+        }
+    }
+    file.data.len() == 0 => Err(from.broken("no `IDAT` chunk with pixels"))
+    file.form.color is Indexed and file.palette.len() == 0 =>
+        Err(from.broken("an indexed picture without `PLTE`"))
+    Ok(file)
+}

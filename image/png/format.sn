@@ -1,0 +1,67 @@
+use meta.Meta
+
+// What reading and writing PNG share.
+
+pub signature := [u8(137), 'P', 'N', 'G', 13, 10, 26, 10]
+
+// The five ways a pixel can be stored.
+pub Color := Gray | GrayAlpha | Rgb | Rgba | Indexed {
+    pub code := (&self) -> int {
+        self is {
+            Gray => 0
+            Rgb => 2
+            Indexed => 3
+            GrayAlpha => 4
+            Rgba => 6
+        }
+    }
+    pub channels := (&self) -> int {
+        self is {
+            Gray | Indexed => 1
+            GrayAlpha => 2
+            Rgb => 3
+            Rgba => 4
+        }
+    }
+    pub fits := (&self, depth: int) -> bool {
+        self is {
+            Gray => depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16
+            Indexed => depth == 1 or depth == 2 or depth == 4 or depth == 8
+            GrayAlpha | Rgb | Rgba => depth == 8 or depth == 16
+        }
+    }
+}
+
+// How the pixels are stored in the file: `depth` is the bits of each channel or index.
+pub Form := (color: Color, depth: int)
+
+// `form` is that of the pixel type, unless you say another, which every pixel then has to fit
+// exactly. `tries` is how hard the packing searches, as in `compress.pack`.
+pub Options := (
+    interlaced: bool = False
+    form: Option(Form) = None
+    meta: Meta = Meta()
+    tries: int = 32
+)
+
+// The seven passes of Adam7: where each starts and how far its pixels are apart.
+pub Pass := (x: int, y: int, right: int, down: int)
+
+pub passes := (interlaced: bool) -> List(Pass) {
+    not interlaced => [Pass(0, 0, 1, 1)]
+    [
+        Pass(0, 0, 8, 8)
+        Pass(4, 0, 8, 8)
+        Pass(0, 4, 4, 8)
+        Pass(2, 0, 4, 4)
+        Pass(0, 2, 2, 4)
+        Pass(1, 0, 2, 2)
+        Pass(0, 1, 1, 2)
+    ]
+}
+
+// How many pixels of a side of `length` a pass has.
+pub part := (length: int, start: int, step: int) -> int {
+    length <= start => 0
+    (length - start + step - 1) / step
+}

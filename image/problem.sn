@@ -1,0 +1,66 @@
+// What can be wrong with a file or with a picture that is to be written, and how much a file may
+// ask for.
+
+pub Kind := Png | Jpeg | Gif | Qoi | Bmp | Pnm {
+    pub str := (&self) -> str {
+        self is {
+            Png => "PNG"
+            Jpeg => "JPEG"
+            Gif => "GIF"
+            Qoi => "QOI"
+            Bmp => "BMP"
+            Pnm => "PNM"
+        }
+    }
+}
+
+// `Large` says which of `Limits` to raise. `Unfit` is a picture that the format cannot hold.
+pub Problem :=
+        Unknown |
+        Truncated(str) |
+        Broken(str) |
+        Unsupported(str) |
+        Large(what: str, has: int, most: int) |
+        Unfit(str) {
+    pub str := (&self) -> str {
+        self is {
+            Unknown => "no PNG, JPEG, GIF, QOI, BMP or PNM begins like this"
+            Truncated(what) => "the file ends inside {what}"
+            Broken(what) => what
+            Unsupported(what) => "{what} is not supported"
+            Large(what, has, most) => {
+                "{has} {what} are more than the limit of {most}: raise `Limits({what} = ..)` if you trust the file"
+            }
+            Unfit(what) => what
+        }
+    }
+}
+
+// `at` is the byte where reading stopped, and -1 when writing.
+pub Error := (kind: Option(Kind), at: int, problem: Problem) {
+    pub str := (&self) -> str {
+        name := self.kind is { Some(kind) => "{kind}: ", None => "" }
+        self.at < 0 => "{name}{self.problem}"
+        "{name}byte {self.at}: {self.problem}"
+    }
+}
+
+// `pixels` of one picture, `bytes` that reading may take for it (all frames of an animation
+// together), and `scans` of a progressive JPEG, each of which costs time for the whole picture.
+pub Limits := (pixels: int = 100_000_000, bytes: int = 1024 * 1024 * 1024, scans: int = 100) {
+    // Whether a picture of this size with so many bytes for each pixel may be made. Nothing
+    // overflows, whatever a file claims.
+    pub room := (&self, width: int, height: int, each: int) -> Result((), Problem) {
+        width < 1 or height < 1 => Err(Broken("a picture of {width} by {height}"))
+        if width > self.pixels / height {
+            has := { width > int.max() / height => int.max(), width * height }
+            return Err(Large("pixels", has, self.pixels))
+        }
+        area := width * height
+        if area > self.bytes / each {
+            has := { area > int.max() / each => int.max(), area * each }
+            return Err(Large("bytes", has, self.bytes))
+        }
+        Ok(())
+    }
+}

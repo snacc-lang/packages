@@ -1,0 +1,89 @@
+use picture.Picture
+
+pub Axis := Horizontal | Vertical
+
+pub cropped(P) := (
+    from: &Picture(P)
+    x: int
+    y: int
+    width: int
+    height: int
+) -> Picture(P) {
+    if x < 0 or y < 0 or width < 0 or height < 0 {
+        panic("cannot crop {width} by {height} at {x}, {y}")
+    }
+    if width > from.width - x or height > from.height - y {
+        panic("{width} by {height} at {x}, {y} is not inside {from.width} by {from.height}")
+    }
+    mut out: List(P) = []
+    out.reserve!(width * height)
+    for row in y..y + height {
+        start := row * from.width + x
+        out.extend_slice!(&from.pixels, start, start + width)
+    }
+    Picture(width, height, out)
+}
+
+// Every pixel of a new picture from the place in the old one that `step` leads to: `first`, then
+// `right` further for each pixel and `down` further for each row.
+walked(P) := (
+    from: &Picture(P)
+    width: int
+    height: int
+    first: int
+    right: int
+    down: int
+) -> Picture(P) {
+    mut out: List(P) = []
+    out.reserve!(width * height)
+    for y in 0..height {
+        mut at := first + y * down
+        for _ in 0..width {
+            out.push!(from.pixels[at].copy())
+            at += right
+        }
+    }
+    Picture(width, height, out)
+}
+
+pub flipped(P) := (from: &Picture(P), axis: Axis) -> Picture(P) {
+    w := from.width
+    h := from.height
+    w == 0 or h == 0 => Picture(w, h, [])
+    axis is {
+        Horizontal => walked(from, w, h, w - 1, -1, w)
+        Vertical => walked(from, w, h, (h - 1) * w, 1, -w)
+    }
+}
+
+pub turned(P) := (from: &Picture(P), quarters: int) -> Picture(P) {
+    w := from.width
+    h := from.height
+    turns := (quarters % 4 + 4) % 4
+    if w == 0 or h == 0 {
+        turns % 2 == 1 => return Picture(h, w, [])
+        return Picture(w, h, [])
+    }
+    turns is {
+        0 => walked(from, w, h, 0, 1, w)
+        1 => walked(from, h, w, (h - 1) * w, -w, 1)
+        2 => walked(from, w, h, w * h - 1, -1, -w)
+        _ => walked(from, h, w, w - 1, w, -1)
+    }
+}
+
+// The eight ways of Exif. Any other number leaves the picture as it is, as viewers do.
+pub oriented(P) := (from: &Picture(P), orientation: int) -> Picture(P) {
+    w := from.width
+    h := from.height
+    orientation is {
+        2 => flipped(from, .Horizontal)
+        3 => turned(from, 2)
+        4 => flipped(from, .Vertical)
+        5 and w > 0 and h > 0 => walked(from, h, w, 0, w, 1)
+        6 => turned(from, 1)
+        7 and w > 0 and h > 0 => walked(from, h, w, w * h - 1, -w, -1)
+        8 => turned(from, 3)
+        _ => turned(from, 0)
+    }
+}

@@ -1,0 +1,27 @@
+use meta.Meta
+use pixels.Layout
+use png.chunks
+use png.emit
+use png.format
+use png.samples
+use problem.(Error, Limits)
+use sheet.Sheet
+
+// PNG, all color types and depths, interlaced or not.
+
+pub Options := format.Options
+pub Form := format.Form
+pub Color := format.Color
+pub write := emit.write
+
+// Width, height and layout, and what the chunks say.
+pub head := (src: &List(u8), limits: &Limits) -> Result(((int, int, Layout), Meta), Error) {
+    file := chunks.read(src, limits)?
+    Ok(((file.width, file.height, file.layout()), file.meta.copy()))
+}
+
+pub read := (src: &List(u8), limits: &Limits) -> Result((Sheet, Meta), Error) {
+    file := chunks.read(src, limits)?
+    sheet := samples.unpack(&file)?
+    Ok((sheet, file.meta.copy()))
+}

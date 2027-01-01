@@ -1,0 +1,10 @@
+use gif.parse
+use gif.print
+
+// GIF, still or animated.
+
+pub Still := parse.Still
+pub Read := parse.Read
+pub head := parse.head
+pub read := parse.read
+pub write := print.write

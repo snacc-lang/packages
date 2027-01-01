@@ -1,0 +1,116 @@
+use jpeg.format
+use std.numbers
+
+// Codes of the entropy-coded data, and the bits they stand in.
+
+// How many bits are looked up at once. A longer code is searched length by length.
+near := 9
+
+// `fast` holds the length and the symbol of the code that a value of `near` bits begins with, or 0.
+// `limit` is for each length the first code that is longer, and `first` where its symbols stand.
+pub Table := (fast: List(u16), limit: List(int), first: List(int), symbols: List(u8))
+
+// `None` when the lengths ask for more codes than there are.
+pub build := (from: &format.Lengths) -> Option(Table) {
+    mut table := Table(
+        List.repeat(u16(0), bits.shl(1, near))
+        List.repeat(0, 17)
+        List.repeat(0, 17)
+        from.symbols.copy()
+    )
+    mut code := 0
+    mut at := 0
+    for length in 1..=16 {
+        count := int(from.counts[length - 1])
+        table.first[length] = at - code
+        for _ in 0..count {
+            if code >= bits.shl(1, length) or at >= from.symbols.len() { return None }
+            if length <= near {
+                from_code := bits.shl(code, near - length)
+                entry := u16(length * 256 + int(from.symbols[at]))
+                for i in 0..bits.shl(1, near - length) { table.fast[from_code + i] = entry }
+            }
+            code += 1
+            at += 1
+        }
+        table.limit[length] = code
+        code *= 2
+    }
+    at != from.symbols.len() => None
+    Some(table)
+}
+
+// Reads bits, the high one of each byte first. A marker or the end of the file stops it, and from
+// there on it gives zeros and counts them, so that one can tell whether any were used.
+pub Bits := (src: &List(u8), at: int, held: u64, count: int, padded: int) {
+    pub new := (src: &List(u8), at: int) -> Bits { Bits(src, at, 0, 0, 0) }
+    fill! := (&mut self) {
+        while self.count <= 48 {
+            mut byte: u64 = 0
+            mut stuck := self.at >= self.src.len()
+            if not stuck {
+                byte = u64(self.src[self.at])
+                if byte != 0xFF {
+                    self.at += 1
+                } else if self.at + 1 < self.src.len() and self.src[self.at + 1] == 0 {
+                    self.at += 2
+                } else {
+                    stuck = True
+                    byte = 0
+                }
+            }
+            if stuck { self.padded += 8 }
+            self.held = bits.or(bits.shl(self.held, 8), byte)
+            self.count += 8
+        }
+    }
+    // The next `count` bits, at most 16, without taking them.
+    @Inline(Always)
+    peek! := (&mut self, count: int) -> int {
+        if self.count < count { self.fill!() }
+        mask := bits.shl(u64(1), count) - 1
+        int.truncate(bits.and(bits.shr(self.held, self.count - count), mask))
+    }
+    // The next `count` bits as a number, at most 16.
+    @Inline(Always)
+    pub take! := (&mut self, count: int) -> int {
+        count == 0 => 0
+        out := self.peek!(count)
+        self.count -= count
+        out
+    }
+    // The symbol of the next code, or `None` when no code begins like this.
+    @Inline(Always)
+    pub symbol! := (&mut self, table: &Table) -> Option(int) {
+        found := int(table.fast[self.peek!(near)])
+        if found != 0 {
+            self.count -= found / 256
+            return Some(found % 256)
+        }
+        long := self.peek!(16)
+        for length in near + 1..=16 {
+            code := bits.shr(long, 16 - length)
+            if code < table.limit[length] {
+                self.count -= length
+                return Some(int(table.symbols[table.first[length] + code]))
+            }
+        }
+        None
+    }
+    // A number of `size` bits the way coefficients are written: a first bit of 0 means below 0.
+    @Inline(Always)
+    pub signed! := (&mut self, size: int) -> int {
+        size == 0 => 0
+        value := self.take!(size)
+        value < bits.shl(1, size - 1) => value - bits.shl(1, size) + 1
+        value
+    }
+    // Whether more was read than the file has.
+    pub overrun := (&self) -> bool { self.count < self.padded }
+    // Where the data goes on when all that was looked ahead and not used is given up. `None` when
+    // whole bytes of the file are left over.
+    pub rest := (&self) -> Option(int) {
+        numbers.max(self.count - self.padded, 0) >= 8 => None
+        Some(self.at)
+    }
+}

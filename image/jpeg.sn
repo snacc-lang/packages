@@ -1,0 +1,11 @@
+use jpeg.baseline
+use jpeg.format
+use jpeg.samples
+
+// JPEG: baseline and progressive reading, baseline writing.
+
+pub Options := format.Options
+pub Chroma := format.Chroma
+pub write := baseline.write
+pub read := samples.read
+pub head := samples.head

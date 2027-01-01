@@ -1,0 +1,115 @@
+use png.paeth
+
+// Takes the filters of a picture off. Each row has one byte that says which, in front of it.
+
+Bytes := Simd(u8, 8)
+
+// Rows of pixels of 3 bytes and more, one pixel at a time with its bytes side by side. Eight bytes
+// are read and written for each, and those behind the pixel are made again by the next one.
+pixels := (
+    raw: &List(u8)
+    from: int
+    stride: int
+    step: int
+    out: &mut List(u8)
+    here: int
+    filter: u8
+    first: bool
+) {
+    zero: Bytes = Simd.splat(0)
+    mut left: Bytes = Simd.splat(0)
+    mut corner: Bytes = Simd.splat(0)
+    mut i := 0
+    while i < stride {
+        line: Bytes = Simd.load(raw, from + i)
+        mut above := zero
+        if not first { above = Simd.load(out, here - stride + i) }
+        guess := filter is {
+            1 => left
+            // Half of the sum, without going over.
+            3 => left.and(above) +% left.xor(above).shr(1)
+            _ => paeth.guess(left, above, corner)
+        }
+        left = line +% guess
+        left.store(out, here + i)
+        corner = above
+        i += step
+    }
+}
+
+// `raw` from `at` on holds `rows` rows of `stride` bytes, each behind its filter. They go into
+// `out`, which has room for them from `to` on. `step` is the bytes of a pixel, at least 1. Both
+// lists go on for 8 bytes or more behind the last row. Gives
+// the number of a row whose filter is none of the five.
+pub unfilter := (
+    raw: &List(u8)
+    at: int
+    rows: int
+    stride: int
+    step: int
+    out: &mut List(u8)
+    to: int
+) -> Option(int) {
+    for row in 0..rows {
+        from := at + row * (stride + 1) + 1
+        here := to + row * stride
+        // The row above, which the first row does not have: it counts as zeros.
+        up := here - stride
+        first := row == 0
+        filter := raw[from - 1]
+        // With a whole number of pixels in a row, and all the bytes of one in a register.
+        if step >= 3 and (filter == 1 or filter == 3 or filter == 4) {
+            pixels(raw, from, stride, step, out, here, filter, first)
+            continue
+        }
+        filter is {
+            0 => { for i in 0..stride { out[here + i] = raw[from + i] } }
+            1 => {
+                for i in 0..step { out[here + i] = raw[from + i] }
+                for i in step..stride { out[here + i] = raw[from + i] +% out[here + i - step] }
+            }
+            2 => {
+                if first {
+                    for i in 0..stride { out[here + i] = raw[from + i] }
+                } else {
+                    mut i := 0
+                    while i + 32 <= stride {
+                        line: Simd(u8, 32) = Simd.load(raw, from + i)
+                        above: Simd(u8, 32) = Simd.load(out, up + i)
+                        (line +% above).store(out, here + i)
+                        i += 32
+                    }
+                    while i < stride {
+                        out[here + i] = raw[from + i] +% out[up + i]
+                        i += 1
+                    }
+                }
+            }
+            3 => {
+                for i in 0..stride {
+                    left := { i < step => 0, int(out[here + i - step]) }
+                    above := { first => 0, int(out[up + i]) }
+                    out[here + i] = raw[from + i] +% u8.truncate((left + above) / 2)
+                }
+            }
+            4 => {
+                if first {
+                    for i in 0..step { out[here + i] = raw[from + i] }
+                    for i in step..stride { out[here + i] = raw[from + i] +% out[here + i - step] }
+                } else {
+                    for i in 0..step { out[here + i] = raw[from + i] +% out[up + i] }
+                    for i in step..stride {
+                        guess := paeth.scalar(
+                            int(out[here + i - step])
+                            int(out[up + i])
+                            int(out[up + i - step])
+                        )
+                        out[here + i] = raw[from + i] +% u8.truncate(guess)
+                    }
+                }
+            }
+            _ => return Some(row)
+        }
+    }
+    None
+}

@@ -1,0 +1,49 @@
+use cursor
+
+// What a file says about a picture beside its pixels. Nothing of it changes them.
+pub Meta := (
+    // Gamma times 100 000, as PNG has it: 45 455 is 1/2.2.
+    gamma: Option(int) = None
+    // The rendering intent of sRGB, 0 to 3.
+    srgb: Option(int) = None
+    text: List(Text) = []
+    // As the TIFF structure begins, without what a format puts in front.
+    exif: List(u8) = []
+) {
+    // How the camera was held, 1 to 8, for `picture.oriented`.
+    pub orientation := (&self) -> Option(int) { orientation(&self.exif) }
+}
+
+pub Text := (key: str, value: str)
+
+// Tag 0x0112 of the first directory of a TIFF structure.
+orientation := (exif: &List(u8)) -> Option(int) {
+    exif.len() < 8 => None
+    little := exif[0] == 'I' and exif[1] == 'I'
+    big := exif[0] == 'M' and exif[1] == 'M'
+    not little and not big => None
+    mut from := cursor.Cursor(exif, 2, .Jpeg)
+    two := (at: &mut cursor.Cursor) -> Option(int) {
+        little => at.le16!("Exif").ok()
+        at.be16!("Exif").ok()
+    }
+    four := (at: &mut cursor.Cursor) -> Option(int) {
+        little => at.le32!("Exif").ok()
+        at.be32!("Exif").ok()
+    }
+    two(&mut from)? != 42 => None
+    from.at = four(&mut from)?
+    count := two(&mut from)?
+    for _ in 0..count {
+        tag := two(&mut from)?
+        kind := two(&mut from)?
+        _ = four(&mut from)?
+        if tag == 0x0112 and kind == 3 {
+            value := two(&mut from)?
+            value < 1 or value > 8 => return None
+            return Some(value)
+        }
+        _ = four(&mut from)?
+    }
+    None
+}

@@ -1,0 +1,143 @@
+use cursor
+use gif.lzw
+use gif.parse
+use meta.Text
+use problem.Error
+use sheet.Sheet
+use std.lists
+use std.maps
+use std.numbers
+use std.strings
+
+// Writes frames that each have at most 256 colors, transparency among them.
+
+unfit := (what: str) -> Error { Error(Some(.Gif), -1, .Unfit(what)) }
+
+Paletted := (indices: List(u8), colors: List(u8), clear: int)
+
+paletted := (from: &Sheet) -> Result(Paletted, Error) {
+    channels := from.layout.channels()
+    color := from.layout.color
+    mut out := Paletted([], [], -1)
+    mut seen: maps.Map(int, int) = maps.Map.new()
+    out.indices.reserve!(from.width * from.height)
+    for i in 0..from.width * from.height {
+        at := i * channels
+        alpha := { from.layout.alpha => int(from.data[at + channels - 1]), 255 }
+        if alpha != 0 and alpha != 255 {
+            return Err(unfit(
+                "GIF has no half transparency: draw the picture on a background first"
+            ))
+        }
+        r := int(from.data[at])
+        g := { color => int(from.data[at + 1]), r }
+        b := { color => int(from.data[at + 2]), r }
+        key := { alpha == 0 => -1, (r * 256 + g) * 256 + b }
+        seen.find(&key) is {
+            Some(index) => out.indices.push!(u8.truncate(index))
+            None => {
+                index := seen.len()
+                if index == 256 {
+                    return Err(unfit("more than 256 colors: quantize the picture first"))
+                }
+                if alpha == 0 { out.clear = index }
+                seen.set!(key, index)
+                out.indices.push!(u8.truncate(index))
+                out.colors.push!(u8.truncate(r))
+                out.colors.push!(u8.truncate(g))
+                out.colors.push!(u8.truncate(b))
+            }
+        }
+    }
+    Ok(out)
+}
+
+// The bits of a color table that holds `count`, at least 2 colors.
+needed := (count: int) -> int {
+    mut out := 1
+    while bits.shl(1, out) < count { out += 1 }
+    out
+}
+
+blocks := (out: &mut List(u8), data: &List(u8)) {
+    mut at := 0
+    while at < data.len() {
+        count := numbers.min(data.len() - at, 255)
+        out.push!(u8.truncate(count))
+        out.extend_slice!(data, at, at + count)
+        at += count
+    }
+    out.push!(0)
+}
+
+// `stills` are of one size and 8 bits.
+pub write := (
+    stills: &List(parse.Still)
+    loops: Option(int)
+    comments: &List(Text)
+) -> Result(List(u8), Error) {
+    stills.len() == 0 => Err(unfit("a GIF without a frame"))
+    width := stills[0].sheet.width
+    height := stills[0].sheet.height
+    width < 1 or height < 1 or width > 65_535 or height > 65_535 =>
+        Err(unfit("GIF has no picture of {width} by {height}"))
+    mut frames: List(Paletted) = []
+    mut see := False
+    for still in stills {
+        if still.sheet.width != width or still.sheet.height != height {
+            return Err(unfit("the frames of a GIF have one size"))
+        }
+        if still.delay < 0 or still.delay > 65_535 {
+            return Err(unfit("a delay of {still.delay} hundredths of a second"))
+        }
+        frame := paletted(&still.sheet.plain(.Gif, True)?)?
+        if frame.clear >= 0 { see = True }
+        frames.push!(frame)
+    }
+    mut out: List(u8) = []
+    out.push_str!("GIF89a")
+    cursor.le16(&mut out, width)
+    cursor.le16(&mut out, height)
+    // No table for all: each frame brings its own.
+    out.extend!(&[0x70, 0, 0])
+    if loops is Some(count) {
+        if count < 0 or count > 65_535 { return Err(unfit("{count} loops")) }
+        out.extend!(&[0x21, 0xFF, 11])
+        out.push_str!("NETSCAPE2.0")
+        out.extend!(&[3, 1])
+        cursor.le16(&mut out, count)
+        out.push!(0)
+    }
+    for text in comments {
+        if text.key != "Comment" { return Err(unfit("GIF keeps only texts called `Comment`")) }
+        out.extend!(&[0x21, 0xFE])
+        mut data: List(u8) = []
+        data.push_str!(&text.value)
+        blocks(&mut out, &data)
+    }
+    for i in 0..stills.len() {
+        frame := &frames[i]
+        // With transparency each frame starts on an empty screen, so that it is seen as it is.
+        disposal := { see => 2, 1 }
+        out.extend!(&[0x21, 0xF9, 4])
+        out.push!(u8.truncate(disposal * 4 + { frame.clear >= 0 => 1, 0 }))
+        cursor.le16(&mut out, stills[i].delay)
+        out.push!(u8.truncate(numbers.max(frame.clear, 0)))
+        out.push!(0)
+        depth := needed(frame.colors.len() / 3)
+        out.push!(0x2C)
+        cursor.le16(&mut out, 0)
+        cursor.le16(&mut out, 0)
+        cursor.le16(&mut out, width)
+        cursor.le16(&mut out, height)
+        out.push!(u8.truncate(0x80 + depth - 1))
+        out.extend!(&frame.colors)
+        for _ in frame.colors.len()..bits.shl(1, depth) * 3 { out.push!(0) }
+        size := numbers.max(depth, 2)
+        out.push!(u8.truncate(size))
+        packed := lzw.pack(&frame.indices, size)
+        blocks(&mut out, &packed)
+    }
+    out.push!(0x3B)
+    Ok(out)
+}
