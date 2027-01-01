@@ -13,6 +13,7 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 | [otp](otp) | the six digits from an authenticator app |
 | [ristretto255](ristretto255) | a group to build protocols from |
 | [secp256k1](secp256k1) | ECDSA and Schnorr signatures of Bitcoin |
+| [tzdata](tzdata) | time zones where the system has none, like Windows |
 
 Go to your program and add one:
 

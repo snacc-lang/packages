@@ -1,0 +1,64 @@
+use std.date
+use std.time
+
+// The words of the database: eras of a zone, and rules for daylight saving time. Seconds count from
+// 1970, years as people do, and weekdays from Sunday, which is 0.
+
+// What the clock showed that an hour is given by.
+pub Clock := Wall | Standard | Universal
+pub Hour := (seconds: int, by: Clock)
+// Which day of a month: itself, the last such weekday, or the first one from a day on or back.
+pub On := At(int) | Last(int) | After(int, int) | Before(int, int)
+pub Day := (year: int, month: int, on: On, hour: Hour) {
+    // The same in another year.
+    pub in_year := (&self, year: int) -> Day { Day(year, self.month, self.on, self.hour) }
+    // When it is, as if the clock stood in UTC.
+    pub read := (&self) -> int {
+        first := days(self.year, self.month)
+        day := self.on is {
+            At(n) => first + n - 1
+            Last(weekday) => back(days(self.year, self.month + 1) - 1, weekday)
+            After(weekday, n) => back(first + n - 1 + 6, weekday)
+            Before(weekday, n) => back(first + n - 1, weekday)
+        }
+        day * 86_400 + self.hour.seconds
+    }
+    // When it is, with what clocks are ahead of UTC and the daylight saving that holds until then.
+    pub moment := (&self, ahead: int, save: int) -> int {
+        self.hour.by is {
+            Universal => self.read()
+            Standard => self.read() - ahead
+            Wall => self.read() - ahead - save
+        }
+    }
+}
+// Daylight saving from `first.year` to `last`, or for ever, each time on the day that `first` says.
+pub Rule := (name: str, from: int, last: Option(int), first: Day, save: int, letters: str)
+// Daylight saving in an era: always the same, or by the rules of this name.
+pub By := Fixed(int) | Named(str)
+pub Era := (ahead: int, by: By, format: str, end: Option(Day)) {
+    // Daylight saving where no rule says it.
+    pub fixed := (&self) -> int { &self.by is { Fixed(save) => save, Named(_) => 0 } }
+    // When it ends, with the daylight saving that holds then.
+    pub end_after := (&self, save: int) -> Option(int) { Some(self.end?.moment(self.ahead, save)) }
+}
+
+// Since 1970. A month behind the last is one of the next year.
+days := (year: int, month: int) -> int {
+    day := { month > 12 => date.Date(year + 1, month - 12, 1), date.Date(year, month, 1) }
+    day.unix() is { Some(at) => at / time.day, None => panic("a year that is too far: {year}") }
+}
+// The last such weekday until this day. 1970 began on a Thursday.
+back := (day: int, weekday: int) -> int { day - modulo(day + 4 - weekday, 7) }
+pub modulo := (a: int, b: int) -> int {
+    rest := a % b
+    { rest < 0 => rest + b, rest }
+}
+
+test "days of a month" {
+    on := (on: On) -> int { Day(2026, 3, on, Hour(0, .Wall)).read() / 86_400 - days(2026, 3) + 1 }
+    // March 1 of 2026 is a Sunday.
+    on(.At(14)) == 14 and on(.Last(0)) == 29 and on(.Last(2)) == 31
+    on(.After(0, 8)) == 8 and on(.After(0, 9)) == 15 and on(.Before(6, 30)) == 28
+    Day(1969, 12, .Last(3), Hour(3600, .Universal)).read() == 3600 - 86_400
+}

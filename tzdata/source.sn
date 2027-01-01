@@ -1,0 +1,119 @@
+use eras
+use std.lists
+use std.strings
+
+// What `tzdata.zi` says. It is the text of the database with each word cut to what tells it apart.
+
+pub text := use "tzdata.zi"
+
+// A zone with its eras, and the rules that those name.
+pub Found := (eras: List(eras.Era), rules: List(eras.Rule))
+
+// The zone that a name stands for.
+pub target := (name: &str) -> Option(str) {
+    text.has("\nZ {name} ") => Some(name.copy())
+    // The other names stand together at the end.
+    (_, links) := text.cut("\nL ")?
+    ending := " {name}"
+    for line in links.lines() {
+        if line.ends_with(ending) {
+            words := line.words()
+            return Some(words[words.len() - 2].copy())
+        }
+    }
+    None
+}
+pub find := (name: &str) -> Found {
+    mut out := Found([], [])
+    Some((_, after)) := text.cut("\nZ {name} ") else => panic("no zone in tzdata.zi: {name}")
+    mut used: List(str) = []
+    for line in after.lines() {
+        if line.starts_with("Z ") or line.starts_with("L ") { break }
+        one := era(&line.words())
+        if &one.by is eras.Named(rules) and not used.has(rules) { used.push!(rules.copy()) }
+        out.eras.push!(one)
+    }
+    // Rules of one name stand together too.
+    for rules in used {
+        front := "R {rules} "
+        Some((_, lines)) := text.cut("\n{front}") else => panic("no rules in tzdata.zi: {rules}")
+        for line in "{front}{lines}".lines() {
+            if not line.starts_with(front) { break }
+            out.rules.push!(rule(&line.words()))
+        }
+    }
+    out
+}
+// `-0:25:21 - LMT 1880 Au 2`: ahead of UTC, rules, name, and until when.
+era := (words: &List(str)) -> eras.Era {
+    by: eras.By = {
+        words[1] == "-" => .Fixed(0)
+        words[1][0].is_digit() or words[1][0] == '-' => .Fixed(seconds(&words[1])),
+        .Named(words[1].copy())
+    }
+    word := (i: int, other: str) -> str { { words.len() > i => words[i].copy(), other } }
+    end := {
+        words.len() > 3 => Some(eras.Day(
+            number(&words[3])
+            month(&word(4, "Ja"))
+            on(&word(5, "1"))
+            hour(&word(6, "0"))
+        ))
+        None
+    }
+    eras.Era(seconds(&words[0]), by, words[2].copy(), end)
+}
+// `R E 1981 ma - Mar lastSu 1u 1 S`.
+rule := (words: &List(str)) -> eras.Rule {
+    from := number(&words[2])
+    to := words[3] is { "o" => Some(from), "ma" => None, year => Some(number(year)) }
+    letters := { words[9] == "-" => "", words[9].copy() }
+    eras.Rule(
+        words[1].copy()
+        from
+        to
+        eras.Day(from, month(&words[5]), on(&words[6]), hour(&words[7]))
+        seconds(&words[8])
+        letters
+    )
+}
+number := (word: &str) -> int {
+    int.parse(word) is { Some(n) => n, None => panic("no number in tzdata.zi: {word}") }
+}
+// `-0:25:21`.
+seconds := (word: &str) -> int {
+    (sign, size) := {
+        word.strip_prefix("-") is { Some(rest) => (-1, rest), None => (1, word.copy()) }
+    }
+    mut out := 0
+    mut unit := 3600
+    for part in size.split(":") {
+        out += number(&part) * unit
+        unit /= 60
+    }
+    sign * out
+}
+hour := (word: &str) -> eras.Hour {
+    word.strip_suffix("u") is Some(rest) => eras.Hour(seconds(&rest), .Universal)
+    word.strip_suffix("s") is Some(rest) => eras.Hour(seconds(&rest), .Standard)
+    eras.Hour(seconds(word), .Wall)
+}
+on := (word: &str) -> eras.On {
+    word.strip_prefix("last") is Some(day) => .Last(weekday(&day))
+    word.cut(">=") is Some((day, from)) => .After(weekday(&day), number(&from))
+    word.cut("<=") is Some((day, to)) => .Before(weekday(&day), number(&to)),
+    .At(number(word))
+}
+months := [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September"
+    "October", "November", "December"
+]
+days := ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+month := (word: &str) -> int { among(&months, word) + 1 }
+weekday := (word: &str) -> int { among(&days, word) }
+among := (names: &List(str), word: &str) -> int {
+    Some(i) := names.find((name) { name.starts_with(word) }) else => panic(
+        "no such name in tzdata.zi: {word}"
+    )
+    i
+}

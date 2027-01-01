@@ -1,0 +1,121 @@
+use eras
+use source
+use std.lists
+use std.numbers
+use std.sort
+use std.strings
+
+// When the clocks of a zone were set, as `zic` of the database works it out.
+
+// What clocks show: ahead of UTC in seconds, whether that is daylight saving time, and its name.
+pub Kind := (ahead: int, is_dst: bool, name: str)
+pub Change := (at: int, kind: Kind)
+// Before the first change `first` holds. After the last those of `rules` go on that have no end,
+// with what clocks are ahead and the format of the last era.
+pub Moments := (
+    first: Kind
+    changes: List(Change)
+    ahead: int
+    format: str
+    rules: List(eras.Rule)
+)
+
+pub of := (found: &source.Found) -> Moments {
+    (all, rules) := (&found.eras, &found.rules)
+    first := beginning(&all[0], rules)
+    mut changes: List(Change) = []
+    // When the era began, which is when the one before ended.
+    mut start: Option(int) = None
+    for era in all {
+        mut save := era.fixed()
+        if era.by is eras.Named(name) {
+            // What the last rule before the start said, which can be older than the era.
+            mut begun := Kind(era.ahead, False, "")
+            mut waits := start != None
+            for rule in turns(rules, name, last_year(all, rules)) {
+                at := rule.first.moment(era.ahead, save)
+                kind := named(era, rule.save, &rule.letters)
+                is_over := era.end_after(save) is Some(end) and at >= end
+                // A later rule names the start too, when it has the same distance.
+                if begun.name == "" and begun.ahead == kind.ahead { begun = kind.copy() }
+                if is_over { break }
+                save = rule.save
+                if start is Some(from) and at < from { begun = kind, continue }
+                if start == Some(at) { waits = False }
+                changes.push!(Change(at, kind))
+            }
+            if start is Some(from) and waits {
+                if begun.name == "" { begun = named(era, begun.ahead - era.ahead, "") }
+                changes.push!(Change(from, begun))
+            }
+        } else if start is Some(from) {
+            changes.push!(Change(from, named(era, save, "")))
+        }
+        start = era.end_after(save)
+    }
+    last := &all[all.len() - 1]
+    lasting := rules.filter((one) { last.by is eras.Named(name) and name == one.name })
+    Moments(first, merged(first.ahead, changes), last.ahead, last.format.copy(), lasting)
+}
+// What held before all. Where rules were there from the start, it is what they say in winter.
+beginning := (era: &eras.Era, rules: &List(eras.Rule)) -> Kind {
+    eras.Named(name) := &era.by else => named(era, era.fixed(), "")
+    for rule in turns(rules, name, last_year(&[], rules)) {
+        if rule.save == 0 { return named(era, 0, &rule.letters) }
+    }
+    panic("rules without standard time: {name}")
+}
+// Each time that one of the rules sets the clocks, in order.
+turns := (rules: &List(eras.Rule), name: &str, last: int) -> List(eras.Rule) {
+    mut out: List(eras.Rule) = []
+    for rule in rules {
+        if rule.name != name { continue }
+        for year in rule.from..rule.last.or(last) + 1 {
+            mut one := rule.copy()
+            one.first = rule.first.in_year(year)
+            out.push!(one)
+        }
+    }
+    out.sort_by!((a, b) { a.first.read() < b.first.read() })
+    out
+}
+// From then on only the rules without an end are left.
+last_year := (all: &List(eras.Era), rules: &List(eras.Rule)) -> int {
+    mut out := 0
+    for rule in rules { out = numbers.max(out, numbers.max(rule.from, rule.last.or(0))) }
+    for era in all { if &era.end is Some(end) { out = numbers.max(out, end.year) } }
+    out + 1
+}
+// `CE%sT`, `GMT/IST`, or `%z` for the distance as a number.
+pub named := (era: &eras.Era, save: int, letters: &str) -> Kind {
+    Kind(era.ahead + save, save != 0, called(&era.format, era.ahead + save, save != 0, letters))
+}
+pub called := (format: &str, ahead: int, is_dst: bool, letters: &str) -> str {
+    format.cut("/") is Some((standard, other)) => { is_dst => other, standard }
+    format.replace("%z", distance(ahead)).replace("%s", letters)
+}
+// `+0530`, as short as it can be.
+distance := (ahead: int) -> str {
+    (sign, size) := { ahead < 0 => ("-", -ahead), ("+", ahead) }
+    (hours, minutes, seconds) := (size / 3600, (size / 60) % 60, size % 60)
+    two := (n: int) -> str { n.str().pad_start(2, "0") }
+    seconds != 0 => "{sign}{two(hours)}{two(minutes)}{two(seconds)}"
+    minutes != 0 => "{sign}{two(hours)}{two(minutes)}"
+    "{sign}{two(hours)}"
+}
+// In order, without those that set nothing, or that the next one takes back before clocks showed
+// it.
+merged := (ahead: int, all: List(Change)) -> List(Change) {
+    mut out: List(Change) = []
+    for one in all.sorted_by((a, b) { a.at < b.at }) {
+        n := out.len()
+        now := { n == 0 => ahead, out[n - 1].kind.ahead }
+        before := { n < 2 => ahead, out[n - 2].kind.ahead }
+        if n > 0 and one.at + now <= out[n - 1].at + before {
+            out[n - 1].kind = one.kind
+        } else if n == 0 or out[n - 1].kind != one.kind {
+            out.push!(one)
+        }
+    }
+    out
+}

@@ -1,0 +1,101 @@
+use eras
+use moments
+use std.encoding.binary
+use std.lists
+use std.strings
+
+// A zone as a TZif file (RFC 9636), which the library reads.
+
+pub print := (zone: &moments.Moments) -> List(u8) {
+    mut kinds: List(moments.Kind) = [zone.first.copy()]
+    mut times: List(u8) = []
+    mut which: List(u8) = []
+    for one in &zone.changes {
+        if not kinds.has(&one.kind) { kinds.push!(one.kind.copy()) }
+        Some(i) := kinds.find((kind) { kind == one.kind }) else => panic("a kind got lost")
+        binary.push(&mut times, one.at, binary.Big)
+        which.push!(u8(i))
+    }
+    mut shown: List(u8) = []
+    mut names: List(u8) = []
+    for kind in &kinds {
+        binary.push(&mut shown, i32(kind.ahead), binary.Big)
+        shown.push!({ kind.is_dst => 1, 0 })
+        shown.push!(u8(names.len()))
+        names.extend!(&kind.name.bytes())
+        names.push!(0)
+    }
+    // The first part is for readers of 32 bits, which get one kind and no change.
+    mut out := head(0, 1, 1)
+    out.extend!(&List.repeat(u8(0), 7))
+    out.extend!(&head(zone.changes.len(), kinds.len(), names.len()))
+    for part in [times, which, shown, names] { out.extend!(&part) }
+    out.extend!(&"\n{rule(zone)}\n".bytes())
+    out
+}
+// Version 3, whose rule can name hours outside of a day.
+head := (changes: int, kinds: int, names: int) -> List(u8) {
+    mut out := "TZif3".bytes()
+    out.extend!(&List.repeat(u8(0), 15))
+    for count in [0, 0, 0, changes, kinds, names] { binary.push(&mut out, u32(count), binary.Big) }
+    out
+}
+// What holds after the last change, like `CET-1CEST,M3.5.0,M10.5.0/3`.
+pub rule := (zone: &moments.Moments) -> str {
+    lasting := zone.rules.filter((one) { one.last == None })
+    Some(i) := lasting.find((one) { one.save == 0 }) else => return rest(zone)
+    Some(j) := lasting.find((one) { one.save != 0 }) else => return rest(zone)
+    (standard, other) := (&lasting[i], &lasting[j])
+    called := (one: &eras.Rule) -> str {
+        ahead := zone.ahead + one.save
+        "{quoted(&moments.called(&zone.format, ahead, one.save != 0, &one.letters))}{hours(-ahead)}"
+    }
+    // An hour more than standard time is what the reader takes without a word.
+    short := called(other).strip_suffix(hours(-zone.ahead - 3600)).or(called(other))
+    begins := day(&other.first, zone.ahead, 0)
+    ends := day(&standard.first, zone.ahead, other.save)
+    "{called(standard)}{short},{begins},{ends}"
+}
+rest := (zone: &moments.Moments) -> str {
+    changes := &zone.changes
+    kind := { changes.len() == 0 => &zone.first, &changes[changes.len() - 1].kind }
+    name := quoted(&kind.name)
+    // Daylight saving for ever can only be said as a year full of it.
+    kind.is_dst => "{name}{hours(3600 - kind.ahead)}{name},0/0,J365/25"
+    "{name}{hours(-kind.ahead)}"
+}
+quoted := (name: &str) -> str {
+    name.bytes().all((c) { c.is_letter() }) => name.copy()
+    "<{name}>"
+}
+// `-5:45`.
+hours := (seconds: int) -> str {
+    (sign, size) := { seconds < 0 => ("-", -seconds), ("", seconds) }
+    (minutes, rest) := ((size / 60) % 60, size % 60)
+    two := (n: int) -> str { n.str().pad_start(2, "0") }
+    rest != 0 => "{sign}{size / 3600}:{two(minutes)}:{two(rest)}"
+    minutes != 0 => "{sign}{size / 3600}:{two(minutes)}"
+    "{sign}{size / 3600}"
+}
+// Month, week and weekday, and the hour on the wall when it is not 2. A day that is in no week of
+// its own, such as the first Sunday from the 2nd on, is said by one before it and more hours.
+day := (at: &eras.Day, ahead: int, save: int) -> str {
+    mut wall := at.hour.seconds
+    wall += at.hour.by is { Universal => ahead + save, Standard => save, Wall => 0 }
+    (week, weekday) := at.on is {
+        Last(weekday) => (5, weekday)
+        After(weekday, n) => {
+            over := (n - 1) % 7
+            wall += over * 86_400
+            ((n - 1) / 7 + 1, eras.modulo(weekday - over, 7))
+        }
+        Before(weekday, n) => {
+            over := n % 7
+            wall += over * 86_400
+            (n / 7, eras.modulo(weekday - over, 7))
+        }
+        At(_) => panic("a rule for ever on one day of a month")
+    }
+    hour := { wall == 7200 => "", "/{hours(wall)}" }
+    "M{at.month}.{week}.{weekday}{hour}"
+}
