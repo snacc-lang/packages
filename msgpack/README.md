@@ -28,7 +28,7 @@ An `Error` has `at`, the byte, `path`, the way through the value, and `problem`:
 
 - A record is a map with the names of its fields, a variant is its name or a map of one. `@json.Key`, `@json.Ignored` and `@json.Omitted` count here too, and are `@msgpack.Key` and so on as well.
 - A `List(u8)` is a byte string, integers go up to `u64`, and a map can have `int` keys as well as `str`.
-- Input is not trusted: a length that the bytes cannot hold is refused before room is made for it, nothing stands deeper than `depth`, and a key that comes twice is an error.
+- Input is not trusted: a length that the bytes cannot hold is refused before room is made for it, nothing stands deeper than `depth`, and a key that comes twice is an error, whatever the key is. `print` does not write a `Value` that has one. Earlier versions took and wrote a key twice that was no text.
 - `print` gives the shortest form of each number and length, and keeps the order of the fields.
 - A `date.Date` is its text, and so is a type marked with `@record.Text`, such as `uuid.Uuid`. `msgpack.Value` holds any item, with `get(name)` and `at(place)`. An `Extension` in it is what other libraries write timestamps as.
 

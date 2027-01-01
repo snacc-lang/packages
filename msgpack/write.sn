@@ -145,13 +145,34 @@ write_value := (value: &Value, out: &mut Writer) {
         Array(all) => write(all, out)
         Object(pairs) => {
             wire.put(&mut out.bytes, &Head.Entries(pairs.len()))
+            mut keys: maps.Set(str) = maps.Set.new()
             for i in 0..pairs.len() {
                 (key, held) := &pairs[i]
+                start := out.bytes.len()
                 write_value(key, out)
+                if not out.failed()
+                        and not keys.push(str.from_slice(&out.bytes, start, out.bytes.len())) {
+                    out.fails(problem.Duplicate(called(key)))
+                }
                 write_value(held, out)
                 if out.failed() { out.in_item(i), return }
             }
         }
         Extension(kind, all) => wire.put(&mut out.bytes, &Head.Ext(kind, all.copy()))
+    }
+}
+// A key of a map as its bytes. It was read from some, so nothing is wrong with it.
+pub name := (key: &Value) -> str {
+    mut out := Writer([], None)
+    write_value(key, &mut out)
+    str.from(&out.bytes)
+}
+// A key of a map in a message.
+pub called := (key: &Value) -> str {
+    key is {
+        Text(text) => text
+        Int(n) => n.str()
+        Uint(n) => n.str()
+        _ => "{key}"
     }
 }

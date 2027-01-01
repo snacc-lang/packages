@@ -1,0 +1,46 @@
+use msgpack
+use std.maps
+use std.strings
+
+// Bytes that say one thing twice.
+
+why(T) := (got: Result(T, msgpack.Error)) -> str {
+    got is { Ok(_) => "it was read", Err(error) => error.str() }
+}
+read := (bytes: List(u8)) -> str {
+    got: Result(msgpack.Value, msgpack.Error) = msgpack.parse(&bytes)
+    why(got)
+}
+
+test "a key twice is refused, whatever it is" {
+    read([0x82, 1, 1, 1, 2]) == "byte 3: duplicate member 1"
+    // The same number in a longer form.
+    read([0x82, 1, 1, 0xCC, 1, 2]) == "byte 3: duplicate member 1"
+    read([0x82, 0x91, 1, 1, 0x91, 1, 2]).starts_with("byte 4: duplicate member")
+    read([0x82, 0xC3, 1, 0xC3, 2]).starts_with("byte 3: duplicate member")
+    read([0x82, 0xA1, 'a', 1, 0xA1, 'a', 2]) == "byte 4: duplicate member a"
+    // An integer and a text are two keys.
+    read([0x82, 1, 1, 0xA1, '1', 2]) == "it was read"
+}
+test "a key twice is named by itself" {
+    numbers: Result(maps.Map(int, int), msgpack.Error) = msgpack.parse(&[0x82, 7, 1, 7, 2])
+    why(numbers) == "byte 3: duplicate member 7"
+    names: Result(maps.Map(str, int), msgpack.Error) = msgpack.parse(&[
+        0x82, 0xA1, 'a', 1, 0xA1, 'a', 2
+    ])
+    why(names) == "byte 4: duplicate member a"
+}
+test "what `parse` refuses is not written" {
+    a := msgpack.Value.Text("a")
+    twice := msgpack.Value.Object([(a.copy(), msgpack.Int(1)), (a.copy(), msgpack.Int(2))])
+    msgpack.print(&twice) is Err(error) and error.str().has("duplicate member a")
+    one := msgpack.Value.Object([(msgpack.Int(1), msgpack.Null), (msgpack.Uint(1), msgpack.Null)])
+    msgpack.print(&[one]) is Err(inner) and inner.str().has("duplicate member 1")
+}
+test "what is nested or claims much stops" {
+    mut lists := [u8(0x91)]
+    for _ in 0..100_000 { lists.push(0x91) }
+    read(lists).has("nesting deeper than 128")
+    read([0xDD, 0xFF, 0xFF, 0xFF, 0xFF]) == "byte 0: expected 4294967295 items, found the end"
+    read([0xC6, 0xFF, 0xFF, 0xFF, 0xFF, 0]) == "byte 0: expected more bytes, found the end"
+}
