@@ -180,7 +180,7 @@ test "`info` gives no size that no picture has" {
     bmp.extend(&[0xFB, 0xFF, 0xFF, 0xFF, 7, 0, 0, 0, 1, 0, 24, 0])
     bmp.extend(&List.repeat(u8(0), 24))
     said(&bmp) == "a picture of -5 by 7"
-    said(&"GIF89a\x00\x00\x00\x00".bytes()) == "a picture of 0 by 0"
+    said(&"GIF89a\x00\x00\x00\x00\x00\x00\x00;".bytes()) == "a picture of 0 by 0"
     said(&[u8('q'), 'o', 'i', 'f', 0, 0, 0, 0, 0, 0, 0, 1, 3, 0]) == "a picture of 0 by 1"
     said(&"P6 3 0 255 ".bytes()) == "a picture of 3 by 0"
 }
@@ -204,6 +204,17 @@ test "a comment is a text, whatever its bytes are" {
         with.extend(&jpeg.slice(2, jpeg.len()))
         texts(&with) == ["é"]
     }
+}
+
+test "the comments of a GIF are handed out, wherever they stand" {
+    shade := image.Picture(1, 1, [image.Gray(u8(9))])
+    animation := image.Animation([image.Frame(shade, 0)], None)
+    gif := animation.print([image.Text("Comment", "before")])?
+    // A second one in Latin-1, in front of the mark that ends the file.
+    mut with := gif.slice(0, gif.len() - 1)
+    with.extend(&[0x21, 0xFE, 1, 0xE9, 0, 0x3B])
+    texts(&with) == ["before", "é"]
+    image.info(&with.slice(0, with.len() - 1)) is Err(_)
 }
 
 test "an `iTXt` that is no UTF-8 is refused" {

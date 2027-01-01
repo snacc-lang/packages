@@ -1,7 +1,7 @@
 use cursor
 use gif.lzw
 use meta
-use meta.Text
+use meta.(Meta, Text)
 use pixels.Layout
 use problem.(Error, Limits)
 use sheet.Sheet
@@ -36,10 +36,38 @@ screen := (from: &mut cursor.Cursor) -> Result((int, int), Error) {
     Ok((width, height))
 }
 
-pub head := (src: &List(u8)) -> Result((int, int, Layout), Error) {
+// The size of the screen, and the comments, wherever they stand. Nothing is unpacked.
+pub head := (src: &List(u8)) -> Result(((int, int, Layout), Meta), Error) {
     mut from := cursor.Cursor(src, 0, .Gif)
     (width, height) := screen(&mut from)?
-    Ok((width, height, layout()))
+    _ = shared(&mut from)?
+    mut out := Read([], None, [])
+    mut control := Control(0, 0, -1)
+    while seek(&mut from, &mut control, &mut out)? { skip(&mut from)? }
+    Ok(((width, height, layout()), Meta(text = replace(&mut out.comments, []))))
+}
+
+// What stands behind the size of the screen: the colors that every image may use.
+shared := (from: &mut cursor.Cursor) -> Result(List(u8), Error) {
+    flags := from.byte("the screen")?
+    _ = from.take(2, "the screen")?
+    table(from, flags)
+}
+
+// Reads the extensions up to the next image, and gives whether one follows or the file ends.
+seek := (
+    from: &mut cursor.Cursor
+    control: &mut Control
+    out: &mut Read
+) -> Result(bool, Error) {
+    while {
+        from.byte("the file, before its end mark")? is {
+            0x3B => return Ok(False)
+            0x2C => return Ok(True)
+            0x21 => extension(from, control, out)?
+            block => return Err(from.broken("a block of kind {block}"))
+        }
+    }
 }
 
 // A table of `2^(low three bits + 1)` colors, if the top bit of `flags` says that one follows.
@@ -170,40 +198,30 @@ pub read := (src: &List(u8), limits: &Limits, one: bool) -> Result(Read, Error) 
     mut from := cursor.Cursor(src, 0, .Gif)
     (width, height) := screen(&mut from)?
     limits.room(width, height, 4).map_err((why) { from.fail(why) })?
-    flags := from.byte("the screen")?
-    _ = from.take(2, "the screen")?
-    global := table(&mut from, flags)?
+    global := shared(&mut from)?
     mut canvas: List(u8) = List.repeat(0, width * height * 4)
     mut saved: List(u8) = []
     mut out := Read([], None, [])
     mut control := Control(0, 0, -1)
-    while {
-        block := from.byte("the file, before its end mark")?
-        if block == 0x3B { break }
-        if block == 0x21 {
-            extension(&mut from, &mut control, &mut out)?
-        } else if block == 0x2C and one and out.stills.len() == 1 {
+    while seek(&mut from, &mut control, &mut out)? {
+        if one and out.stills.len() == 1 {
             skip(&mut from)?
-        } else if block == 0x2C {
-            // Every frame is a whole screen.
-            needed := (out.stills.len() + 1) * canvas.len()
-            if needed > limits.bytes {
-                return Err(from.fail(.Large("bytes", needed, limits.bytes)))
-            }
-            image(
-                &mut from
-                &control
-                &global
-                width
-                height
-                &mut canvas
-                &mut saved
-                &mut out.stills
-            )?
-            control = Control(0, 0, -1)
-        } else {
-            return Err(from.broken("a block of kind {block}"))
+            continue
         }
+        // Every frame is a whole screen.
+        needed := (out.stills.len() + 1) * canvas.len()
+        if needed > limits.bytes { return Err(from.fail(.Large("bytes", needed, limits.bytes))) }
+        image(
+            &mut from
+            &control
+            &global
+            width
+            height
+            &mut canvas
+            &mut saved
+            &mut out.stills
+        )?
+        control = Control(0, 0, -1)
     }
     out.stills.len() == 0 => Err(from.broken("no image in the file"))
     Ok(out)

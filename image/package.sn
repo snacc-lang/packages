@@ -151,7 +151,10 @@ pub info := (
             (size, said) := jpeg.head(src, &limits)?
             sized(made(size, said))
         }
-        Gif => sized(made(gif.head(src)?, meta.Meta()))
+        Gif => {
+            (size, said) := gif.head(src)?
+            sized(made(size, said))
+        }
         Qoi => sized(made(qoi.head(src)?, meta.Meta()))
         Bmp => sized(made(bmp.head(src)?, meta.Meta()))
         Pnm => sized(made(pnm.head(src)?, meta.Meta()))
