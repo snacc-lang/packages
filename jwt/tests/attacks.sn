@@ -6,9 +6,12 @@ use std.crypto.sha2
 use std.encoding.base64
 use std.encoding.json
 use std.lists
+use std.secret.Secret
 use std.strings
 use std.testing
 use std.time
+
+written := use std.secret.text
 
 // What somebody tries who wants in.
 
@@ -214,4 +217,21 @@ test "a secret that checks" {
         }
         open = ["std.encoding.base64.bytes"]
     )
+}
+// As a JWK has it.
+typed := (bytes: &List(u8)) -> str {
+    str.from(written.print(&Secret.from(bytes.copy()), written.Url).reveal())
+}
+test "the `k` of a JWK does not show" {
+    testing.secret(32, (secret) {
+        jwk := "\{\"kty\": \"oct\", \"k\": \"{typed(secret)}\"\}"
+        jwt.Signer.from_jwk(&jwk) is Ok(_) and jwt.Verifier.from_jwk(&jwk) is Ok(_)
+    })
+}
+// Without `x`, which is public and would be read in the same test: every secret is answered alike.
+test "the `d` of a JWK does not show" {
+    testing.secret(32, (secret) {
+        jwk := "\{\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"d\": \"{typed(secret)}\"\}"
+        jwt.Signer.from_jwk(&jwk) is Err(_)
+    })
 }

@@ -1,11 +1,15 @@
 use head
 use keys.(Secret, Signer, Verifier)
+use std.crypto.constant
 use std.crypto.ecdsa
 use std.crypto.ed25519
 use std.crypto.rsa
 use std.encoding.base64
 use std.encoding.json
 use std.lists
+use std.secret
+
+written := use std.secret.text
 
 // Keys as JSON, RFC 7517, with the members of RFC 7518 and RFC 8037.
 
@@ -166,7 +170,7 @@ Parts := (
         Ok(())
     }
     secret(least: int) := (&self) -> Result(Secret(least), Error) {
-        Some(key) := Secret.from(&bytes(&self.k, "k")?) else => return Err(
+        Some(key) := Secret.from(hidden(&self.k, "k")?.reveal()) else => return Err(
             Member("k", "has to have at least {least} bytes for this algorithm")
         )
         Ok(key)
@@ -258,17 +262,20 @@ Parts := (
             }
             "RSA" => {
                 (is_pss, size) := self.padded()?
-                Some(key) := rsa.PrivateKey.from_der(&der(&[
-                    [0]
-                    bytes(&self.n, "n")?
-                    bytes(&self.e, "e")?
-                    bytes(&self.d, "d")?
-                    bytes(&self.p, "p")?
-                    bytes(&self.q, "q")?
-                    bytes(&self.dp, "dp")?
-                    bytes(&self.dq, "dq")?
-                    bytes(&self.qi, "qi")?
-                ])) else => return Err(Member("d", "and the other numbers do not belong together"))
+                numbers := der(&[
+                    secret.Secret.from([0])
+                    secret.Secret.from(bytes(&self.n, "n")?)
+                    secret.Secret.from(bytes(&self.e, "e")?)
+                    hidden(&self.d, "d")?
+                    hidden(&self.p, "p")?
+                    hidden(&self.q, "q")?
+                    hidden(&self.dp, "dp")?
+                    hidden(&self.dq, "dq")?
+                    hidden(&self.qi, "qi")?
+                ])
+                Some(key) := rsa.PrivateKey.from_der(numbers.reveal()) else => return Err(
+                    Member("d", "and the other numbers do not belong together")
+                )
                 Ok(size is {
                     Small => { is_pss => Signer.Ps256(key), Signer.Rs256(key) }
                     Middle => { is_pss => Signer.Ps384(key), Signer.Rs384(key) }
@@ -278,21 +285,21 @@ Parts := (
             "EC" => self.crv is {
                 Some("P-256") => {
                     self.is_for(&["ES256"])?
-                    key := ecdsa.PrivateKey256.from(&sized(&self.d, "d", 32)?)
+                    key := ecdsa.PrivateKey256.from(scalar(&self.d, 32)?.reveal())
                     own := key.ok_or(Member("d", "is no key of the curve"))?
                     own.public().bytes() != self.point(32)? => Err(Member("x", other))
                     Ok(Signer.Es256(own))
                 }
                 Some("P-384") => {
                     self.is_for(&["ES384"])?
-                    key := ecdsa.PrivateKey384.from(&sized(&self.d, "d", 48)?)
+                    key := ecdsa.PrivateKey384.from(scalar(&self.d, 48)?.reveal())
                     own := key.ok_or(Member("d", "is no key of the curve"))?
                     own.public().bytes() != self.point(48)? => Err(Member("x", other))
                     Ok(Signer.Es384(own))
                 }
                 Some("P-521") => {
                     self.is_for(&["ES512"])?
-                    key := ecdsa.PrivateKey521.from(&sized(&self.d, "d", 66)?)
+                    key := ecdsa.PrivateKey521.from(scalar(&self.d, 66)?.reveal())
                     own := key.ok_or(Member("d", "is no key of the curve"))?
                     own.public().bytes() != self.point(66)? => Err(Member("x", other))
                     Ok(Signer.Es512(own))
@@ -302,7 +309,7 @@ Parts := (
             "OKP" => {
                 self.crv != Some("Ed25519") => Err(Member("crv", "has to be `Ed25519`"))
                 self.is_for(&edwards)?
-                key := ed25519.PrivateKey.from(&sized(&self.d, "d", 32)?)
+                key := ed25519.PrivateKey.from(scalar(&self.d, 32)?.reveal())
                 own := key.ok_or(Member("d", "is no key of Ed25519"))?
                 own.public().bytes() != sized(&self.x, "x", 32)? => Err(Member("x", other))
                 Ok(Signer.EdDsa(own))
@@ -311,18 +318,36 @@ Parts := (
         }
     }
 }
+// A member that everybody may see. `hidden` is for the others.
 bytes := (member: &Option(str), name: str) -> Result(List(u8), Error) {
     Some(text) := member else => return Err(Member(name, "is missing"))
     Ok(all) := base64.parse(text, url = True) else => return Err(
-        Member(name, "is not Base64url without `=`")
+        Member(name, unread)
     )
+    Ok(all)
+}
+// A member of the private half, read in a time that does not say what it holds.
+hidden := (member: &Option(str), name: str) -> Result(secret.Secret(List(u8)), Error) {
+    Some(text) := member else => return Err(Member(name, "is missing"))
+    typed := secret.Secret.from(text.bytes())
+    Some(all) := written.parse(&typed, written.Url) else => return Err(Member(name, unread))
     Ok(all)
 }
 // A number that always has all of its bytes, RFC 7518, 6.2.1.2.
 sized := (member: &Option(str), name: str, size: int) -> Result(List(u8), Error) {
     all := bytes(member, name)?
-    all.len() != size => Err(Member(name, "has to have {size} bytes, not {all.len()}"))
+    long(all.len(), name, size)?
     Ok(all)
+}
+// The same of `d`.
+scalar := (member: &Option(str), size: int) -> Result(secret.Secret(List(u8)), Error) {
+    all := hidden(member, "d")?
+    long(all.reveal().len(), "d", size)?
+    Ok(all)
+}
+long := (len: int, name: str, size: int) -> Result((), Error) {
+    len != size => Err(Member(name, "has to have {size} bytes, not {len}"))
+    Ok(())
 }
 // Which hash an RSA key or a secret goes with.
 Size := Small | Middle | Large
@@ -346,35 +371,45 @@ curves := "has to be `P-256`, `P-384` or `P-521`"
 kinds := "has to be `RSA`, `EC`, `OKP` or `oct`"
 off := "and `y` are no point of the curve"
 edwards := ["EdDSA", "Ed25519"]
+unread := "is not Base64url without `=`"
 other := "is the public half of another `d`"
 
 // An RSAPrivateKey of PKCS #1, which is how `std.crypto.rsa` takes one: a sequence of numbers.
-der := (numbers: &List(List(u8))) -> List(u8) {
+// What holds them has its room from the start, or growing would leave copies behind.
+der := (numbers: &List(secret.Secret(List(u8)))) -> secret.Secret(List(u8)) {
+    // Each has a tag, a length and perhaps a zero besides its bytes.
+    mut size := 0
+    for one in numbers { size += one.reveal().len() + 8 }
     mut inside: List(u8) = []
+    inside.reserve(size)
     for one in numbers {
-        plain := one.skip_while((byte) { byte == 0 })
-        mut body: List(u8) = []
+        all := one.reveal()
+        mut from := 0
+        while from < all.len() and all[from] == 0 { from += 1 }
         // A first bit that is set would make it negative.
-        if plain.len() == 0 or plain[0] >= 0x80 { body.push(0) }
-        body.extend(&plain)
-        tagged(&mut inside, 0x02, &body)
+        negative := from == all.len() or all[from] >= 0x80
+        tagged(&mut inside, 0x02, all.len() - from + { negative => 1, 0 })
+        if negative { inside.push(0) }
+        inside.extend_slice(all, from, all.len())
     }
     mut out: List(u8) = []
-    tagged(&mut out, 0x30, &inside)
-    out
+    out.reserve(inside.len() + 8)
+    tagged(&mut out, 0x30, inside.len())
+    out.extend(&inside)
+    constant.wipe_bytes(&mut inside)
+    secret.Secret.from(out)
 }
-tagged := (out: &mut List(u8), tag: u8, body: &List(u8)) {
+// A tag and the length of what follows it.
+tagged := (out: &mut List(u8), tag: u8, size: int) {
     out.push(tag)
-    mut size := body.len()
     if size < 0x80 {
         out.push(u8(size))
     } else {
-        mut digits: List(u8) = []
-        while size > 0 { digits.push(u8.truncate(size)), size /= 256 }
-        out.push(0x80 + u8(digits.len()))
-        out.extend(&digits.reversed())
+        mut count := 1
+        while bits.shr(size, count * 8) > 0 { count += 1 }
+        out.push(0x80 + u8(count))
+        for i in 0..count { out.push(u8.truncate(bits.shr(size, (count - 1 - i) * 8))) }
     }
-    out.extend(body)
 }
 
 @json.Omitted
