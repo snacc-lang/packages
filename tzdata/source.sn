@@ -33,14 +33,11 @@ pub find := (name: &str) -> Found {
         if &one.by is eras.Named(rules) and not used.has(rules) { used.push!(rules.copy()) }
         out.eras.push!(one)
     }
-    // Rules of one name stand together too.
-    for rules in used {
-        front := "R {rules} "
-        Some((_, lines)) := text.cut("\n{front}") else => panic("no rules in tzdata.zi: {rules}")
-        for line in "{front}{lines}".lines() {
-            if not line.starts_with(front) { break }
-            out.rules.push!(rule(&line.words()))
-        }
+    // Those of one name can have others in between, as New Zealand and the Chatham Islands do.
+    fronts := used.map((rules) { "R {rules} " })
+    for line in text.lines() {
+        if line.starts_with("Z ") { break }
+        if fronts.any((front) { line.starts_with(front) }) { out.rules.push!(rule(&line.words())) }
     }
     out
 }
