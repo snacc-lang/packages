@@ -74,7 +74,6 @@ pub shell := (sys: &System) -> Result {
 pub logged := (sys: &System) -> Result {
     got := sys.process.current()?.capture(&["log"])?
     must.same("the log", &got.stderr.lines().strs(), &[
-        "> \"cat\\n\""
         "> \"one\\n\""
         "< \"one\\n\""
         "> 3 bytes"
@@ -85,8 +84,8 @@ pub logged := (sys: &System) -> Result {
 }
 pub log := (sys: &System) -> Result {
     options := ctf.Options(log = Some(ctf.Log(&sys.stderr)))
-    mut one := ctf.start(&sys.process.program("/bin/sh")?, options = options)?
-    one.send_line!("cat")?
+    // A shell may read ahead, so what comes second is not surely for the program that it starts.
+    mut one := ctf.start(&sys.process.program("/bin/sh")?, ["-c", "cat"], options = options)?
     one.send_line!("one")?
     _ = one.line!()?
     one.options.log = Some(ctf.Log(&sys.stderr, .Hex))
