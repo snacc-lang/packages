@@ -1,0 +1,90 @@
+use read
+use scan
+use std.encoding.problem
+use std.io
+use std.lists
+
+// Items one behind the other, as they come from a stream.
+
+chunk := 64 * 1024
+
+pub new(T, R: io.Reader) := (from: &R, depth: int, most: int) -> Reader(T, R) {
+    Reader(from, scan.Scan(depth), most, [], 0, 0, False)
+}
+
+// Each item of a stream as a `T`.
+pub Reader(T, R: io.Reader) := priv (
+    from: &R
+    scan: scan.Scan
+    most: int
+    held: List(u8)
+    // Where the next item begins in `held`, and how many bytes were let go in front of it.
+    at: int
+    gone: int
+    done: bool
+) {
+    // The next item, and None when the stream ends between two. Behind an item that is no `T` the
+    // next one follows. After any other error there is no more.
+    pub next := (&mut self) -> Option(Result(T, problem.BinaryError)) {
+        while not self.done {
+            start := self.gone + self.at
+            self.scan.end(&self.held, self.at) is {
+                Err(fault) => {
+                    wrong := fault.binary()
+                    return self.stop(start + wrong.at, wrong.problem.copy())
+                }
+                Ok(Some(size)) => {
+                    if size > self.most { return self.stop(start, problem.TooLong(self.most)) }
+                    item := self.held.slice(self.at, self.at + size)
+                    self.at += size
+                    got: Result(T, problem.BinaryError) = read.all(&item, self.scan.depth)
+                    return Some(got.map_err((wrong) {
+                        problem.BinaryError(
+                            start + wrong.at
+                            wrong.path.copy()
+                            wrong.problem.copy()
+                        )
+                    }))
+                }
+                Ok(None) => ()
+            }
+            rest := self.held.len() - self.at
+            if rest > self.most { return self.stop(start, problem.TooLong(self.most)) }
+            self.compact()
+            self.from.read(chunk) is {
+                Ok(piece) => {
+                    if piece.len() > 0 {
+                        self.held.extend(&piece)
+                    } else if rest > 0 {
+                        what := problem.Expected("more bytes", "the end")
+                        return self.stop(self.gone + self.held.len(), what)
+                    } else {
+                        self.done = True
+                    }
+                }
+                Err(error) => return self.stop(self.gone + self.held.len(), problem.Io(error))
+            }
+        }
+        None
+    }
+    stop := (
+        &mut self
+        at: int
+        what: problem.Problem
+    ) -> Option(Result(T, problem.BinaryError)) {
+        self.done = True
+        self.held = []
+        self.at = 0
+        Some(Err(problem.BinaryError(at, "", what)))
+    }
+    // What was read is dropped once it is the larger part, so each byte moves once at most.
+    compact := (&mut self) {
+        if self.at < chunk and self.at < self.held.len() { return }
+        if self.at * 2 < self.held.len() { return }
+        mut rest: List(u8) = []
+        rest.extend_slice(&self.held, self.at, self.held.len())
+        self.held = rest
+        self.gone += self.at
+        self.at = 0
+    }
+}

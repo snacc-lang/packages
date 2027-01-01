@@ -21,7 +21,8 @@ again := (bytes: &List(u8)) -> Result(List(u8)) {
 |---|---|
 | `parse(&bytes, depth = 128)` | `Result(T, msgpack.Error)`, where `T` is what is expected |
 | `print(&value)` | `Result(List(u8), msgpack.Error)` |
-| `first(&bytes, depth = 128)` | `Result(Option((T, int)), msgpack.Error)`, the first item and its length, `None` when the bytes end inside of it. For items on a socket: limit what you keep |
+| `first(&bytes, depth = 128)` | `Result(Option((T, int)), msgpack.Error)`, the first item and its length, `None` when the bytes end inside of it. For bytes that you have |
+| `reader(&stream, depth = 128, most = 16 MiB)` | `msgpack.Reader`, whose `next` gives one item of a stream after the other, each as a `T` |
 | `timestamp(at)`, `value.timestamp()` | a time as other libraries write it, in nanoseconds since 1970 as `sys.clock.now()` gives them |
 
 An `Error` has `at`, the byte, `path`, the way through the value, and `problem`: `byte 12: [0].title: expected a text, found an integer`.
@@ -32,11 +33,14 @@ An `Error` has `at`, the byte, `path`, the way through the value, and `problem`:
 - `print` gives the shortest form of each number and length, and keeps the order of the fields.
 - A `date.Date` is its text, and so is a type marked with `@record.Text`, such as `uuid.Uuid`. `msgpack.Value` holds any item, with `get(name)` and `at(place)`. An `Extension` in it is what other libraries write timestamps as.
 
+Use `first` when the bytes are all there or come in a few pieces. It begins at the first byte each time, so an item of many values that arrives in small pieces costs far more than its size. `reader` keeps its place and looks at each byte once: use it for a socket or a file, with `most` as the bound on one item.
+
 Every name, in one test:
 
 ```test
 use msgpack
 use std.encoding.json
+use std.testing
 
 // `msgpack.Unknown` and `msgpack.Absent` are what these two make.
 @msgpack.Ignored
@@ -55,6 +59,9 @@ test "msgpack" {
     list.at(1) is Some(Int(2))
     one: Result(Option((Loose, int)), msgpack.Error) = msgpack.first(&bytes)
     one == Ok(Some((Loose(7), bytes.len())))
+    source := testing.input(str.from(&bytes), chunk = 2)
+    mut items: msgpack.Reader(Loose, testing.Input) = msgpack.reader(&source)
+    items.next() == Some(Ok(Loose(7))) and items.next() == None
     wrong: Result(int, msgpack.Error) = msgpack.parse(&bytes)
     wrong is Err(error) and error.at == 0
     stamp := msgpack.timestamp(1_000_000_000)

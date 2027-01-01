@@ -1,0 +1,51 @@
+use std.encoding.problem
+use wire
+
+// Where an item ends, found piece by piece: what has been looked at is not looked at again.
+
+// How far the item is looked at, and how many items each list or map that is open still needs.
+pub Scan := (depth: int, at: int = 0, open: List(int) = []) {
+    // The length of the item that begins at `from`, or None while `src` ends inside of it. Places
+    // in a fault count from the beginning of the item.
+    pub end := (&mut self, src: &List(u8), from: int) -> Result(Option(int), problem.Fault) {
+        while {
+            mut next := from + self.at
+            head := wire.head(src, &mut next) is {
+                Ok(head) => head
+                Err(what) => {
+                    if wire.is_cut(&what) { return Ok(None) }
+                    return Err(problem.Fault.new(self.at, what))
+                }
+            }
+            self.at = next - from
+            count := head is {
+                Items(n) => Some(n)
+                Entries(n) => Some(n * 2)
+                _ => None
+            }
+            if count is Some(n) {
+                if self.open.len() >= self.depth {
+                    return Err(problem.Fault.new(self.at, problem.TooDeep(self.depth)))
+                }
+                if n > 0 {
+                    self.open.push(n)
+                    continue
+                }
+            }
+            if self.closed() { break }
+        }
+        size := self.at
+        self.at = 0
+        Ok(Some(size))
+    }
+    // Counts one item, and gives whether that was the last of all.
+    closed := (&mut self) -> bool {
+        while self.open.len() > 0 {
+            top := self.open.len() - 1
+            self.open[top] -= 1
+            if self.open[top] > 0 { return False }
+            _ = self.open.pop()
+        }
+        True
+    }
+}

@@ -1,0 +1,79 @@
+use msgpack
+use std.lists
+use std.strings
+use std.testing
+
+// Items that arrive in pieces.
+
+// Every item of the bytes, given `step` at a time, and the error that ended them.
+items(T) := (bytes: &List(u8), step: int, most: int = 1_000_000) -> (List(T), str) {
+    source := testing.input(str.from(bytes), chunk = step)
+    mut from: msgpack.Reader(T, testing.Input) = msgpack.reader(&source, most = most)
+    mut out: List(T) = []
+    while from.next() is Some(got) {
+        { got } is {
+            Ok(item) => out.push(item)
+            Err(error) => return (out, error.str())
+        }
+    }
+    (out, "")
+}
+written(T) := (value: &T) -> List(u8) { msgpack.print(value).expect("bytes") }
+
+test "items come out of any pieces" {
+    first := written(&["a", "b".repeat(100)])
+    second := written(&List.repeat("c", 20))
+    empty: List(str) = []
+    all := first.concat(&written(&empty)).concat(&second)
+    for step in [1, 2, 3, 7, 1000] {
+        read: (List(List(str)), str) = items(&all, step)
+        (got, wrong) := read
+        wrong == "" and got == [["a", "b".repeat(100)], [], List.repeat("c", 20)]
+    }
+}
+// Read from the start at each piece, this would take hours.
+test "an item in many pieces is looked at once" {
+    long := List.repeat("x", 200_000)
+    read: (List(List(str)), str) = items(&written(&long), 1)
+    (got, wrong) := read
+    wrong == "" and got == [long]
+}
+test "what ends a stream, and what does not" {
+    // One that is no `T` is passed, and places count from the start of the stream.
+    mixed := written(&1).concat(&written(&"no")).concat(&written(&2))
+    source := testing.input(str.from(&mixed), chunk = 1)
+    mut from: msgpack.Reader(int, testing.Input) = msgpack.reader(&source)
+    from.next() == Some(Ok(1))
+    from.next() is Some(Err(error)) and error.at == 1
+    from.next() == Some(Ok(2))
+    from.next() == None
+    cut := written(&"abc")
+    read: (List(str), str) = items(&cut.slice(0, 2), 1)
+    (_, early) := read
+    early.has("expected more bytes")
+    big: (List(str), str) = items(&written(&"y".repeat(100)), 7, most = 50)
+    (none, long) := big
+    none.len() == 0 and long.has("longer than 50 bytes")
+    nested: (List(msgpack.Value), str) = items(&List.repeat(u8(0x91), 1000), 1)
+    (_, deep) := nested
+    deep.has("nesting deeper than 128")
+}
+test "a reader gives what `first` gives" {
+    testing.counterexample((it: &(bytes: List(u8), step: u8)) {
+        mut expected: List(msgpack.Value) = []
+        mut at := 0
+        while at < it.bytes.len() {
+            got: Result(Option((msgpack.Value, int)), msgpack.Error) = msgpack.first(
+                &it.bytes.slice(at, it.bytes.len())
+            )
+            Ok(Some((item, size))) := got else => break
+            expected.push(item)
+            at += size
+        }
+        read: (List(msgpack.Value), str) = items(&it.bytes, 1 + int(it.step % 5))
+        (all, wrong) := read
+        // Behind one that is refused a reader may go on, so it can give more.
+        if all.len() < expected.len() { panic("{wrong}: {all} of {it.bytes}") }
+        "{all.slice(0, expected.len())}" == "{expected}"
+    }) == None
+}
