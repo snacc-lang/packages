@@ -1,0 +1,191 @@
+use quote
+use schema
+use std.date
+use std.encoding.record
+use std.lists
+use std.maps
+use std.strings
+use values
+use writer
+
+// Walks a value of any type and hands its parts to the writer.
+
+pub write(T) := (value: &T, out: &mut writer.Writer) {
+    if T is bool { out.word!({ value => "true", "false" }), return }
+    if T is Integer { out.int!(value), return }
+    if T is f64 { out.word!(&spelled(value.str())), return }
+    if T is f32 { out.word!(&spelled(value.str())), return }
+    if T is str { out.string!(value), return }
+    if T is &I { write(&value, out), return }
+    if T is Rc(I) { write(value.value(), out), return }
+    if T is Option(Option(_)) { @panic("Option(Option(T)) has no YAML form") }
+    if T is Option(I) {
+        value is { Some(inner) => write(inner, out), None => out.word!("null") }
+        return
+    }
+    if T is List(I) {
+        mut level := out.open!('[')
+        if out.failed() { return }
+        for i in 0..value.len() {
+            out.item!(&mut level)
+            write(&value[i], out)
+            if out.failed() { out.within!("[{i}]"), return }
+        }
+        out.close!(level)
+        return
+    }
+    if T is maps.Map(str, V) { mapping(value, out), return }
+    if T is maps.Map(int, V) { mapping(value, out), return }
+    if T is maps.Map(values.Value, V) { mapping(value, out), return }
+    if T is maps.Map(_, _) { @panic("a map of YAML has `str`, `int` or `yaml.Value` keys") }
+    if T is date.Date {
+        text := value.str()
+        // A date that has no text of RFC 3339, such as one behind the year 9999.
+        if date.parse(&text) is Err(_) { out.fail!(writer.BadDatetime), return }
+        out.string!(&text)
+        return
+    }
+    if @(T.attr() is Some(record.Text(_))) { out.string!(&value.str()), return }
+    if T is values.Value { dynamic(value, out), return }
+    variant(value, out)
+}
+mapping(K: Eq, V) := (value: &maps.Map(K, V), out: &mut writer.Writer) {
+    mut level := out.open!('\{')
+    if out.failed() { return }
+    for i in 0..value.len() {
+        name := key(&value.keys()[i], out)
+        if out.failed() { return }
+        out.key!(&mut level, &name)
+        write(&value.values()[i], out)
+        if out.failed() { out.within!(step(&name)), return }
+    }
+    out.close!(level)
+}
+// A key as it stands in front of its `:`, on one line.
+key(K) := (value: &K, out: &mut writer.Writer) -> str {
+    mut bytes: List(u8) = []
+    if K is str {
+        if not value.is_utf8() { out.fail!(writer.NotUtf8) }
+        quote.put(&mut bytes, value, out.flow)
+        return str.from(&bytes)
+    }
+    mut own := writer.Writer(flow = True, depth = out.depth - out.open)
+    write(value, &mut own)
+    if own.wrong is Some(why) { out.fail!(why) }
+    str.from(&own.bytes)
+}
+step := (name: &str) -> str {
+    plain := name.bytes().all((c) { c.is_letter() or c.is_digit() or c.is_in("_-") or c >= 0x80 })
+    plain and name.len() > 0 => name.copy()
+    "[{name}]"
+}
+dynamic := (value: &values.Value, out: &mut writer.Writer) {
+    value is {
+        Null => out.word!("null")
+        Bool(b) => write(&b, out)
+        Number(text) => {
+            found := schema.resolve(text)
+            if found is Integer or found is Real {
+                out.word!(text)
+            } else {
+                out.fail!(writer.BadNumber(text.copy()))
+            }
+        }
+        String(text) => out.string!(text)
+        Array(all) => write(all, out)
+        Object(all) => write(all, out)
+        Tagged(tag, inner) => {
+            if values.known(tag) or tag.len() == 0 or inner is Tagged(_, _) {
+                out.fail!(writer.BadTag(tag.copy()))
+                return
+            }
+            out.tag!(&written(tag))
+            dynamic(inner, out)
+        }
+    }
+}
+// A tag as it stands in a text: `!!binary`, `!point`, or all of it between `!<` and `>`.
+written := (tag: &str) -> str {
+    tag.starts_with("!") and tag.len() > 1 =>
+        "!{escaped(&tag.slice(1, tag.len()), "#;/?:@&=+$_.~*'()-")}"
+    tag.starts_with("tag:yaml.org,2002:") and tag.len() > 18 =>
+        "!!{escaped(&tag.slice(18, tag.len()), "#;/?:@&=+$_.~*'()-")}"
+    "!<{escaped(tag, "#;/?:@&=+$,_.!~*'()[]-")}>"
+}
+// With `%41` for each byte that cannot stand in a tag.
+escaped := (text: &str, keep: &str) -> str {
+    mut out: List(u8) = []
+    for c in text {
+        mut plain := c.is_letter() or c.is_digit()
+        for one in keep { if one == c { plain = True } }
+        if plain {
+            out.push!(c)
+        } else {
+            out.push!('%')
+            digits := "0123456789ABCDEF"
+            out.push!(digits[int(c) / 16])
+            out.push!(digits[int(c) % 16])
+        }
+    }
+    str.from(&out)
+}
+// How a float is written, so that YAML 1.1 takes it for one too: `1.0e+23`, not `1e23`.
+spelled := (text: str) -> str {
+    text == "nan" => ".nan"
+    text == "inf" => ".inf"
+    text == "-inf" => "-.inf"
+    Some((mantissa, power)) := text.cut("e") else => return text
+    dot := { mantissa.has(".") => "", ".0" }
+    sign := { power.starts_with("-") => "", "+" }
+    "{mantissa}{dot}e{sign}{power}"
+}
+variant(T) := (value: &T, out: &mut writer.Writer) {
+    if @(T.variants.len() == 0) { @panic("{T.name} has no YAML form") }
+    for v in @T.variants {
+        if @v.sealed { @panic("{T.name} has private fields") }
+        if not v.has(value) { continue }
+        form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
+        shape: &record.Shape(T) = &@record.Shape.of(v.name)
+        name := @record.name(v.attr(), v.name)
+        if @(v.fields.len() == 0) {
+            if form.several { out.string!(&name) } else { out.word!("null") }
+            return
+        }
+        mut outer := writer.Level(writer.After.Start, 0, 0, "")
+        if form.several {
+            outer = out.open!('\{')
+            if out.failed() { return }
+            out.key!(&mut outer, &key(&name, out))
+        }
+        mut level := writer.Level(writer.After.Start, 0, 0, "")
+        if not form.alone {
+            level = out.open!({ form.named => '\{', '[' })
+            if out.failed() { return }
+        }
+        mut number := 0
+        for f in @v.fields {
+            field := @record.name(f.attr(), f.name)
+            if record.is_none(&value.@f) and shape.omits[number] { number += 1, continue }
+            if form.named {
+                out.key!(&mut level, &key(&field, out))
+            } else if not form.alone {
+                out.item!(&mut level)
+            }
+            write(&value.@f, out)
+            if form.alone { continue }
+            if out.failed() {
+                place := { form.named => step(&field), "[{number}]" }
+                out.within!(place)
+                break
+            }
+            number += 1
+        }
+        if out.failed() {
+            if form.several { out.within!(step(&name)) }
+            return
+        }
+        if not form.alone { out.close!(level) }
+        if form.several { out.close!(outer) }
+        return
+    }
+}

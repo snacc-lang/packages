@@ -1,0 +1,352 @@
+use fault
+use nodes
+use nodes.(Kind, Style)
+use schema
+use schema.Core
+use std.date
+use std.encoding.problem
+use std.encoding.record
+use std.maps
+use std.strings
+use values
+use walk
+
+// A value of any type out of the nodes of a document.
+
+// The node at `at` as a `T`.
+pub read(T) := (
+    all: &List(nodes.Node)
+    at: int
+    trail: &mut walk.Walk
+) -> Result(T, fault.Fault) {
+    node := &all[at]
+    if node.kind is Alias(_, to) {
+        trail.aliased += 1
+        out: T = read(all, to, trail)?
+        trail.aliased -= 1
+        return Ok(out)
+    }
+    T is values.Value => values.read(all, at, trail)
+    node.tag is Some(tag) and not values.known(tag) =>
+        Err(fault.Fault.new(node.start, fault.UnknownTag(tag.copy())))
+    T is Rc(I) => Ok(Rc(read(all, at, trail)?))
+    if T is Option(Option(_)) { @panic("Option(Option(T)) has no YAML form") }
+    if T is Option(I) {
+        if node.kind is Scalar(_, _) and values.kind(node)? is Null { return Ok(None) }
+        return Ok(Some(read(all, at, trail)?))
+    }
+    trail.enter!(node.start, walk.size(node))?
+    values.fitting(node)?
+    got: Result(T, fault.Fault) = content(all, at, trail)
+    trail.leave!()
+    got
+}
+content(T) := (
+    all: &List(nodes.Node)
+    at: int
+    trail: &mut walk.Walk
+) -> Result(T, fault.Fault) {
+    node := &all[at]
+    if T is bool {
+        if node.kind is Scalar(_, _) and values.kind(node)? is Bool(b) { return Ok(b) }
+        return Err(expected(node, "true or false"))
+    }
+    if T is Integer {
+        if node.kind is Scalar(text, _) and values.kind(node)? is Integer {
+            if schema.magnitude(text) is Some((negative, size)) {
+                if not negative {
+                    if T.from(size) is Some(out) { return Ok(out) }
+                } else if size == 0 {
+                    return Ok(T(0))
+                } else if size - 1 <= u64(int.max()) {
+                    if T.from(-int(size - 1) - 1) is Some(out) { return Ok(out) }
+                }
+            }
+            return Err(fault.Fault.std(node.start, problem.OutOfRange(text.copy(), T.name)))
+        }
+        return Err(expected(node, "an integer"))
+    }
+    if T is Float {
+        if not (node.kind is Scalar(_, _)) { return Err(expected(node, "a number")) }
+        Scalar(text, _) := &node.kind else => panic("it is a scalar")
+        found := values.kind(node)?
+        x := real(text, &found)
+        if found is schema.Core.Integer or found is schema.Core.Real { } else {
+            return Err(expected(node, "a number"))
+        }
+        Some(wide) := x else => return Err(
+            fault.Fault.std(node.start, problem.OutOfRange(text.copy(), T.name))
+        )
+        out := T(wide)
+        if wide.is_finite() and not f64(out).is_finite() {
+            return Err(fault.Fault.std(node.start, problem.OutOfRange(text.copy(), T.name)))
+        }
+        return Ok(out)
+    }
+    if T is str {
+        Ok(text) := string(node)? else => return Err(expected(node, "a string"))
+        return Ok(text)
+    }
+    if T is date.Date {
+        Ok(text) := string(node)? else => return Err(expected(node, "a date of RFC 3339"))
+        Ok(found) := date.parse(&text) else => return Err(expected(node, "a date of RFC 3339"))
+        return Ok(found)
+    }
+    if @(T.attr() is Some(record.Text(_))) {
+        Ok(text) := string(node)? else => return Err(expected(node, "a string"))
+        Ok(found) := record.parse(&text) else =>
+            return Err(fault.Fault.std(node.start, record.unread(@T.attr(), &text)))
+        return Ok(found)
+    }
+    if T is List(I) {
+        Sequence(items, _) := &node.kind else => return Err(expected(node, "a list"))
+        mut out: List(I) = []
+        out.reserve!(items.len())
+        for i in 0..items.len() {
+            read(all, items[i], trail) is {
+                Ok(one) => out.push!(one)
+                Err(fault) => return Err(fault.in_item(i))
+            }
+        }
+        return Ok(out)
+    }
+    T is maps.Map(str, V) => mapping(all, at, trail)
+    T is maps.Map(int, V) => mapping(all, at, trail)
+    T is maps.Map(values.Value, V) => mapping(all, at, trail)
+    if T is maps.Map(_, _) { @panic("a map of YAML has `str`, `int` or `yaml.Value` keys") }
+    variant(all, at, trail)
+}
+mapping(K: Eq, V) := (
+    all: &List(nodes.Node)
+    at: int
+    trail: &mut walk.Walk
+) -> Result(maps.Map(K, V), fault.Fault) {
+    node := &all[at]
+    not (node.kind is Mapping(_, _)) => Err(expected(node, "a mapping"))
+    mut out: maps.Map(K, V) = maps.Map.new()
+    for pair in &trail.pairs!(all, at)? {
+        if pair.through { trail.aliased += 1 }
+        key: K = read(all, pair.key, trail)?
+        if pair.through { trail.aliased -= 1 }
+        name := step(all, pair.key)
+        value_of(all, pair, trail) is {
+            Ok(one) => { out.set!(key, one) }
+            Err(fault) => return Err(fault.in_field(&name))
+        }
+    }
+    Ok(out)
+}
+// The float that a number stands for. `f64.parse` knows no `0x`.
+real := (text: &str, found: &schema.Core) -> Option(f64) {
+    found is schema.Core.Integer and (text.starts_with("0x") or text.starts_with("0o")) =>
+        schema.magnitude(text).map(
+            (m) {
+                (_, size) := m
+                f64(size)
+            }
+        )
+    schema.real(text)
+}
+// The value of a pair, which is spent as an alias when `<<` brought it.
+value_of(T) := (
+    all: &List(nodes.Node)
+    pair: &walk.Pair
+    trail: &mut walk.Walk
+) -> Result(T, fault.Fault) {
+    not pair.through => read(all, pair.value, trail)
+    trail.aliased += 1
+    out: T = read(all, pair.value, trail)?
+    trail.aliased -= 1
+    Ok(out)
+}
+// What a key says, for the path of an error.
+step := (all: &List(nodes.Node), at: int) -> str {
+    all[at].kind is {
+        Scalar(text, _) => text
+        Alias(name, _) => "*{name}"
+        _ => "?"
+    }
+}
+// The text of a scalar that is a string.
+string := (node: &nodes.Node) -> Result(Result(str, ()), fault.Fault) {
+    Scalar(text, _) := &node.kind else => return Ok(Err(()))
+    values.kind(node)? is Text => Ok(Ok(text))
+    Ok(Err(()))
+}
+// A variant is its name alone, or a mapping of the name to its fields.
+variant(T) := (
+    all: &List(nodes.Node)
+    at: int
+    trail: &mut walk.Walk
+) -> Result(T, fault.Fault) {
+    node := &all[at]
+    if @(T.variants.len() == 0) { @panic("{T.name} has no YAML form") }
+    several := @(T.variants.len() > 1)
+    tags: &record.Tags(T) = &@record.Tags.new()
+    mut tag := ""
+    mut inside := False
+    mut payload := at
+    if several {
+        if node.kind is Mapping(items, _) {
+            if items.len() != 2 { return Err(expected(node, "one of {tags.names.join(", ")}")) }
+            key := walk.follow(all, items[0])
+            Ok(name) := string(&all[key])? else =>
+                return Err(expected(&all[key], "the name of a variant"))
+            tag = name
+            payload = items[1]
+            inside = True
+        } else {
+            Ok(name) := string(node)? else =>
+                return Err(expected(node, "one of {tags.names.join(", ")}"))
+            tag = name
+        }
+    }
+    for v in @T.variants {
+        name := @record.name(v.attr(), v.name)
+        if several and tag != name { continue }
+        bare := @(v.fields.len() == 0)
+        if several and inside == bare {
+            what := {
+                inside => "\"{name}\" alone, since it has no fields"
+                "a mapping with the fields of {name}"
+            }
+            return Err(expected(node, what))
+        }
+        if bare and not several and not (node.kind is Scalar(_, _) and values.kind(node)? is Null) {
+            return Err(expected(node, "null"))
+        }
+        got: Result(T, fault.Fault) = fields(all, payload, trail, @v.name)
+        got is Err(fault) and several => return Err(fault.in_field(&name))
+        return got
+    }
+    Err(fault.Fault.std(node.start, problem.Unknown(tag.copy(), tag.nearest(&tags.names))))
+}
+// The fields of the variant of this name, out of the node at `at`.
+fields(T) := (
+    all: &List(nodes.Node)
+    at: int
+    trail: &mut walk.Walk
+    tag: str
+) -> Result(T, fault.Fault) {
+    for v in @T.variants {
+        if @v.name != tag { continue }
+        form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
+        shape: &record.Shape(T) = &@record.Shape.of(v.name)
+        bare := @(v.fields.len() == 0)
+        target := walk.follow(all, at)
+        node := &all[target]
+        // The keys of a mapping by name, and the items of a list.
+        mut members: maps.Map(str, walk.Pair) = maps.Map.new()
+        mut items: List(int) = []
+        if form.named {
+            if not (node.kind is Mapping(_, _)) { return Err(expected(node, "a mapping")) }
+            for pair in &trail.pairs!(all, target)? {
+                key := walk.follow(all, pair.key)
+                Ok(name) := string(&all[key])? else =>
+                    return Err(expected(&all[key], "a name as the key"))
+                members.set!(name, pair.copy())
+            }
+        } else if not form.alone and not bare {
+            Sequence(found, _) := &node.kind else => return Err(expected(node, "a list"))
+            count := @v.fields.len()
+            if found.len() != count {
+                return Err(
+                    fault.Fault.std(node.start, problem.Expected("{count} items", "{found.len()}"))
+                )
+            }
+            items = found.copy()
+        }
+        mut number := 0
+        // How many of the keys have a field.
+        mut matched := 0
+        value := v.new(for f in @v.fields {
+            key := @record.name(f.attr(), f.name)
+            {
+                form.alone => read(all, at, trail)?
+                @(f.name == "") => {
+                    number += 1
+                    read(all, items[number - 1], trail) is {
+                        Ok(one) => one
+                        Err(fault) => return Err(fault.in_item(number - 1))
+                    }
+                }
+                members.get(key) is Some(pair) => {
+                    matched += 1
+                    value_of(all, pair, trail) is {
+                        Ok(one) => one
+                        Err(fault) => return Err(fault.in_field(key))
+                    }
+                }
+                record.default(f.default()) is {
+                    Some(other) => other
+                    // A typo beats "missing".
+                    None => {
+                        if not form.skips and stranger(all, &members, &shape.names) is Some(fault) {
+                            return Err(fault)
+                        }
+                        return Err(fault.Fault.std(node.start, problem.Missing(key.copy())))
+                    }
+                }
+            }
+        })
+        if matched < members.len()
+                and not form.skips
+                and stranger(all, &members, &shape.names) is Some(fault) {
+            return Err(fault)
+        }
+        return Ok(value)
+    }
+    panic("a tag names one of the variants")
+}
+stranger := (
+    all: &List(nodes.Node)
+    members: &maps.Map(str, walk.Pair)
+    fields: &List(str)
+) -> Option(fault.Fault) {
+    for i in 0..members.len() {
+        name := &members.keys()[i]
+        if not fields.has(name) {
+            at := all[members.values()[i].key].start
+            return Some(fault.Fault.std(at, problem.Unknown(name.copy(), name.nearest(fields))))
+        }
+    }
+    None
+}
+// What stands at a node where something else was wanted.
+expected := (node: &nodes.Node, what: str) -> fault.Fault {
+    found := {
+        node.kind is {
+            Scalar(text, style) => {
+                values.kind(node) is {
+                    Ok(Null) => "null"
+                    Ok(Bool(_)) => "a boolean"
+                    Ok(Integer) => "an integer"
+                    Ok(Real) => "a float"
+                    _
+                        and style is Plain
+                        and what == "true or false"
+                        and old_bool(text) is Some(b) =>
+                            "`{text}`, a string since YAML 1.2: write {{ b => "true", "false" }}"
+                    _ => "a string"
+                }
+            }
+            Sequence(_, _) => "a list"
+            Mapping(_, _) => "a mapping"
+            Alias(_, _) => "an alias"
+        }
+    }
+    hint := {
+        what == "a string"
+            and (found == "a boolean" or found == "an integer" or found == "a float") =>
+                "{found}: put it in quotes to mean the text"
+        found
+    }
+    fault.Fault.std(node.start, problem.Expected(what, hint))
+}
+// What YAML 1.1 took for a boolean besides `true` and `false`.
+pub old_bool := (text: &str) -> Option(bool) {
+    word := text.lower()
+    word == "yes" or word == "on" or word == "y" => Some(True)
+    word == "no" or word == "off" or word == "n" => Some(False)
+    None
+}

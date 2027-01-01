@@ -1,0 +1,157 @@
+use edit
+use fault
+use listing
+use nodes
+use std.encoding.problem
+use std.encoding.record
+use std.package
+use std.strings
+use stream
+use typed
+use values
+use walk
+use write
+use writer
+
+// YAML 1.2 to and from any type.
+
+about := package.About("snacc/yaml", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// The name of a field or a variant, as in every format.
+pub Key := record.Key
+// `@yaml.Ignored` in front of a type leaves unknown members out.
+pub Unknown := record.Unknown
+// `@yaml.Omitted`: a field that is `None` is not written.
+pub Absent := record.Absent
+// Any value.
+pub Value := values.Value
+// What is wrong with a text.
+pub Problem := fault.Problem
+// A problem with its line, column and way through the value.
+pub Error := fault.Error
+// Why a value has no text, and the way to it.
+pub PrintError := writer.PrintError
+
+// One document as a `T`. A text without one is null. `depth` is how far nodes may stand in each
+// other, `aliases` how many nodes they may reach through aliases, and `merge` reads `<<` as YAML
+// 1.1 did.
+pub parse(T) := (
+    src: &str
+    depth: int = 128
+    aliases: int = 100_000
+    merge: bool = False
+) -> Result(T, Error) {
+    tree := stream.compose(src, depth).map_err((fault) { fault.placed(src) })?
+    if tree.documents.len() > 1 {
+        second := &tree.all[tree.documents[1].root]
+        return Err(
+            fault.Fault.std(
+                second.start
+                problem.Expected("one document", "a second, see `parse_all`")
+            ).placed(
+                src
+            )
+        )
+    }
+    mut trail := walk.Walk.new(depth, aliases, merge)
+    got: Result(T, fault.Fault) = {
+        tree.documents.get(0) is {
+            Some(document) => typed.read(&tree.all, document.root, &mut trail)
+            None => typed.read(&[nodes.Node(nodes.Scalar("", nodes.Plain), 0, 0)], 0, &mut trail)
+        }
+    }
+    got.map_err((fault) { fault.placed(src) })
+}
+// Every document of a stream.
+pub parse_all(T) := (
+    src: &str
+    depth: int = 128
+    aliases: int = 100_000
+    merge: bool = False
+) -> Result(List(T), Error) {
+    tree := stream.compose(src, depth).map_err((fault) { fault.placed(src) })?
+    mut trail := walk.Walk.new(depth, aliases, merge)
+    mut out: List(T) = []
+    for i in 0..tree.documents.len() {
+        typed.read(&tree.all, tree.documents[i].root, &mut trail) is {
+            Ok(one) => out.push!(one)
+            Err(fault) => return Err(fault.in_item(i).placed(src))
+        }
+    }
+    Ok(out)
+}
+// A document that ends with a line end. `depth` is how far collections may stand in each other.
+pub print(T) := (value: &T, depth: int = 128) -> Result(str, PrintError) {
+    mut out := writer.Writer(depth = depth)
+    write.write(value, &mut out)
+    out.wrong is Some(why) => Err(PrintError(out.path.copy(), why))
+    Ok(str.from(&out.bytes))
+}
+// The documents of a stream, with `---` between them.
+pub print_all(T) := (values: &List(T), depth: int = 128) -> Result(str, PrintError) {
+    mut parts: List(str) = []
+    for one in values { parts.push!(print(one, depth)?) }
+    Ok(parts.join("---\n"))
+}
+// Any value as one of YAML.
+pub value(T) := (of: &T) -> Result(Value, PrintError) {
+    text := print(of)?
+    parse(&text, int.max() / 2, int.max()).map_err((error) {
+        panic("what was written can be read: {error}")
+    })
+}
+// A type out of a value; in an error the line and column are of its text.
+pub from(T) := (value: &Value) -> Result(T, Error) {
+    print(value) is {
+        Ok(text) => parse(&text, int.max() / 2, int.max())
+        Err(why) => Err(
+            Error(
+                1
+                1
+                why.path.copy()
+                fault.Problem.Std(problem.Expected("YAML", why.problem.str()))
+                ""
+                -1
+            )
+        )
+    }
+}
+// What a text holds, node by node with styles, anchors and tags, one line each, as the official
+// YAML test suite writes events.
+pub events := (src: &str, depth: int = 128) -> Result(str, Error) {
+    listing.list(src, depth).map_err((fault) { fault.placed(src) })
+}
+// `src` with the value that `path`, a JSON pointer, leads to written anew. Comments and layout
+// stay. Only what is there can be changed.
+pub set(T) := (src: &str, path: &str, value: &T, document: int = 0) -> Result(str, Error) {
+    tree := stream.compose(src, 128).map_err((fault) { fault.placed(src) })?
+    at := edit.find(&tree, document, path).map_err((fault) { fault.placed(src) })?
+    changed := edit.set(src, &tree, &at, value).map_err((fault) { fault.placed(src) })?
+    changed is Err(why) => Err(
+        fault.Fault.std(
+            tree.all[at.node].start
+            problem.Expected("a value with a YAML form", why.str())
+        ).placed(
+            src
+        )
+    )
+    Ok(out) := changed else => panic("what is no error is a text")
+    // The new text is read once more: a change never leaves a text that says something else.
+    after := stream.compose(&out, 128).map_err((fault) { fault.placed(&out) })?
+    there := edit.find(&after, document, path).map_err((fault) { fault.placed(&out) })?
+    mut trail := walk.Walk.new(128, int.max(), False)
+    got := values.read(&after.all, there.node, &mut trail).map_err((fault) { fault.placed(&out) })?
+    mut wrote := writer.Writer(flow = True)
+    write.write(value, &mut wrote)
+    text := str.from(&wrote.bytes)
+    want: Value = parse(&text, int.max() / 2, int.max())?
+    got != want => Err(
+        fault.Fault.std(
+            tree.all[at.node].start
+            problem.Expected("the value that was set", "another one")
+        ).placed(
+            src
+        )
+    )
+    Ok(out)
+}

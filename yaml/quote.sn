@@ -1,0 +1,151 @@
+use schema
+use std.encoding.hex
+use std.strings
+use typed
+
+// How a string is written so that it is read as the same string, by a reader of YAML 1.1 too.
+
+// Writes the string plain where that is safe, and in quotes where it would be read as something
+// else. `flow` is between brackets.
+pub put := (out: &mut List(u8), text: &str, flow: bool) {
+    if plain(text, flow) {
+        out.push_str!(text)
+    } else if (text.has("\"") or text.has("\\")) and printable(text) and not text.has("\n") {
+        single(out, text)
+    } else {
+        double(out, text)
+    }
+}
+pub plain := (text: &str, flow: bool) -> bool {
+    size := text.len()
+    size == 0 => False
+    first := text[0]
+    first == ' ' or text[size - 1] == ' ' or first.is_in(",[]\{\}#&*!|>'\"%@`") => False
+    // `-v` is a word, `- v` is a list.
+    first.is_in("-?:") and (size == 1 or text[1] == ' ') => False
+    text.starts_with("---") or text.starts_with("...") or text[size - 1] == ':' => False
+    not printable(text) or text.has("\t") or text.has("\n") or text.has(": ") or text.has(" #") =>
+        False
+    if flow {
+        for c in text { if c.is_in(",[]\{\}") or c == ':' { return False } }
+    }
+    schema.resolve(text) is Text and not old(text)
+}
+// Whether YAML 1.1 reads something else than a string: `no`, `1:30`, `1_000` or a date.
+pub old := (text: &str) -> bool {
+    text == "<<" or text == "=" or typed.old_bool(text) is Some(_) => True
+    first := text[0]
+    not first.is_digit() and not first.is_in("+-.") => False
+    rest := { first == '+' or first == '-' => text.slice(1, text.len()), text.copy() }
+    rest.starts_with("0b") or rest.starts_with("0x") or rest.starts_with("0o") => True
+    sexagesimal(&rest) or dated(text) => True
+    bare := rest.replace("_", "")
+    bare != rest and bare != "" and not (schema.resolve(&bare) is Text)
+}
+// `1:30`, and `1:30.5`.
+sexagesimal := (text: &str) -> bool {
+    parts := text.split(":")
+    parts.len() < 2 => False
+    for i in 0..parts.len() {
+        part := &parts[i]
+        if part.len() == 0 { return False }
+        for c in part {
+            if not c.is_digit() and c != '_' and not (c == '.' and i == parts.len() - 1) {
+                return False
+            }
+        }
+    }
+    True
+}
+// `2026-1-2`, alone or with a time behind it.
+dated := (text: &str) -> bool {
+    year := schema.digits(text, 0, 10)
+    year != 4 or text.get(year) != Some('-') => False
+    month := schema.digits(text, 5, 10)
+    month == 5 or month > 7 or text.get(month) != Some('-') => False
+    day := schema.digits(text, month + 1, 10)
+    day == month + 1 or day > month + 3 => False
+    day == text.len() or text[day] == 'T' or text[day] == 't' or text[day] == ' '
+}
+// Whether every character can stand in a text as it is. A tab and a line end are left to the
+// caller, which is why they count.
+pub printable := (text: &str) -> bool {
+    for i in 0..text.len() {
+        c := text[i]
+        if c >= ' ' and c < 0x7F { continue }
+        if c == '\t' or c == '\n' { continue }
+        if c < 0x80 or escaped(text, i) is Some(_) { return False }
+    }
+    True
+}
+// The character at `at` that no text shows, and its bytes: the C1 controls, which hold a line end
+// of YAML 1.1, its two line separators and the byte order mark.
+escaped := (text: &str, at: int) -> Option((int, int)) {
+    c := text[at]
+    c == 0xC2 and text.get(at + 1) is Some(next) and next < 0xA0 => Some((int(next), 2))
+    c == 0xE2
+        and text.get(at + 1) == Some(0x80)
+        and text.get(at + 2) is Some(last)
+        and (last == 0xA8 or last == 0xA9) => Some((0x2028 + int(last - 0xA8), 3))
+    c == 0xEF and text.get(at + 1) == Some(0xBB) and text.get(at + 2) == Some(0xBF) =>
+        Some((0xFEFF, 3))
+    None
+}
+pub single := (out: &mut List(u8), text: &str) {
+    out.push!('\'')
+    for c in text {
+        if c == '\'' { out.push!('\'') }
+        // A line end would be folded, so a text with one is never written like this.
+        out.push!(c)
+    }
+    out.push!('\'')
+}
+pub double := (out: &mut List(u8), text: &str) {
+    out.push!('"')
+    mut at := 0
+    while at < text.len() {
+        c := text[at]
+        if c >= ' ' and c < 0x7F and c != '"' and c != '\\' {
+            out.push!(c)
+            at += 1
+            continue
+        }
+        if c >= 0x80 {
+            escaped(text, at) is {
+                Some((code, size)) => {
+                    number(out, code)
+                    at += size
+                }
+                None => {
+                    out.push!(c)
+                    at += 1
+                }
+            }
+            continue
+        }
+        out.push!('\\')
+        c is {
+            '"' | '\\' => out.push!(c)
+            '\n' => out.push!('n')
+            '\t' => out.push!('t')
+            '\r' => out.push!('r')
+            0 => out.push!('0')
+            27 => out.push!('e')
+            _ => {
+                out.push!('x')
+                out.push_str!(hex.print(&[c]))
+            }
+        }
+        at += 1
+    }
+    out.push!('"')
+}
+number := (out: &mut List(u8), code: int) {
+    if code < 0x100 {
+        out.push_str!("\\x")
+        out.push_str!(hex.print(&[u8(code)]))
+        return
+    }
+    out.push_str!("\\u")
+    out.push_str!(hex.print(&[u8(code / 256), u8.truncate(code)]))
+}

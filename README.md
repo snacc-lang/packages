@@ -18,6 +18,7 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 | [sqlite](sqlite) | SQLite, through the library your system has |
 | [tzdata](tzdata) | time zones where the system has none, like Windows |
 | [xml](xml) | XML 1.0 with namespaces, to and from any type |
+| [yaml](yaml) | YAML 1.2, to and from any type |
 
 Go to your program and add one:
 

@@ -1,0 +1,56 @@
+use fault
+use nodes
+use nodes.(Kind, Style)
+use std.strings
+use stream
+
+// The events of a text as the official test suite writes them.
+
+pub list := (src: &str, depth: int) -> Result(str, fault.Fault) {
+    tree := stream.read(src, depth)?
+    mut out := ["+STR"]
+    for document in &tree.documents {
+        out.push!({ document.opened => "+DOC ---", "+DOC" })
+        node(&tree, document.root, &mut out)
+        out.push!({ document.closed => "-DOC ...", "-DOC" })
+    }
+    out.push!("-STR")
+    Ok("{out.join("\n")}\n")
+}
+node := (tree: &nodes.Tree, at: int, out: &mut List(str)) {
+    one := &tree.all[at]
+    mut props := ""
+    if one.anchor is Some(name) { props = " &{name}" }
+    if one.tag is Some(tag) { props = "{props} <{tag}>" }
+    one.kind is {
+        Scalar(text, style) => {
+            mark := {
+                style is {
+                    Plain => ":"
+                    Single => "'"
+                    Double => "\""
+                    Literal => "|"
+                    Folded => ">"
+                }
+            }
+            said := text.replace("\\", "\\\\")
+                .replace("\x00", "\\0")
+                .replace("\x08", "\\b")
+                .replace("\t", "\\t")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+            out.push!("=VAL{props} {mark}{said}")
+        }
+        Sequence(items, flow) => {
+            out.push!("+SEQ{ { flow => " []", "" } }{props}")
+            for item in items { node(tree, item, out) }
+            out.push!("-SEQ")
+        }
+        Mapping(items, flow) => {
+            out.push!("+MAP{ { flow => " \{\}", "" } }{props}")
+            for item in items { node(tree, item, out) }
+            out.push!("-MAP")
+        }
+        Alias(name, _) => out.push!("=ALI *{name}")
+    }
+}

@@ -1,0 +1,65 @@
+use std.strings
+
+// The only places that cut text of a stranger for a message.
+
+// So many characters of a line are shown on each side of the caret.
+reach := 36
+
+// What a terminal obeys or what turns the direction of text becomes `?`, a tab a space.
+pub safe := (text: &str, from: int, to: int) -> str {
+    mut out: List(u8) = []
+    mut at := from
+    while at < to {
+        size := text.control_len(at)
+        if text[at] == '\t' {
+            out.push!(' ')
+            at += 1
+        } else if size > 0 {
+            out.push!('?')
+            at += size
+        } else {
+            out.push!(text[at])
+            at += 1
+        }
+    }
+    str.from(&out)
+}
+// A name or a scalar short enough for a message.
+pub brief := (text: &str) -> str {
+    text.len() <= reach => safe(text, 0, text.len())
+    mut end := reach
+    while end > 0 and continues(text[end]) { end -= 1 }
+    "{safe(text, 0, end)}..."
+}
+continues := (c: u8) -> bool { c >= 0x80 and c < 0xC0 }
+// The line around a byte, and how many characters stand in front of the byte in what is shown.
+pub around := (src: &str, at: int) -> (str, int) {
+    mut from := at
+    mut before := 0
+    while from > 0 and src[from - 1] != '\n' and src[from - 1] != '\r' and before < reach {
+        from -= 1
+        while from > 0 and continues(src[from]) { from -= 1 }
+        before += 1
+    }
+    mut to := at
+    mut behind := 0
+    while to < src.len() and src[to] != '\n' and src[to] != '\r' and behind < reach {
+        to += 1
+        while to < src.len() and continues(src[to]) { to += 1 }
+        behind += 1
+    }
+    cut := from > 0 and src[from - 1] != '\n' and src[from - 1] != '\r'
+    head := { cut => "...", "" }
+    (
+        "{head}{safe(src, from, to)}"
+        { cut => before + 3, before }
+    )
+}
+
+test "a long line is cut around the place" {
+    line := "a".repeat(200)
+    (shown, column) := around(&line, 100)
+    column == 39 and shown.len() == 75
+    around(&"x\né\tb\x1B", 5) == ("é b?", 2)
+    brief(&"é".repeat(100)).len() == 39
+}

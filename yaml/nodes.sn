@@ -1,0 +1,34 @@
+// What a stream of documents holds, as it was written: styles, anchors, tags and places.
+
+// How a scalar was written.
+pub Style := Plain | Single | Double | Literal | Folded
+// What a node is. The items of a mapping are keys and values in turns.
+pub Kind :=
+    Scalar(text: str, style: Style) |
+    Sequence(items: List(int), flow: bool) |
+    Mapping(items: List(int), flow: bool) |
+    // `to` is the node that had the anchor when the alias was read.
+    Alias(name: str, to: int)
+// `start` to `end` are the bytes of the content, and `props` is where its anchor or tag begins.
+// A node that is still open has an `end` below 0.
+pub Node := (
+    kind: Kind
+    start: int
+    end: int = -1
+    props: int = -1
+    anchor: Option(str) = None
+    tag: Option(str) = None
+) {
+    // Where the node begins, its anchor and tag too.
+    pub from := (&self) -> int {
+        self.props >= 0 => self.props
+        self.start
+    }
+}
+// A document, and whether `---` and `...` stand around it.
+pub Document := (root: int, opened: bool, closed: bool)
+// All documents of a text. The nodes refer to each other by their place in `all`.
+pub Tree := (all: List(Node), documents: List(Document), comments: List(int))
+
+// The prefix of the tags that `!!` stands for.
+pub standard := "tag:yaml.org,2002:"

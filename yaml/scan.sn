@@ -1,0 +1,139 @@
+use fault
+use nodes
+use std.encoding.problem
+use std.maps
+use std.strings
+
+// A text, how far it was read, and the nodes that it gave so far.
+
+pub Reader := (
+    src: str
+    // How deep nodes may stand in each other, and how many levels are left.
+    depth: int
+    left: int
+    at: int = 0
+    // Where the line begins, how many spaces it starts with, and its first byte that is no blank.
+    line: int = 0
+    indent: int = 0
+    first: int = 0
+    all: List(nodes.Node) = []
+    anchors: maps.Map(str, int)
+    // What `%TAG` said in this document.
+    handles: maps.Map(str, str)
+    comments: List(int) = []
+) {
+    pub new := (src: str, depth: int) -> Reader {
+        mut out := Reader(src, depth, depth, anchors = maps.Map.new(), handles = maps.Map.new())
+        if out.src.starts_with("\xEF\xBB\xBF") { out.at = 3 }
+        out.begin!()
+        out
+    }
+    // The byte so many behind the next one, and 0 at the end: no text holds a 0.
+    @Inline(Always)
+    pub peek := (&self, ahead: int = 0) -> u8 {
+        at := self.at + ahead
+        at < self.src.len() => self.src[at]
+        0
+    }
+    pub column := (&self) -> int { self.at - self.line }
+    // Whether nothing but blanks stands in front on this line.
+    pub fresh := (&self) -> bool { self.at <= self.first }
+    // Whether a tab is part of what stands in front of the line.
+    pub tabbed := (&self) -> bool { self.first > self.line + self.indent }
+    pub eof := (&self) -> bool { self.at >= self.src.len() }
+    begin! := (&mut self) {
+        self.line = self.at
+        mut at := self.at
+        while at < self.src.len() and self.src[at] == ' ' { at += 1 }
+        self.indent = at - self.line
+        while at < self.src.len() and blank(self.src[at]) { at += 1 }
+        self.first = at
+    }
+    // Takes a line end, which has to stand here.
+    pub newline! := (&mut self) {
+        if self.peek() == '\r' and self.peek(1) == '\n' { self.at += 2 } else { self.at += 1 }
+        self.begin!()
+    }
+    // Takes spaces and tabs, and says whether there was a tab.
+    pub blanks! := (&mut self) -> bool {
+        mut tab := False
+        while blank(self.peek()) {
+            if self.peek() == '\t' { tab = True }
+            self.at += 1
+        }
+        tab
+    }
+    // A `#` starts a comment only with a blank or a line start in front of it.
+    pub comment! := (&mut self) {
+        if self.peek() != '#' { return }
+        if self.at > self.line and not blank(self.src[self.at - 1]) { return }
+        self.comments.push!(self.at.copy())
+        while not ends(self.peek()) { self.at += 1 }
+    }
+    // Whether only blanks and a comment are left of the line.
+    pub line_done := (&self) -> bool {
+        mut at := self.at
+        while at < self.src.len() and blank(self.src[at]) { at += 1 }
+        at >= self.src.len() or ends(self.src[at]) => True
+        self.src[at] == '#' and (at == self.line or blank(self.src[at - 1]))
+    }
+    // Goes over blanks, comments and line ends to what comes next.
+    pub to_content! := (&mut self) {
+        while {
+            _ = self.blanks!()
+            self.comment!()
+            if self.peek() != '\n' and self.peek() != '\r' { break }
+            self.newline!()
+        }
+    }
+    // The rest of the line has to be empty, and then comes what is next.
+    pub end_line! := (&mut self) -> Result((), fault.Fault) {
+        if not self.line_done() {
+            _ = self.blanks!()
+            return Err(self.expected("the end of the line"))
+        }
+        self.to_content!()
+        Ok(())
+    }
+    // Whether `---` or `...` stands here, which ends everything.
+    pub marker := (&self, c: u8) -> bool {
+        self.at == self.line
+            and self.peek() == c
+            and self.peek(1) == c
+            and self.peek(2) == c
+            and blankz(self.peek(3))
+    }
+    pub at_marker := (&self) -> bool { self.marker('-') or self.marker('.') }
+    // The fault of a problem at the next byte.
+    pub fault := (&self, what: fault.Problem) -> fault.Fault { fault.Fault.new(self.at, what) }
+    pub expected := (&self, what: str) -> fault.Fault {
+        found := {
+            self.eof() => "the end"
+            ends(self.peek()) => "the end of the line"
+            self.peek() == '\t' => "a tab"
+            mut to := self.at + 1
+            while to < self.src.len() and self.src[to] >= 0x80 and self.src[to] < 0xC0 { to += 1 }
+            "`{self.src.slice(self.at, to)}`"
+        }
+        fault.Fault.std(self.at, problem.Expected(what, found))
+    }
+    pub add! := (&mut self, node: nodes.Node) -> int {
+        self.all.push!(node)
+        self.all.len() - 1
+    }
+    pub enter! := (&mut self) -> Result((), fault.Fault) {
+        self.left == 0 => Err(self.fault(fault.Problem.Std(problem.TooDeep(self.depth))))
+        self.left -= 1
+        Ok(())
+    }
+}
+@Inline(Always)
+pub blank := (c: u8) -> bool { c == ' ' or c == '\t' }
+// A line end, or the end of the text.
+@Inline(Always)
+pub ends := (c: u8) -> bool { c == '\n' or c == '\r' or c == 0 }
+@Inline(Always)
+pub blankz := (c: u8) -> bool { blank(c) or ends(c) }
+// `,[]{}`, which end a plain scalar between brackets.
+@Inline(Always)
+pub flowing := (c: u8) -> bool { c == ',' or c == '[' or c == ']' or c == '\{' or c == '\}' }

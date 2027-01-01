@@ -1,0 +1,101 @@
+use excerpt
+use std.encoding.problem
+use std.lists
+use std.numbers
+use std.strings
+
+// What is wrong with a document, and where.
+
+// Those of every format are `Std`, and the rest is what only YAML has.
+pub Problem :=
+        Std(problem.Problem) |
+        Tab |
+        Indent |
+        // A list or a mapping that begins where only a value can.
+        Inline(what: str) |
+        LongKey |
+        NoAnchor(name: str) |
+        Recursive(name: str) |
+        Aliases(most: int) |
+        UnknownTag(tag: str) |
+        Comments |
+        KeepsTag(tag: str) |
+        Through(name: str) {
+    pub str := (&self) -> str {
+        self is {
+            Std(other) => other.str()
+            Tab => "a tab cannot indent, use spaces"
+            Indent => "wrong indentation: line up with the entries above, or go deeper than the key"
+            Inline(what) => "{what} cannot begin on this line: start it on the next, or quote it"
+            LongKey => "a key in front of `:` has at most 1024 characters, write it behind `? `"
+            NoAnchor(name) => "no anchor `&{excerpt.brief(name)}` stands before this alias"
+            Recursive(name) => "`*{excerpt.brief(name)}` stands inside of what it names"
+            Aliases(most) =>
+                "aliases give more than {most} nodes, raise `aliases` if the text is trusted"
+            UnknownTag(tag) =>
+                "unknown tag `{excerpt.brief(tag)}`, read into a `yaml.Value` to keep it"
+            Comments => "has comments inside that this would drop, set its members one by one"
+            KeepsTag(tag) => "has the tag `{excerpt.brief(tag)}`, which a new value would drop"
+            Through(name) =>
+                "goes through `*{excerpt.brief(name)}`, set it where `&{excerpt.brief(name)}` stands"
+        }
+    }
+}
+// `path` is the way through the value, such as `tasks[3].title`. `source` is the line, cut around
+// the place, and `caret` the characters of it that stand in front of the place.
+pub Error := (line: int, column: int, path: str, problem: Problem, source: str, caret: int) {
+    pub str := (&self) -> str {
+        way := { self.path == "" => "", "{self.path}: " }
+        said := "{self.line}:{self.column}: {way}{self.problem}"
+        // Where no text was read there is no line to show.
+        self.caret < 0 => said
+        number := self.line.str()
+        margin := " ".repeat(number.len())
+        under := "{" ".repeat(self.caret)}^"
+        shown := "  {number} | {self.source}\n  {margin} | {under}"
+        "{said}\n{shown}"
+    }
+}
+Found := (at: int, path: str, problem: Problem)
+// What the readers pass on until it is an error. One word, so a `Result` with it costs little.
+pub Fault := priv (of: Rc(Found)) {
+    pub new := (at: int, problem: Problem) -> Fault { Fault(Rc(Found(at, "", problem))) }
+    // The same for a problem that every format has.
+    pub std := (at: int, problem: problem.Problem) -> Fault { Fault.new(at, Std(problem)) }
+    pub in_field := (&self, name: &str) -> Fault { self.behind(problem_step(name)) }
+    pub in_item := (&self, number: int) -> Fault { self.behind("[{number}]") }
+    behind := (&self, step: &str) -> Fault {
+        found := self.of.value()
+        path := {
+            found.path == "" or found.path[0] == '[' => "{step}{found.path}"
+            "{step}.{found.path}"
+        }
+        Fault(Rc(Found(found.at, path, found.problem.copy())))
+    }
+    // With line and column, counted in characters and from 1.
+    pub placed := (&self, src: &str) -> Error {
+        found := self.of.value()
+        end := numbers.min(found.at, src.len())
+        mut line := 1
+        mut start := { src.starts_with("\xEF\xBB\xBF") => 3, 0 }
+        for i in start..end {
+            if src[i] == '\n' or (src[i] == '\r' and src.get(i + 1) != Some('\n')) {
+                line += 1
+                start = i + 1
+            }
+        }
+        mut column := 1
+        for i in start..end { if src[i] < 0x80 or src[i] >= 0xC0 { column += 1 } }
+        (source, caret) := excerpt.around(src, end)
+        Error(line, column, found.path.copy(), found.problem.copy(), source, caret)
+    }
+}
+// A step of a path, quoted unless it is a plain word.
+pub problem_step := (name: &str) -> str {
+    short := excerpt.brief(name)
+    word := short != "" and short.bytes().all((c) {
+        c.is_letter() or c.is_digit() or c.is_in("_-") or c >= 0x80
+    })
+    word => short
+    "[\"{short}\"]"
+}

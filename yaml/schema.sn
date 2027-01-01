@@ -1,0 +1,141 @@
+use nodes
+use std.strings
+
+// The core schema of YAML 1.2: what a plain scalar without a tag is.
+
+pub Core := Null | Bool(bool) | Integer | Real | Text
+
+pub resolve := (text: &str) -> Core {
+    text.len() == 0 => Null
+    c := text[0]
+    // Most text is a word, and begins like none of the others.
+    not c.is_digit() and not c.is_in("+-.~nNtTfF") => Text
+    text == "~" or text == "null" or text == "Null" or text == "NULL" => Null
+    text == "true" or text == "True" or text == "TRUE" => Bool(True)
+    text == "false" or text == "False" or text == "FALSE" => Bool(False)
+    number(text)
+}
+number := (text: &str) -> Core {
+    size := text.len()
+    text.starts_with("0x") => { size > 2 and digits(text, 2, 16) == size => Integer, Text }
+    text.starts_with("0o") => { size > 2 and digits(text, 2, 8) == size => Integer, Text }
+    mut at := { text[0] == '+' or text[0] == '-' => 1, 0 }
+    rest := { at == 0 => text.copy(), text.slice(at, size) }
+    rest == ".inf" or rest == ".Inf" or rest == ".INF" => Real
+    at == 0 and (rest == ".nan" or rest == ".NaN" or rest == ".NAN") => Real
+    whole := digits(text, at, 10)
+    mut seen := whole - at
+    at = whole
+    at == size and seen > 0 => Integer
+    if at < size and text[at] == '.' {
+        to := digits(text, at + 1, 10)
+        seen += to - at - 1
+        at = to
+    }
+    seen == 0 => Text
+    if at < size and (text[at] == 'e' or text[at] == 'E') {
+        mut from := at + 1
+        if from < size and (text[from] == '+' or text[from] == '-') { from += 1 }
+        to := digits(text, from, 10)
+        if to == from { return Text }
+        at = to
+    }
+    { at == size => Real, Text }
+}
+// Where the digits that begin at `from` end.
+pub digits := (text: &str, from: int, base: int) -> int {
+    mut at := from
+    while at < text.len() and text[at].digit(base) is Some(_) { at += 1 }
+    at
+}
+// A number that is no fraction, as its sign and how large it is. `None` when no `u64` holds it.
+pub magnitude := (text: &str) -> Option((bool, u64)) {
+    negative := text.starts_with("-")
+    mut at := { negative or text.starts_with("+") => 1, 0 }
+    mut base := u64(10)
+    if text.starts_with("0x") { base = 16, at = 2 }
+    if text.starts_with("0o") { base = 8, at = 2 }
+    mut out := u64(0)
+    for i in at..text.len() {
+        digit := u64(text[i].digit(int(base))?)
+        if out > (u64.max() - digit) / base { return None }
+        out = out * base + digit
+    }
+    Some((negative, out))
+}
+// The float that a text of the schema stands for.
+pub real := (text: &str) -> Option(f64) {
+    text.ends_with(".nan") or text.ends_with(".NaN") or text.ends_with(".NAN") => Some(f64.nan())
+    text.ends_with(".inf") or text.ends_with(".Inf") or text.ends_with(".INF") => Some({
+        text.starts_with("-") => -f64.inf()
+        f64.inf()
+    })
+    f64.parse(&spelled(text))
+}
+// With a digit on both sides of the point, which the schema does not ask for.
+pub spelled := (text: &str) -> str {
+    mut out: List(u8) = []
+    for i in 0..text.len() {
+        c := text[i]
+        if c == '+' and i == 0 { continue }
+        if c == '.' and (out.len() == 0 or not out[out.len() - 1].is_digit()) { out.push!('0') }
+        out.push!(c)
+        if c == '.' and not (text.get(i + 1) is Some(next) and next.is_digit()) { out.push!('0') }
+    }
+    str.from(&out)
+}
+// What makes two scalars the same key: the kind and the value.
+pub identity := (text: &str, style: nodes.Style, tag: &Option(str)) -> str {
+    if tag is Some(name) and name != "!" {
+        if name != "{nodes.standard}str" { return "!{name} {said(text, &resolve(text))}" }
+        return "s{text}"
+    }
+    tag is Some(_) or not (style is Plain) => "s{text}"
+    said(text, &resolve(text))
+}
+said := (text: &str, core: &Core) -> str {
+    core is {
+        Null => "n"
+        Bool(value) => "b{value}"
+        Integer => {
+            magnitude(text) is {
+                Some((negative, size)) => "i{negative and size > 0}{size}"
+                None => "I{text}"
+            }
+        }
+        Real => "f{real(text).map((x) { x.bits() }).or(0)}"
+        Text => "s{text}"
+    }
+}
+
+test "what a plain scalar is" {
+    for (text, core) in [
+        ("", Core.Null)
+        ("~", Null)
+        ("True", Bool(True))
+        ("tRue", Text)
+        ("no", Text)
+        ("yes", Text)
+        ("0x1F", Integer)
+        ("0o17", Integer)
+        ("017", Integer)
+        ("0b1", Text)
+        ("-0x1", Text)
+        ("+12", Integer)
+        ("1_000", Text)
+        ("1:30", Text)
+        ("1.", Real)
+        (".5", Real)
+        ("-.Inf", Real)
+        ("+.nan", Text)
+        ("1e3", Real)
+        (".", Text)
+        ("e3", Text)
+        ("1e", Text)
+    ] {
+        resolve(&text) == core
+    }
+    real(&".5") == Some(0.5) and real(&"-1.e2") == Some(-100.0)
+    magnitude(&"18446744073709551615") == Some((False, u64.max()))
+    magnitude(&"18446744073709551616") == None
+}

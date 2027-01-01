@@ -1,0 +1,177 @@
+use fault
+use nodes
+use nodes.(Kind, Style)
+use schema
+use schema.Core
+use std.encoding.problem
+use std.maps
+use std.strings
+use walk
+
+// Any value of a document, and how the nodes of a tree become one.
+
+pub Value :=
+        Null |
+        Bool(bool) |
+        // As it was written: `0x1F` stays, and no digit is lost.
+        Number(str) |
+        String(str) |
+        Array(List(Value)) |
+        // Any value can be a key in YAML. The pairs are in the order of the text.
+        Object(maps.Map(Value, Value)) |
+        // A tag that the core schema does not have, and what stands behind it.
+        Tagged(tag: str, value: Value) {
+    // The value of the key that is this text.
+    pub get := (&self, name: &str) -> Option(&Value) {
+        key := Value.String(name.copy())
+        self.under(key)
+    }
+    // The value of a key of any kind.
+    pub under := (&self, key: Value) -> Option(&Value) {
+        self is {
+            Object(all) => {
+                at := all.find(&key)?
+                all.values().get(at)
+            }
+            _ => None
+        }
+    }
+    // The item of a list.
+    pub at := (&self, place: int) -> Option(&Value) {
+        self is { Array(all) => all.get(place), _ => None }
+    }
+    // What a JSON pointer such as `/tasks/0/title` leads to.
+    pub pointer := (&self, path: &str) -> Option(&Value) {
+        path.len() == 0 => Some(self)
+        path[0] != '/' => None
+        mut end := 1
+        while end < path.len() and path[end] != '/' { end += 1 }
+        token := path.slice(1, end).replace("~1", "/").replace("~0", "~")
+        rest := path.slice(end, path.len())
+        next := {
+            self is {
+                Array(all) => all.get(index(&token)?)
+                Object(_) => {
+                    self.get(&token) is {
+                        Some(found) => Some(found)
+                        None => {
+                            number := Value.Number(token.copy())
+                            self.under(number)
+                        }
+                    }
+                }
+                Tagged(_, inner) => return inner.pointer(path)
+                _ => None
+            }
+        }
+        next?.pointer(&rest)
+    }
+}
+// The number of an item as a pointer writes it.
+pub index := (token: &str) -> Option(int) {
+    token.len() > 1 and token.starts_with("0") => None
+    for c in token { if not c.is_digit() { return None } }
+    int.parse(token)
+}
+
+// Whether the core schema knows a tag, and so nothing has to be kept of it.
+pub known := (tag: &str) -> bool {
+    tag == "!" => True
+    Some(name) := tag.strip_prefix(nodes.standard) else => return False
+    name == "str"
+        or name == "int"
+        or name == "float"
+        or name == "bool"
+        or name == "null"
+        or name == "seq"
+        or name == "map"
+}
+// What a scalar is: what its tag says, and without one what its style and its text say.
+pub kind := (node: &nodes.Node) -> Result(schema.Core, fault.Fault) {
+    Scalar(text, style) := &node.kind else => panic("only a scalar has a kind")
+    Some(tag) := &node.tag else => return Ok(
+        { style is Plain => schema.resolve(text), schema.Core.Text }
+    )
+    tag == "!" or tag == "{nodes.standard}str" => Ok(schema.Core.Text)
+    found := schema.resolve(text)
+    // A tag of somebody else keeps what the text says by itself.
+    Some(name) := tag.strip_prefix(nodes.standard) else => return Ok(
+        { style is Plain => found, schema.Core.Text }
+    )
+    fits := {
+        name == "null" => found is Null
+        name == "bool" => found is Bool(_)
+        name == "int" => found is Integer
+        name == "float" => found is Real or found is Integer
+        name == "seq" or name == "map" => False
+        return Ok({ style is Plain => found, schema.Core.Text })
+    }
+    not fits => Err(
+        fault.Fault.std(node.start, problem.Expected("what `!!{name}` names", "`{text}`"))
+    )
+    Ok({ name == "float" => Real, found })
+}
+// Refuses `!!seq` on a mapping and the like.
+pub fitting := (node: &nodes.Node) -> Result((), fault.Fault) {
+    Some(tag) := &node.tag else => return Ok(())
+    Some(name) := tag.strip_prefix(nodes.standard) else => return Ok(())
+    wrong := {
+        node.kind is {
+            Sequence(_, _) => known(tag) and name != "seq"
+            Mapping(_, _) => known(tag) and name != "map"
+            _ => False
+        }
+    }
+    wrong =>
+        Err(fault.Fault.std(node.start, problem.Expected("what `!!{name}` names", "a collection")))
+    Ok(())
+}
+
+// The value of the node at `at`.
+pub read := (
+    all: &List(nodes.Node)
+    at: int
+    trail: &mut walk.Walk
+) -> Result(Value, fault.Fault) {
+    node := &all[at]
+    if node.kind is Alias(_, to) {
+        trail.aliased += 1
+        out := read(all, to, trail)?
+        trail.aliased -= 1
+        return Ok(out)
+    }
+    trail.enter!(node.start, walk.size(node))?
+    fitting(node)?
+    out: Value = {
+        node.kind is {
+            Scalar(text, _) => {
+                kind(node)? is {
+                    Null => Value.Null
+                    Bool(b) => Value.Bool(b)
+                    Integer | Real => Value.Number(text.copy())
+                    Text => Value.String(text)
+                }
+            }
+            Sequence(items, _) => {
+                mut list: List(Value) = []
+                for item in items { list.push!(read(all, item, trail)?) }
+                Array(list)
+            }
+            Mapping(_, _) => {
+                mut map: maps.Map(Value, Value) = maps.Map.new()
+                for pair in &trail.pairs!(all, at)? {
+                    if pair.through { trail.aliased += 1 }
+                    key := read(all, pair.key, trail)?
+                    one := read(all, pair.value, trail)?
+                    if pair.through { trail.aliased -= 1 }
+                    map.set!(key, one)
+                }
+                Object(map)
+            }
+            Alias(_, _) => panic("an alias was followed")
+        }
+    }
+    trail.leave!()
+    node.tag is Some(tag) and not known(tag) => Ok(Tagged(tag.copy(), out))
+    Ok(out)
+}

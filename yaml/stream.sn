@@ -1,0 +1,78 @@
+use block
+use fault
+use keys
+use nodes
+use props
+use scan
+use std.encoding.problem
+use std.strings
+
+// The documents of a text.
+
+// All documents, or what is wrong with the first that is not right.
+pub read := (src: &str, depth: int) -> Result(nodes.Tree, fault.Fault) {
+    checked(src)?
+    mut from := scan.Reader.new(src.copy(), depth)
+    mut documents: List(nodes.Document) = []
+    // Whether a directive may stand here: at the start, and behind `...`.
+    mut ended := True
+    while {
+        from.to_content!()
+        if from.eof() { break }
+        if from.marker('.') {
+            from.at += 3
+            from.end_line!()?
+            ended = True
+            continue
+        }
+        from.handles.clear!()
+        from.anchors.clear!()
+        mut versioned := False
+        mut directed := False
+        while from.at == from.line and from.peek() == '%' {
+            if not ended { return Err(from.expected("`...` in front of a directive")) }
+            from.directive!(&mut versioned)?
+            directed = True
+        }
+        opened := from.marker('-')
+        if directed and not opened { return Err(from.expected("`---` behind the directives")) }
+        if not opened and not ended { return Err(from.expected("`---` or the end")) }
+        if opened { from.at += 3 }
+        root := from.block!(-1, block.Before.Marker)?
+        closed := from.marker('.')
+        if closed {
+            from.at += 3
+            from.end_line!()?
+        } else if not from.eof() and not from.marker('-') {
+            return Err(from.expected("the end of the document"))
+        }
+        ended = closed
+        documents.push!(nodes.Document(root, opened, closed))
+    }
+    Ok(nodes.Tree(replace(&mut from.all, []), documents, replace(&mut from.comments, [])))
+}
+// A tree whose mappings say each key once, which a value can be read out of.
+pub compose := (src: &str, depth: int) -> Result(nodes.Tree, fault.Fault) {
+    tree := read(src, depth)?
+    keys.check(&tree.all)?
+    Ok(tree)
+}
+// A text is UTF-8 without the controls that no format of text holds.
+checked := (src: &str) -> Result((), fault.Fault) {
+    mut high := False
+    for i in 0..src.len() {
+        c := src[i]
+        if c >= 0x80 { high = True }
+        if c < ' ' and c != '\n' and c != '\t' and c != '\r' {
+            return Err(fault.Fault.std(i, problem.Control(c)))
+        }
+    }
+    not high or src.is_utf8() => Ok(())
+    mut at := 0
+    while at < src.len() {
+        size := { src.char(at) is Some(one) and one.is_utf8() => one.len(), 0 }
+        if size == 0 { break }
+        at += size
+    }
+    Err(fault.Fault.std(at, problem.BadUtf8))
+}

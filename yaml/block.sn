@@ -1,0 +1,259 @@
+use fault
+use flow
+use literal
+use nodes
+use nodes.(Kind, Style)
+use props
+use scalars
+use scan
+
+// What indentation holds together. Every function here leaves the reader at the next text, behind
+// empty lines and comments.
+
+// What stands in front of a node: `---`, a `-`, `?` or `:` that it may begin behind on the same
+// line, or the `:` of a key.
+pub Before := Marker | Dash | Question | Colon
+
+scan.Reader {
+    // Whether the next text is a `-` that begins an item.
+    item_here := (&self) -> bool { self.peek() == '-' and scan.blankz(self.peek(1)) }
+    entry_here := (&self, c: u8) -> bool { self.peek() == c and scan.blankz(self.peek(1)) }
+    // Whether the text on a new line belongs to a node inside of one at `n`.
+    belongs := (&self, n: int, before: Before) -> bool {
+        self.eof() or (self.at == self.line and (self.marker('-') or self.marker('.'))) => False
+        self.indent > n => True
+        before is Question | Colon and self.indent == n and self.item_here()
+    }
+    // The node that follows, which is indented by more than `n`.
+    pub block! := (&mut self, n: int, before: Before) -> Result(int, fault.Fault) {
+        mut mark := self.at
+        mut tab := self.blanks!()
+        mut outer := props.Props()
+        mut own := props.Props()
+        // Whether the text stands on a line of its own.
+        mut fresh := self.fresh()
+        while {
+            if self.line_done() {
+                self.to_content!()
+                fresh = True
+                tab = False
+                if not self.belongs(n, before) {
+                    return Ok(self.scalar!("", Plain, mark, mark, &outer))
+                }
+            }
+            if self.peek() != '&' and self.peek() != '!' {
+                own = props.Props()
+                break
+            }
+            start := self.at
+            own = self.props!()?
+            if not self.line_done() { break }
+            outer = outer.join(&own, start)?
+            mark = self.at
+        }
+        column := { own.any() => own.from - self.line, self.column() }
+        fresh and self.indent <= n and not (before is Question | Colon and self.item_here()) =>
+            Err(self.fault(fault.Indent))
+        // A collection may begin here: on a line of its own, or behind an indicator that allows
+        // it, with no tab in what indents it.
+        compact := before is Dash | Question and not tab and not (fresh and self.tabbed())
+        collects := { fresh => not self.tabbed() and not tab, compact }
+        c := self.peek()
+        if self.item_here() {
+            if own.any() or not collects { return self.misplaced(fresh, tab, "a list") }
+            return self.list!(column, &outer)
+        }
+        if self.entry_here('?') or self.entry_here(':') {
+            if not collects { return self.misplaced(fresh, tab, "a mapping") }
+            if own.any() {
+                // Anchors in front of an empty key are those of the key.
+                if c != ':' { return Err(self.expected("the key on a line of its own")) }
+                key := self.scalar!("", Plain, self.at, self.at, &own)
+                return self.mapping!(column, &outer, Some(key))
+            }
+            return self.mapping!(column, &outer, None)
+        }
+        if c == '|' or c == '>' {
+            all := outer.join(&own, self.at)?
+            start := self.at
+            (block, folded) := self.block_scalar!(n)?
+            style: nodes.Style = { folded => Folded, Literal }
+            out := self.scalar!(block.text, style, start, block.end, &all)
+            self.to_content!()
+            return Ok(out)
+        }
+        self.value_or_mapping!(n, outer, own, column, collects, fresh)
+    }
+    misplaced := (&self, fresh: bool, tab: bool, what: str) -> Result(int, fault.Fault) {
+        tab or (fresh and self.tabbed()) => Err(self.fault(fault.Tab))
+        Err(self.fault(fault.Inline(what)))
+    }
+    // A scalar, an alias or brackets, and with a `:` behind it the first key of a mapping.
+    value_or_mapping! := (
+        &mut self
+        n: int
+        outer: props.Props
+        own: props.Props
+        column: int
+        collects: bool
+        fresh: bool
+    ) -> Result(int, fault.Fault) {
+        start := self.at
+        begun := { own.any() => own.from, start }
+        line := self.line
+        c := self.peek()
+        plain := c != '*' and c != '[' and c != '\{' and c != '"' and c != '\''
+        plain and not scalars.opens(c, self.peek(1), False) => Err(self.expected("a value"))
+        mut node := -1
+        if plain {
+            end := self.plain_line!(False)?
+            if not self.colon_follows() {
+                all := outer.join(&own, start)?
+                text := self.plain_rest!(start, n, False)?
+                node = self.scalar!(text, Plain, start, self.at, &all)
+                return self.finished!(node)
+            }
+            node = self.scalar!(self.src.slice(start, end), Plain, start, end, &own)
+        } else if c == '*' {
+            node = self.alias!(&own)?
+        } else {
+            node = self.flow_node!(n, False, own.copy())?
+        }
+        if self.colon_follows() {
+            if self.line != line { return Err(self.expected("a key on one line in front of `:`")) }
+            if self.overlong(begun) { return Err(fault.Fault.new(begun, fault.LongKey)) }
+            if not collects {
+                what := {
+                    fresh and self.tabbed() => fault.Problem.Tab
+                    fault.Problem.Inline("a mapping")
+                }
+                return Err(fault.Fault.new(begun, what))
+            }
+            if column <= n { return Err(self.fault(fault.Indent)) }
+            _ = self.blanks!()
+            return self.mapping!(column, &outer, Some(node))
+        }
+        // No key after all, so the anchors of both lines are of this one node.
+        if outer.any() {
+            if self.all[node].kind is Alias(_, _) {
+                return Err(self.expected("no anchor or tag in front of an alias"))
+            }
+            all := outer.join(&own, start)?
+            self.all[node].props = all.from
+            self.all[node].anchor = all.anchor.copy()
+            self.all[node].tag = all.tag.copy()
+            if all.anchor is Some(name) { self.anchors.set!(name, node) }
+        }
+        self.finished!(node)
+    }
+    finished! := (&mut self, node: int) -> Result(int, fault.Fault) {
+        self.end_line!()?
+        Ok(node)
+    }
+    // Whether a `:` that ends a key stands behind the blanks. Without brackets around it, it
+    // needs a blank behind it, whatever the key is.
+    colon_follows := (&self) -> bool {
+        mut at := 0
+        while scan.blank(self.peek(at)) { at += 1 }
+        self.peek(at) == ':' and scan.blankz(self.peek(at + 1))
+    }
+    // Whether the block that stands at `column` goes on with the next text.
+    goes_on := (&self, column: int) -> Result(bool, fault.Fault) {
+        self.eof() or (self.at == self.line and (self.marker('-') or self.marker('.'))) => Ok(False)
+        self.indent < column => Ok(False)
+        self.indent > column => Err(self.fault(fault.Indent))
+        self.tabbed() => Err(self.fault(fault.Tab))
+        Ok(True)
+    }
+    list! := (&mut self, column: int, own: &props.Props) -> Result(int, fault.Fault) {
+        out := self.open!(Sequence([], False), self.at, own)?
+        mut items: List(int) = []
+        mut end := self.at
+        while {
+            self.at += 1
+            item := self.block!(column, Dash)?
+            end = self.all[item].end
+            items.push!(item)
+            if not self.goes_on(column)? or not self.item_here() { break }
+        }
+        self.close!(out, items, end)
+        Ok(out)
+    }
+    // The mapping at `column`, whose first key was read when `first` says so.
+    mapping! := (
+        &mut self
+        column: int
+        own: &props.Props
+        first: Option(int)
+    ) -> Result(int, fault.Fault) {
+        start := { first is Some(key) => self.all[key].from(), self.at }
+        out := self.open!(Mapping([], False), start, own)?
+        mut items: List(int) = []
+        mut end := start
+        mut read := first
+        while {
+            mut key := 0
+            mut explicit := False
+            if read is Some(found) {
+                key = found
+                read = None
+            } else if self.entry_here('?') {
+                self.at += 1
+                key = self.block!(column, Question)?
+                explicit = True
+            } else if self.entry_here(':') {
+                key = self.scalar!("", Plain, self.at, self.at, &props.Props())
+            } else {
+                key = self.key!()?
+            }
+            end = self.all[key].end
+            mut value := 0
+            if explicit {
+                if self.goes_on(column)? and self.entry_here(':') {
+                    self.at += 1
+                    value = self.block!(column, Question)?
+                } else {
+                    value = self.scalar!("", Plain, end, end, &props.Props())
+                }
+            } else {
+                _ = self.blanks!()
+                if self.peek() != ':' { return Err(self.expected("`:` behind the key")) }
+                self.at += 1
+                value = self.block!(column, Colon)?
+            }
+            end = self.all[value].end
+            items.push!(key)
+            items.push!(value)
+            if not self.goes_on(column)? { break }
+            if self.item_here() { return Err(self.expected("a key")) }
+        }
+        self.close!(out, items, end)
+        Ok(out)
+    }
+    // A key that stands on one line in front of its `:`.
+    key! := (&mut self) -> Result(int, fault.Fault) {
+        start := self.at
+        line := self.line
+        mut own := props.Props()
+        if self.peek() == '&' or self.peek() == '!' { own = self.props!()? }
+        node := {
+            self.peek() == ':' and scan.blankz(self.peek(1)) =>
+                self.scalar!("", Plain, self.at, self.at, &own)
+            self.peek() == '*' => self.alias!(&own)?
+            self.peek() == '"'
+                or self.peek() == '\''
+                or self.peek() == '['
+                or self.peek() == '\{' => self.flow_node!(self.indent, False, own)?
+            not scalars.opens(self.peek(), self.peek(1), False) =>
+                return Err(self.expected("a key"))
+            {
+                from := self.at
+                end := self.plain_line!(False)?
+                self.scalar!(self.src.slice(from, end), Plain, from, end, &own)
+            }
+        }
+        self.line != line or not self.colon_follows() => Err(self.expected("`:` behind the key"))
+        self.overlong(start) => Err(fault.Fault.new(start, fault.LongKey))
+        Ok(node)
+    }
+}

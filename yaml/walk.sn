@@ -1,0 +1,132 @@
+use fault
+use keys
+use nodes
+use nodes.(Kind, Style)
+use std.encoding.problem
+use std.maps
+
+// Goes through the nodes of a tree, aliases and merged mappings too, and stops when they are
+// deeper or more than allowed. Each alias stands for its whole node again, so a few lines can
+// name billions of nodes.
+
+pub Walk := (
+    depth: int
+    left: int
+    // How many nodes may still be reached through aliases, of `most`.
+    most: int
+    spare: int
+    merge: bool
+    // The numbers of the keys, kept so that no key is gone through twice.
+    numbers: keys.Numbers
+    // How many aliases the walk is inside of.
+    aliased: int = 0
+) {
+    pub new := (depth: int, most: int, merge: bool) -> Walk {
+        Walk(depth, depth, most, most, merge, keys.Numbers.new())
+    }
+    // Goes into the node at byte `at`, which holds a text of `size` bytes. `leave!` goes out
+    // again.
+    pub enter! := (&mut self, at: int, size: int = 0) -> Result((), fault.Fault) {
+        self.left == 0 => Err(fault.Fault.std(at, problem.TooDeep(self.depth)))
+        self.left -= 1
+        self.spend!(at, size)
+    }
+    pub leave! := (&mut self) { self.left += 1 }
+    // A long text counts as more than one node, since it is gone through each time.
+    spend! := (&mut self, at: int, size: int) -> Result((), fault.Fault) {
+        self.aliased == 0 => Ok(())
+        cost := 1 + size / 1024
+        self.spare < cost => Err(fault.Fault.new(at, fault.Aliases(self.most)))
+        self.spare -= cost
+        Ok(())
+    }
+}
+// A key and its value. `through` says that `<<` brought it here.
+pub Pair := (key: int, value: int, through: bool)
+
+Walk {
+    // The pairs of the mapping at `node`, with those that `<<` brings where that is wanted. A key
+    // of the mapping itself wins over a merged one, and an earlier merged one over a later one.
+    pub pairs! := (
+        &mut self
+        all: &List(nodes.Node)
+        node: int
+    ) -> Result(List(Pair), fault.Fault) {
+        Mapping(items, _) := &all[node].kind else => panic("only a mapping has pairs")
+        count := items.len() / 2
+        mut out: List(Pair) = []
+        mut merges := False
+        for i in 0..count {
+            if self.merge and is_merge(all, items[i * 2]) { merges = True }
+            out.push!(Pair(items[i * 2], items[i * 2 + 1], False))
+        }
+        not merges => Ok(out)
+        mut taken: maps.Set(int) = maps.Set.new()
+        for pair in &out {
+            if not is_merge(all, pair.key) { _ = taken.push!(self.numbers.of!(all, pair.key)) }
+        }
+        mut whole: List(Pair) = []
+        for pair in &out {
+            if not is_merge(all, pair.key) {
+                whole.push!(pair.copy())
+                continue
+            }
+            for source in &self.sources(all, pair.value)? {
+                self.enter!(all[source].start)?
+                self.aliased += 1
+                for found in &self.pairs!(all, source)? {
+                    // Also what is passed over, since a mapping can be named again and again.
+                    self.spend!(all[found.key].start, 0)?
+                    if not taken.push!(self.numbers.of!(all, found.key)) { continue }
+                    whole.push!(Pair(found.key, found.value, True))
+                }
+                self.aliased -= 1
+                self.leave!()
+            }
+        }
+        Ok(whole)
+    }
+    // The mappings that the value of a `<<` names: one, or a list of them.
+    sources := (&self, all: &List(nodes.Node), at: int) -> Result(List(int), fault.Fault) {
+        target := follow(all, at)
+        all[target].kind is {
+            Mapping(_, _) => Ok([target])
+            Sequence(items, _) => {
+                mut out: List(int) = []
+                for item in items {
+                    one := follow(all, item)
+                    if not (all[one].kind is Mapping(_, _)) {
+                        return Err(unmergeable(all[item].start))
+                    }
+                    out.push!(one)
+                }
+                Ok(out)
+            }
+            _ => Err(unmergeable(all[at].start))
+        }
+    }
+}
+unmergeable := (at: int) -> fault.Fault {
+    fault.Fault.std(at, problem.Expected("a mapping to merge, or a list of them", "something else"))
+}
+// How long the text of a node is.
+pub size := (node: &nodes.Node) -> int {
+    node.kind is {
+        Scalar(text, _) => text.len()
+        _ => 0
+    }
+}
+// The node that an alias stands for, or the node itself.
+pub follow := (all: &List(nodes.Node), at: int) -> int {
+    all[at].kind is {
+        Alias(_, to) => to
+        _ => at
+    }
+}
+is_merge := (all: &List(nodes.Node), at: int) -> bool {
+    node := &all[at]
+    node.kind is Scalar(text, style)
+        and style is Plain
+        and text == "<<"
+        and (node.tag is None or node.tag == Some("{nodes.standard}merge"))
+}

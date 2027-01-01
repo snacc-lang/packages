@@ -1,0 +1,270 @@
+use std.date
+use std.encoding.problem
+use std.maps
+use std.strings
+use std.uuid
+use yaml
+
+// What the package does, from outside.
+
+Task := (
+    id: int
+    title: str
+    done: bool = False
+    tags: List(str) = []
+    due: Option(u8)
+    @yaml.Key("user-id") user: u8 = 7
+)
+Shape := Dot | Circle(int) | Rect(w: int, h: int) | @yaml.Key("two") Pair(int, str)
+@yaml.Omitted
+Sparse := (a: Option(int), b: Option(str), c: int = 0)
+read_back(T: Eq) := (value: T) -> bool {
+    text: Result(str, yaml.PrintError) = yaml.print(&value)
+    Ok(written) := text else => return False
+    got: Result(T, yaml.Error) = yaml.parse(&written)
+    got == Ok(value)
+}
+render(T) := (value: &T) -> str {
+    yaml.print(value) is { Ok(text) => text, Err(error) => error.str() }
+}
+why(T) := (got: Result(T, yaml.Error)) -> str {
+    got is { Ok(_) => "it was read", Err(error) => error.str() }
+}
+// The first line of what is wrong with a text read as a `T`.
+said := (got: Result(yaml.Value, yaml.Error)) -> str { why(got).lines()[0] }
+
+test "values come back as they were" {
+    read_back(Task(1, "te\"a\n\x01", due = None))
+    read_back([Task(2, "é", True, ["x", "y"], Some(3), 9)])
+    read_back([Shape.Dot, Circle(4), Rect(1, 2), Pair(3, "a")])
+    read_back((a = [Some(1), None], b = (1, "x")))
+    read_back([[[1], [], [2, 3]], []])
+    floats := [0.1, 3.0, 1e300, -2.5e-7, f64.inf()]
+    yaml.parse(&render(&floats)) is Ok(back) and back == floats
+    read_back([u64.max(), 0]) and read_back([int.min(), int.max()])
+    read_back(Sparse(None, Some("x")))
+    mut counts: maps.Map(int, str) = maps.Map.new()
+    counts.set!(3, "c")
+    read_back(counts)
+}
+test "what it looks like" {
+    task := Task(1, "a: b", True, ["no", "x y"], None)
+    render(&[
+        task
+    ]) == "- id: 1\n  title: \"a: b\"\n  done: true\n  tags:\n    - \"no\"\n    - x y\n  due: null\n  user-id: 7\n"
+    render(&(a = (b = [[1, 2], []], c = ""), d = "l1\nl2\n"))
+        == "a:\n  b:\n    - - 1\n      - 2\n    - []\n  c: \"\"\nd: |\n  l1\n  l2\n"
+    render(&[" x\ny", "z\n\n"]) == "- |2-\n   x\n  y\n- |+\n  z\n\n"
+    render(&[Shape.Rect(1, 2), Dot]) == "- Rect:\n    w: 1\n    h: 2\n- Dot\n"
+    render(&3) == "3\n" and render(&[1.0]) == "- 1.0\n" and render(&1e23) == "1.0e+23\n"
+}
+test "a text that would be read as something else is quoted" {
+    for text in [
+        "", "null", "~", "true", "no", "On", "y", "1", "0x1F", "1.5", ".inf", "1:30", "1_000"
+        "0b1", "017", "2026-01-02", "<<", "=", "- a", "a: b", "a #b", " a", "a ", "[a]", "&a"
+        "*a", "!a", "#a", "|", ">", "%a", "@a", "`a", "\"a\"", "---", "...", "a:", "? a", "?"
+        "\t", "a\tb", "\x00", "\xC2\x85", "\xE2\x80\xA8", "\xEF\xBB\xBF", "\r\n", "\n", "a\rb"
+    ] {
+        written := render(&text)
+        written != "{text}\n" and yaml.parse(&written) == Ok(text)
+        inside := render(&[text])
+        got: Result(List(str), yaml.Error) = yaml.parse(&inside)
+        got == Ok([text])
+    }
+    for text in ["a", "x y", "-v", "192.168.0.1", "a:b", "a#b", "é", "C:\\x", "http://x/?a=1"] {
+        render(&text) == "{text}\n" and yaml.parse(&"{text}\n") == Ok(text)
+    }
+}
+test "the core schema of 1.2, and what 1.1 said" {
+    got: Result(List(str), yaml.Error) = yaml.parse("[no, yes, on, 1:30, 2026-01-02, 0b1]")
+    got == Ok(["no", "yes", "on", "1:30", "2026-01-02", "0b1"])
+    flag: Result((on: bool), yaml.Error) = yaml.parse("on: yes")
+    why(flag).lines()[0]
+        == "1:5: on: expected true or false, found `yes`, a string since YAML 1.2: write true"
+    word: Result((v: str), yaml.Error) = yaml.parse("v: 1.10")
+    why(word).lines()[0]
+        == "1:4: v: expected a string, found a float: put it in quotes to mean the text"
+    yaml.parse("[0x1F, 0o17, 017, +5]") == Ok([31, 15, 17, 5])
+}
+test "what is wrong, where, with the line" {
+    got: Result(List(Task), yaml.Error) = yaml.parse("- id: 1\n  titel: a\n")
+    why(
+        got
+    ) == "2:3: [0]: unknown member titel, did you mean title?\n  2 |   titel: a\n    |   ^"
+    one := (text: str) -> str { said(yaml.parse(&text)) }
+    one("a: 1\na: 2") == "2:1: duplicate member a"
+    one("1: a\n0x1: b") == "2:1: duplicate member 0x1"
+    one("\{[a]: 1, [a]: 2\}") == "1:10: expected keys that differ, found the same collection twice"
+    one("[a") == "1:3: expected `,` or `]`, found the end"
+    one("\{, a\}") == "1:2: expected a key, found `,`"
+    one("{"é".repeat(1024)}: 1") == "it was read"
+    one("{"é".repeat(1025)}: 1").has("at most 1024 characters")
+    one("\"a\":b") == "1:4: expected the end of the line, found `:`"
+    one("a: b: c") == "1:4: a mapping cannot begin on this line: start it on the next, or quote it"
+    one("a:\n\tb: 1") == "2:2: a tab cannot indent, use spaces"
+    one("a:\n  b: 1\n c: 2")
+        == "3:2: wrong indentation: line up with the entries above, or go deeper than the key"
+    one("a: *b") == "1:4: no anchor `&b` stands before this alias"
+    one("a: &b [*b]") == "1:8: `*b` stands inside of what it names"
+    one("a: \"x") == "1:4: unterminated string"
+    one("a: x\x01") == "1:5: unescaped control character 1"
+    one("a: \xFF") == "1:4: invalid UTF-8"
+    one("a: !!int x") == "1:10: expected what `!!int` names, found `x`"
+    one("%TAG !a! x\n%TAG !a! y\n---\n")
+        == "2:1: expected one `%TAG` for a handle, found a second for `!a!`"
+    two: Result(int, yaml.Error) = yaml.parse("1\n---\n2\n")
+    why(two).lines()[0] == "3:1: expected one document, found a second, see `parse_all`"
+    tag: Result(int, yaml.Error) = yaml.parse("!x 1")
+    why(tag).lines()[0] == "1:4: unknown tag `!x`, read into a `yaml.Value` to keep it"
+}
+test "several documents" {
+    yaml.parse_all("a\n---\nb\n...\n%YAML 1.2\n---\nc\n") == Ok(["a", "b", "c"])
+    none: Result(List(int), yaml.Error) = yaml.parse_all("# nothing\n")
+    none == Ok([])
+    yaml.parse("") == Ok(yaml.Value.Null)
+    empty: Result(Option(Task), yaml.Error) = yaml.parse("---\n")
+    empty == Ok(None)
+    yaml.print_all(&[[1], []]) == Ok("- 1\n---\n[]\n")
+}
+test "anchors and aliases" {
+    yaml.parse("a: &x [1, 2]\nb: *x") == Ok((a = [1, 2], b = [1, 2]))
+    yaml.parse("[&a x, *a, &a y, *a]") == Ok(["x", "x", "y", "y"])
+}
+// Ten times ten times ten: each line names the one before ten times.
+laughs := (lines: int) -> str {
+    mut out := "a0: &a0 [x,x,x,x,x,x,x,x,x,x]\n"
+    for i in 1..lines {
+        before := List.repeat("*a{i - 1}", 10).join(",")
+        out = "{out}a{i}: &a{i} [{before}]\n"
+    }
+    out
+}
+test "a billion laughs are refused, as value and as type" {
+    text := laughs(9)
+    got: Result(yaml.Value, yaml.Error) = yaml.parse(&text)
+    got is Err(error) and error.problem == yaml.Problem.Aliases(100_000)
+    typed: Result(maps.Map(str, yaml.Value), yaml.Error) = yaml.parse(&text, aliases = 10)
+    typed is Err(found) and found.problem == yaml.Problem.Aliases(10)
+    // Merged mappings that name each other are as many.
+    mut merged := "a0: &a0 \{k: 1\}\n"
+    for i in 1..40 { merged = "{merged}a{i}: &a{i} \{<<: [*a{i - 1}, *a{i - 1}]\}\n" }
+    out: Result(yaml.Value, yaml.Error) = yaml.parse(&merged, merge = True)
+    out is Err(_)
+}
+// Anchors that each hold the one before, which is deeper than the text shows.
+test "what is deeper than allowed is refused" {
+    for text in [
+        "[".repeat(100_000)
+        "\{a: ".repeat(100_000)
+        "- ".repeat(100_000)
+        "? ".repeat(100_000)
+        "[? ".repeat(100_000)
+    ] {
+        got: Result(yaml.Value, yaml.Error) = yaml.parse(&text)
+        got is Err(error) and error.problem == yaml.Problem.Std(problem.Problem.TooDeep(128))
+    }
+    mut chain := "a0: &a0 [1]\n"
+    for i in 1..300 { chain = "{chain}a{i}: &a{i} [*a{i - 1}]\n" }
+    got: Result(yaml.Value, yaml.Error) = yaml.parse(&chain)
+    got is Err(error) and error.problem == yaml.Problem.Std(problem.Problem.TooDeep(128))
+}
+test "merge keys are a choice" {
+    text := "base: &b \{x: 1, y: 2\}\nmore: \{<<: *b, y: 3\}\n"
+    got: Result((base: maps.Map(str, int), more: (x: int, y: int)), yaml.Error) = yaml.parse(
+        text
+        merge = True
+    )
+    got is Ok(it) and it.more == (x = 1, y = 3)
+    off: Result(yaml.Value, yaml.Error) = yaml.parse(text)
+    off is Ok(it) and it.pointer("/more/<<") is Some(_)
+    two: Result((a: yaml.Value, b: yaml.Value, c: (x: int, y: int)), yaml.Error) = yaml.parse(
+        "a: &a \{x: 1\}\nb: &b \{x: 2, y: 2\}\nc:\n  <<: [*a, *b]\n"
+        merge = True
+    )
+    two is Ok(it) and it.c == (x = 1, y = 2)
+    said(yaml.parse("<<: 1", merge = True)).has("a mapping to merge")
+}
+test "tags are kept or refused" {
+    got: Result(yaml.Value, yaml.Error) = yaml.parse(
+        "!point \{x: !!str 1, y: !!binary aGk=, z: ! 2, w: !v 3\}"
+    )
+    Ok(value) := got else => panic("it is read")
+    value == yaml.Value.Tagged(
+        "!point"
+        value = value.pointer("")
+            .map((v) { v is yaml.Value.Tagged(_, inner) => inner.copy(), yaml.Value.Null })
+            .or(yaml.Value.Null)
+    )
+    value.pointer("/x") == Some(&yaml.Value.String("1"))
+    value.pointer("/y")
+        == Some(&yaml.Value.Tagged("tag:yaml.org,2002:binary", yaml.Value.String("aGk=")))
+    value.pointer("/z") == Some(&yaml.Value.String("2"))
+    value.pointer("/w") == Some(&yaml.Value.Tagged("!v", yaml.Value.Number("3")))
+    text := render(&value)
+    yaml.parse(&text) == Ok(value)
+    hand: yaml.Value = yaml.Value.Tagged("tag:example.com,2026:a b>", yaml.Value.Array([]))
+    yaml.parse(&render(&hand)) == Ok(hand)
+    render(&yaml.Value.Tagged("!!", yaml.Value.Null)).len() > 0
+    render(&yaml.Value.Number("x")) == "x is no number of YAML"
+    render(&[1.0]) == "- 1.0\n" and render(&["\xFF"]) == "[0]: invalid UTF-8"
+}
+Tree := Leaf | Node(Tree, Tree)
+test "a value that is too deep has no text" {
+    mut tree := Tree.Leaf
+    for _ in 0..200 { tree = Node(tree, Leaf) }
+    render(&tree).has("nesting deeper than 128")
+}
+test "a key that is long or no string" {
+    mut map: maps.Map(yaml.Value, yaml.Value) = maps.Map.new()
+    map.set!(
+        yaml.Value.Array([yaml.Value.Number("1"), yaml.Value.String("a")])
+        yaml.Value.String("x\ny")
+    )
+    map.set!(yaml.Value.String("k".repeat(2000)), yaml.Value.Array([yaml.Value.Null]))
+    map.set!(yaml.Value.Null, yaml.Value.Object(maps.Map.new()))
+    whole: yaml.Value = yaml.Value.Object(map)
+    yaml.parse(&render(&whole)) == Ok(whole.copy())
+    yaml.parse(&render(&[whole.copy()])) == Ok([whole])
+}
+test "a date, and a type that is a text" {
+    day := date.Date(2026, 1, 2)
+    read_back(day)
+    yaml.parse("2026-01-02") == Ok(day)
+    id := uuid.Uuid.parse("0190163d-8694-739b-aea5-966c26f8ad91").expect("one")
+    read_back([id])
+}
+config :=
+    "# Server.\nserver:\n  host: 'example.org'   # the name\n  port: 80\n  paths:\n    - /a\n    - |\n      b\nempty:\nshared: &s [1]\nagain: *s\n"
+test "one value is changed, and the rest stays" {
+    yaml.set(config, "/server/port", &8080) == Ok(config.replace("port: 80", "port: 8080"))
+    yaml.set(config, "/server/host", &"a.b") == Ok(config.replace("'example.org'", "'a.b'"))
+    yaml.set(config, "/server/paths/1", &"c\n") == Ok(config.replace("|\n      b", "\"c\\n\""))
+    yaml.set(config, "/empty", &True) == Ok(config.replace("empty:", "empty: true"))
+    yaml.set(config, "/server/paths", &["x"])
+        == Ok(config.replace(":\n    - /a\n    - |\n      b", ": [x]"))
+    yaml.set(config, "/shared", &[2]) == Ok(config.replace("[1]", "[2]"))
+    yaml.set(config, "/again", &3) == Ok(config.replace("*s", "3"))
+    yaml.set("\{a\}", "/a", &1) == Ok("\{a: 1\}")
+    yaml.set("[a: ]", "/0/a", &1) == Ok("[a: 1 ]")
+    // A key behind `?` without a `:` gets one under its `?`.
+    yaml.set("?", "/", &1) == Ok("?\n: 1")
+    yaml.set("- ? a # c\n- b\n", "/0/a", &1) == Ok("- ? a # c\n  : 1\n- b\n")
+    yaml.set("? |+\n  a\n\nz: 1\n", "/a\n\n", &1) == Ok("? |+\n  a\n\n: 1\nz: 1\n")
+    yaml.set("? a\r\nb: 1\r\n", "/a", &1) == Ok("? a\r\n: 1\r\nb: 1\r\n")
+    yaml.set("a: &x # c\nb: *x", "/a", &1) == Ok("a: &x 1 # c\nb: *x")
+    why(yaml.set("a: !foo x", "/a", &1)).has("has the tag `!foo`")
+    yaml.set("a: !!str 1", "/a", &2) == Ok("a: 2")
+    yaml.set("\{!a\}", "/", &1) == Ok("\{!a : 1\}")
+    yaml.set("\{!a:\}", "/", &1) == Ok("\{!a: : 1\}")
+    yaml.set("\{? \}", "/", &1) == Ok("\{? : 1\}")
+    yaml.set("#:\nb: 2\n", "", &1) == Ok("#:\n1\n")
+    why(yaml.set("1: a\n\"1\": b\n", "/1", &2)).has("expected one key `1`, found two")
+    why(yaml.set("a: 1", "/a", &"\xFF")).has("invalid UTF-8")
+    one := (path: str) -> str { why(yaml.set(config, path, &1)).lines()[0] }
+    one("/server/prot") == "3:3: missing member prot"
+    one("/again/0").has("goes through `*s`")
+    one("/server") == "3:3: has comments inside that this would drop, set its members one by one"
+    yaml.set("a: |- # c\n  x\nb: 1\n", "/a", &"z") == Ok("a: z # c\nb: 1\n")
+    yaml.set("[a, b]", "/1", &"c,d") == Ok("[a, \"c,d\"]")
+    yaml.set("--- 1\n--- 2\n", "", &3, document = 1) == Ok("--- 1\n--- 3\n")
+}

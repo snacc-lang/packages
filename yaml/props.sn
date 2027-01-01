@@ -1,0 +1,183 @@
+use fault
+use nodes
+use scan
+use std.encoding.problem
+use std.strings
+
+// The anchor and the tag in front of a node, and the directives in front of a document.
+
+// `from` is the byte of the first of them, and below 0 while there is none.
+pub Props := (anchor: Option(str) = None, tag: Option(str) = None, from: int = -1) {
+    pub any := (&self) -> bool { self.from >= 0 }
+    // Those of an earlier line and of a later one, which are of one node.
+    pub join := (&self, later: &Props, at: int) -> Result(Props, fault.Fault) {
+        self.anchor is Some(_) and later.anchor is Some(_) =>
+            Err(fault.Fault.std(at, problem.Expected("one anchor", "a second one")))
+        self.tag is Some(_) and later.tag is Some(_) =>
+            Err(fault.Fault.std(at, problem.Expected("one tag", "a second one")))
+        from := { self.any() => self.from, later.from }
+        Ok(
+            Props(
+                { self.anchor is Some(_) => self.anchor.copy(), later.anchor.copy() }
+                { self.tag is Some(_) => self.tag.copy(), later.tag.copy() }
+                from
+            )
+        )
+    }
+}
+
+// What may stand in a tag, without `%` which escapes.
+word := (c: u8) -> bool { c.is_letter() or c.is_digit() or c == '-' }
+uri := (c: u8) -> bool { word(c) or c.is_in("#;/?:@&=+$,_.!~*'()[]%") }
+
+scan.Reader {
+    // Every anchor and tag that stands here on this line.
+    pub props! := (&mut self) -> Result(Props, fault.Fault) {
+        mut out := Props()
+        while {
+            c := self.peek()
+            if c != '&' and c != '!' { return Ok(out) }
+            if not out.any() { out.from = self.at }
+            if c == '&' {
+                if out.anchor is Some(_) { return Err(self.expected("one anchor")) }
+                out.anchor = Some(self.name!("the name of the anchor")?)
+            } else {
+                if out.tag is Some(_) { return Err(self.expected("one tag")) }
+                out.tag = Some(self.tag!()?)
+            }
+            before := self.at
+            _ = self.blanks!()
+            if self.at == before and not scan.ends(self.peek()) {
+                return Ok(out)
+            }
+        }
+    }
+    // The name behind `&` or `*`.
+    pub name! := (&mut self, what: str) -> Result(str, fault.Fault) {
+        self.at += 1
+        from := self.at
+        while not scan.blankz(self.peek()) and not scan.flowing(self.peek()) { self.at += 1 }
+        self.at == from => Err(self.expected(what))
+        Ok(self.src.slice(from, self.at))
+    }
+    // The tag that stands here, written out.
+    tag! := (&mut self) -> Result(str, fault.Fault) {
+        start := self.at
+        self.at += 1
+        if self.peek() == '<' {
+            self.at += 1
+            from := self.at
+            while uri(self.peek()) { self.at += 1 }
+            if self.peek() != '>' or self.at == from { return Err(self.expected("`>` and a tag")) }
+            out := self.unescaped(from, self.at)?
+            self.at += 1
+            if out == "!" { return Err(self.expected("a tag")) }
+            return self.tag_end!(out)
+        }
+        mut from := self.at
+        while word(self.peek()) { self.at += 1 }
+        mut handle := "!"
+        if self.peek() == '!' {
+            handle = self.src.slice(start, self.at + 1)
+            self.at += 1
+            from = self.at
+        }
+        while uri(self.peek()) and self.peek() != '!' and not scan.flowing(self.peek()) {
+            self.at += 1
+        }
+        suffix := self.unescaped(from, self.at)?
+        if suffix == "" {
+            if handle == "!" { return self.tag_end!("!") }
+            return Err(self.expected("the rest of the tag"))
+        }
+        prefix := {
+            self.handles.get(&handle) is {
+                Some(found) => found
+                None and handle == "!" => "!"
+                None and handle == "!!" => nodes.standard
+                None => return Err(
+                    fault.Fault.std(
+                        start
+                        problem.Expected("a handle that `%TAG` names", "`{handle}`")
+                    )
+                )
+            }
+        }
+        self.tag_end!("{prefix}{suffix}")
+    }
+    tag_end! := (&mut self, tag: str) -> Result(str, fault.Fault) {
+        scan.blankz(self.peek()) or scan.flowing(self.peek()) => Ok(tag)
+        Err(self.expected("a blank behind the tag"))
+    }
+    // With each `%41` as the byte that it stands for.
+    unescaped := (&self, from: int, to: int) -> Result(str, fault.Fault) {
+        mut out: List(u8) = []
+        mut at := from
+        while at < to {
+            c := self.src[at]
+            if c != '%' {
+                out.push!(c)
+                at += 1
+                continue
+            }
+            Some(high) := self.digit(at + 1) else => return Err(
+                fault.Fault.std(at, problem.ShortEscape(2))
+            )
+            Some(low) := self.digit(at + 2) else =>
+                return Err(fault.Fault.std(at, problem.ShortEscape(2)))
+            out.push!(u8(high * 16 + low))
+            at += 3
+        }
+        text := str.from(&out)
+        text.is_utf8() => Ok(text)
+        Err(fault.Fault.std(from, problem.BadUtf8))
+    }
+    digit := (&self, at: int) -> Option(int) { Some(int(self.src.get(at)?.digit(16)?)) }
+    // `%YAML` or `%TAG`. Others are reserved, and the specification says to pass over them.
+    pub directive! := (&mut self, versioned: &mut bool) -> Result((), fault.Fault) {
+        start := self.at
+        self.at += 1
+        from := self.at
+        while not scan.blankz(self.peek()) { self.at += 1 }
+        name := self.src.slice(from, self.at)
+        _ = self.blanks!()
+        if name == "YAML" {
+            if versioned {
+                return Err(fault.Fault.std(start, problem.Expected("one `%YAML`", "a second one")))
+            }
+            versioned = True
+            if self.peek() != '1' or self.peek(1) != '.' or not self.peek(2).is_digit() {
+                return Err(self.expected("version 1.x"))
+            }
+            self.at += 2
+            while self.peek().is_digit() { self.at += 1 }
+        } else if name == "TAG" {
+            handle_from := self.at
+            if self.peek() != '!' { return Err(self.expected("a handle such as `!e!`")) }
+            self.at += 1
+            while word(self.peek()) { self.at += 1 }
+            if self.peek() == '!' { self.at += 1 }
+            handle := self.src.slice(handle_from, self.at)
+            if handle.len() > 1 and not handle.ends_with("!") {
+                return Err(self.expected("`!`"))
+            }
+            if not self.blanks!() and not scan.blank(self.src[self.at - 1]) {
+                return Err(self.expected("a blank"))
+            }
+            prefix_from := self.at
+            while uri(self.peek()) { self.at += 1 }
+            if self.at == prefix_from { return Err(self.expected("the prefix of the tags")) }
+            prefix := self.unescaped(prefix_from, self.at)?
+            if self.handles.has(&handle) {
+                return Err(fault.Fault.std(
+                    start
+                    problem.Expected("one `%TAG` for a handle", "a second for `{handle}`")
+                ))
+            }
+            self.handles.set!(handle, prefix)
+        } else {
+            while not scan.ends(self.peek()) and not self.line_done() { self.at += 1 }
+        }
+        self.end_line!()
+    }
+}

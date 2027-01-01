@@ -1,0 +1,194 @@
+use quote
+use std.strings
+
+// Any value as YAML, in blocks: two spaces a level, lists indented below their key.
+
+// Why a value has no text.
+pub Unprintable := BadNumber(str) | NotUtf8 | BadDatetime | TooDeep(int) | BadTag(str) {
+    pub str := (&self) -> str {
+        self is {
+            BadNumber(text) => "{text} is no number of YAML"
+            NotUtf8 => "invalid UTF-8"
+            BadDatetime => "no datetime of RFC 3339"
+            TooDeep(most) => "nesting deeper than {most}"
+            BadTag(tag) => "`{tag}` cannot be written as the tag of this value"
+        }
+    }
+}
+// `path`: the way through the value to what cannot be written.
+pub PrintError := (path: str, problem: Unprintable) {
+    pub str := (&self) -> str { "{self.path}{ self.path == "" => "", ": " }{self.problem}" }
+}
+// What the next value stands behind.
+After := Start | Key | Dash | Tag
+// A list or a mapping that is being written.
+pub Level := (after: After, indent: int, count: int, shut: str)
+pub Writer := (
+    // Between brackets, on one line.
+    flow: bool = False
+    // The most levels.
+    depth: int = 128
+    bytes: List(u8) = []
+    // The column of the collection that is open, and how many are.
+    indent: int = 0
+    open: int = 0
+    after: After = Start
+    // The quotes that a string has where it would not need them.
+    marks: u8 = 0
+    wrong: Option(Unprintable) = None
+    path: str = ""
+) {
+    pub failed := (&self) -> bool { self.wrong is Some(_) }
+    pub fail! := (&mut self, why: Unprintable) { self.wrong = Some(why) }
+    // A step in front of the way to what failed.
+    pub within! := (&mut self, step: str) {
+        self.path = {
+            self.path == "" or self.path[0] == '[' => "{step}{self.path}"
+            "{step}.{self.path}"
+        }
+    }
+    gap! := (&mut self) {
+        if self.after is Key or self.after is Tag { self.bytes.push!(' ') }
+    }
+    finish! := (&mut self) {
+        if not self.flow { self.bytes.push!('\n') }
+    }
+    // A scalar that is its text as it is.
+    pub word! := (&mut self, text: &str) {
+        self.gap!()
+        self.bytes.push_str!(text)
+        self.finish!()
+    }
+    pub int!(T: Integer) := (&mut self, value: &T) {
+        self.gap!()
+        self.bytes.push_int!(value)
+        self.finish!()
+    }
+    pub string! := (&mut self, text: &str) {
+        if not text.is_utf8() { return self.fail!(NotUtf8) }
+        // At the top a number behind the `|` is read in two ways, so it is not written there.
+        if not self.flow and blocks(text) and (self.open > 0 or not indented(text)) {
+            return self.literal!(text)
+        }
+        self.gap!()
+        if self.marks == '"' {
+            quote.double(&mut self.bytes, text)
+        } else if self.marks == '\'' and quote.printable(text) and not text.has("\n") {
+            quote.single(&mut self.bytes, text)
+        } else {
+            quote.put(&mut self.bytes, text, self.flow)
+        }
+        self.finish!()
+    }
+    // `|`, with each line of the text as one of its own.
+    literal! := (&mut self, text: &str) {
+        self.gap!()
+        mut end := text.len()
+        while end > 0 and text[end - 1] == '\n' { end -= 1 }
+        ends := text.len() - end
+        self.bytes.push!('|')
+        if indented(text) { self.bytes.push!('2') }
+        if ends == 0 { self.bytes.push!('-') }
+        if ends > 1 { self.bytes.push!('+') }
+        mut from := 0
+        while from <= end {
+            mut to := from
+            while to < end and text[to] != '\n' { to += 1 }
+            self.bytes.push!('\n')
+            if to > from {
+                for _ in 0..self.indent + 2 { self.bytes.push!(' ') }
+                self.bytes.push_slice!(text, from, to)
+            }
+            from = to + 1
+        }
+        for _ in 1..ends { self.bytes.push!('\n') }
+        self.bytes.push!('\n')
+    }
+    pub tag! := (&mut self, tag: &str) {
+        self.gap!()
+        self.bytes.push_str!(tag)
+        if self.flow { self.bytes.push!(' '), self.after = Start, return }
+        self.after = Tag
+    }
+    // Begins a list, with `[`, or a mapping.
+    pub open! := (&mut self, bracket: u8) -> Level {
+        shut := { bracket == '[' => "]", "\}" }
+        out := Level(self.after.copy(), self.indent, 0, shut)
+        if self.open == self.depth { self.fail!(TooDeep(self.depth)) }
+        if self.flow {
+            self.gap!()
+            self.bytes.push!(bracket)
+        }
+        self.indent = { self.open == 0 => 0, self.indent + 2 }
+        self.open += 1
+        out
+    }
+    // What stands in front of the next item or key.
+    line! := (&mut self, level: &mut Level) {
+        if self.flow {
+            if level.count > 0 { self.bytes.push_str!(", ") }
+        } else {
+            first := level.count == 0
+            // Behind a `- ` the first one goes on in the same line.
+            if first and (level.after is Key or level.after is Tag) { self.bytes.push!('\n') }
+            if not (first and (level.after is Dash or level.after is Start)) {
+                for _ in 0..self.indent { self.bytes.push!(' ') }
+            }
+        }
+        level.count += 1
+        self.after = Start
+    }
+    pub item! := (&mut self, level: &mut Level) {
+        self.line!(level)
+        if self.flow { return }
+        self.bytes.push_str!("- ")
+        self.after = Dash
+    }
+    // `key` is written already, and quoted where it has to be.
+    pub key! := (&mut self, level: &mut Level, key: &str) {
+        self.line!(level)
+        // A key with more characters than a reader has to take stands behind `? `.
+        if key.len() > 1000 {
+            self.bytes.push_str!("? ")
+            self.bytes.push_str!(key)
+            if not self.flow {
+                self.bytes.push!('\n')
+                for _ in 0..self.indent { self.bytes.push!(' ') }
+                self.bytes.push_str!(": ")
+                self.after = Dash
+                return
+            }
+        } else {
+            self.bytes.push_str!(key)
+        }
+        self.bytes.push!(':')
+        self.after = Key
+    }
+    pub close! := (&mut self, level: Level) {
+        self.open -= 1
+        self.indent = level.indent.copy()
+        self.after = level.after.copy()
+        if self.flow {
+            self.bytes.push_str!(level.shut)
+        } else if level.count == 0 {
+            self.word!({ level.shut == "]" => "[]", "\{\}" })
+        }
+    }
+}
+// Whether the first line that is not empty begins with a blank. The indentation of a `|` is read
+// off that line, so it has to be said instead.
+indented := (text: &str) -> bool {
+    mut at := 0
+    while at < text.len() and text[at] == '\n' { at += 1 }
+    at < text.len() and (text[at] == ' ' or text[at] == '\t')
+}
+// Whether a string is written with `|`.
+blocks := (text: &str) -> bool {
+    mut lines := False
+    mut words := False
+    for c in text {
+        if c == '\n' { lines = True } else { words = True }
+        if c == '\r' { return False }
+    }
+    lines and words and quote.printable(text)
+}

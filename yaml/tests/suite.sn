@@ -1,0 +1,92 @@
+use std.encoding.json
+use std.maps
+use std.ranges
+use std.strings
+use yaml
+
+// Every case of the official test suite: what is to be refused is, and what is to be read gives
+// the events of the case, and the value that its JSON says.
+
+// Whether a value is what the JSON of a case says. A tag has no form there.
+same := (ours: &yaml.Value, theirs: &json.Value) -> bool {
+    ours is Tagged(_, inner) => same(inner, theirs)
+    theirs is {
+        Null => ours is Null
+        Bool(b) => ours is Bool(found) and found == b
+        Number(text) => ours is Number(found) and number(found) == number(&text)
+        String(text) => ours is String(found) and found == text
+        Array(all) => {
+            ours is Array(found) and found.len() == all.len() and (0..all.len()).all((i) {
+                same(&found[i], &all[i])
+            })
+        }
+        Object(all) => {
+            ours is Object(found) and found.len() == all.len() and (0..all.len()).all((i) {
+                ours.get(&all.keys()[i]) is Some(one) and same(one, &all.values()[i])
+            })
+        }
+    }
+}
+number := (text: &str) -> Option(f64) {
+    got: Result(f64, yaml.Error) = yaml.parse(text)
+    got.ok()
+}
+// The documents of `in.json`, which stand one behind the other.
+documents := (text: &str) -> Option(List(json.Value)) {
+    mut out: List(json.Value) = []
+    mut held := ""
+    for line in &text.split("\n") {
+        held = "{held}{line}\n"
+        got: Result(json.Value, json.Error) = json.parse(&held)
+        { got } is {
+            Ok(value) => {
+                out.push!(value)
+                held = ""
+            }
+            Err(_) => ()
+        }
+    }
+    held.trim() == "" => Some(out)
+    None
+}
+// What is wrong with one case, or nothing.
+judge := (files: &maps.Map(str, str), case: &str) -> Option(str) {
+    path := "{case}in.yaml"
+    src := files.get(&path).or(&"")
+    got := yaml.events(&src)
+    files.has(&"{case}error") => { got is Ok(_) => Some("was read, and is to be refused"), None }
+    got is Err(why) => Some(why.str())
+    Ok(found) := got else => return None
+    Some(want) := files.get(&"{case}test.event") else => return Some("no events")
+    found != want => Some("other events:\n{found}")
+    Some(expected) := files.get(&"{case}in.json") else => return None
+    Some(all) := documents(expected) else => return Some("its JSON was not read")
+    read: Result(List(yaml.Value), yaml.Error) = yaml.parse_all(&src)
+    read is Err(why) => Some(why.str())
+    Ok(ours) := read else => return None
+    all.len() != ours.len() => Some("another number of documents")
+    for i in 0..all.len() { if not same(&ours[i], &all[i]) { return Some("another value") } }
+    None
+}
+// The cases that are read as the suite says, and hold what YAML forbids in a value: a mapping that
+// says a key twice. They are events, and no value.
+twice := ["2JQS/", "X38W/"]
+test "the official suite" {
+    mut files: maps.Map(str, str) = maps.Map.new()
+    for file in use "suite/" { files.set!(file.path.copy(), file.text.copy()) }
+    mut cases := 0
+    mut wrong: List(str) = []
+    for name in files.keys() {
+        Some(case) := name.strip_suffix("in.yaml") else => continue
+        cases += 1
+        if twice.has(&case) {
+            got: Result(List(yaml.Value), yaml.Error) = yaml.parse_all(files.get(name).or(&""))
+            if not (got is Err(why) and why.str().has("duplicate member")) {
+                wrong.push!("{case} is read as a value")
+            }
+        }
+        if judge(&files, &case) is Some(why) { wrong.push!("{case} {why}") }
+    }
+    wrong == []
+    cases == 402
+}

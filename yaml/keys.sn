@@ -1,0 +1,91 @@
+use excerpt
+use fault
+use nodes
+use nodes.Kind
+use schema
+use std.encoding.problem
+use std.maps
+use std.sort
+use std.strings
+
+// When two keys of a mapping are the same: `1` and `0x1` are, `1` and `"1"` are not. Every node
+// gets a number that equal nodes share, so this takes as long as the text is and no longer.
+
+// Of `of!`: the shapes that were seen, and the number of each node.
+pub Numbers := (classes: maps.Set(str), known: maps.Map(int, int))
+
+Numbers {
+    pub new := () -> Numbers { Numbers(maps.Set.new(), maps.Map.new()) }
+    pub of! := (&mut self, all: &List(nodes.Node), at: int) -> int {
+        node := &all[at]
+        node.kind is Alias(_, to) => self.of!(all, to)
+        self.known.get(&at) is Some(class) => class
+        tag := node.tag.copy().or("")
+        shape := {
+            node.kind is {
+                Scalar(text, style) => "v{schema.identity(text, style, &node.tag)}"
+                Sequence(items, _) => {
+                    mut out: List(str) = []
+                    for item in items { out.push!("{self.of!(all, item)}") }
+                    "[{tag} {out.join(",")}"
+                }
+                Mapping(items, _) => {
+                    mut pairs: maps.Map(int, int) = maps.Map.new()
+                    for i in 0..items.len() / 2 {
+                        key := self.of!(all, items[i * 2])
+                        pairs.set!(key, self.of!(all, items[i * 2 + 1]))
+                    }
+                    mut order := pairs.keys().copy()
+                    order = ordered(order)
+                    mut out: List(str) = []
+                    for key in &order { out.push!("{key}:{pairs.get(key).or(&0)}") }
+                    "\{{tag} {out.join(",")}"
+                }
+                Alias(_, _) => ""
+            }
+        }
+        class := self.classes.intern!(shape)
+        self.known.set!(at, class)
+        class
+    }
+}
+ordered := (all: List(int)) -> List(int) { all.sorted() }
+// A mapping with so few keys is compared pair by pair.
+few := 12
+// Whether all keys are plain words or quoted, no two of them alike: what most mappings are, and
+// that needs no number. `False` says nothing.
+differ := (all: &List(nodes.Node), items: &List(int)) -> bool {
+    for i in 0..items.len() / 2 {
+        node := &all[items[i * 2]]
+        Scalar(text, style) := &node.kind else => return False
+        if node.tag is Some(_) { return False }
+        if style is Plain and not (schema.resolve(text) is Text) { return False }
+        for j in 0..i {
+            if all[items[j * 2]].kind is Scalar(other, _) and other == text { return False }
+        }
+    }
+    True
+}
+// Refuses two keys of a mapping that are the same, in every mapping of a text.
+pub check := (all: &List(nodes.Node)) -> Result((), fault.Fault) {
+    mut numbers := Numbers.new()
+    for node in all {
+        Mapping(items, _) := &node.kind else => continue
+        count := items.len() / 2
+        if count < 2 or (count <= few and differ(all, items)) { continue }
+        mut seen: maps.Set(int) = maps.Set.new()
+        for i in 0..count {
+            key := items[i * 2]
+            if seen.push!(numbers.of!(all, key)) { continue }
+            what := {
+                all[key].kind is {
+                    Scalar(text, _) => problem.Problem.Duplicate(excerpt.brief(text))
+                    Alias(name, _) => problem.Problem.Duplicate("*{excerpt.brief(name)}")
+                    _ => problem.Problem.Expected("keys that differ", "the same collection twice")
+                }
+            }
+            return Err(fault.Fault.std(all[key].start, what))
+        }
+    }
+    Ok(())
+}

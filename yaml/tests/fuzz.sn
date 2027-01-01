@@ -1,0 +1,239 @@
+use std.encoding.problem
+use std.maps
+use std.strings
+use std.testing
+use yaml
+
+// Whatever somebody else wrote is read or refused, and what was read is the same once it was
+// written and read again. `snacc test --fuzz` looks for longer.
+
+Deep := (a: int = 0, b: List(str) = [], c: Option(Deep) = None, d: Shape = Dot)
+Shape := Dot | Circle(f64) | Rect(w: u8, h: i32)
+
+// A value that was read is written, and read as the same.
+there_and_back := (text: &str, merge: bool) -> bool {
+    got: Result(List(yaml.Value), yaml.Error) = yaml.parse_all(text, aliases = 1000, merge = merge)
+    Ok(all) := got else => return True
+    written: Result(str, yaml.PrintError) = yaml.print_all(&all)
+    // Aliases can stand for something that is deeper than what is written.
+    Ok(once) := written else => return False
+    again: Result(List(yaml.Value), yaml.Error) = yaml.parse_all(&once, int.max() / 2, int.max())
+    again == Ok(all)
+}
+samples := [
+    "a: 1\nb: [x, 'y', \"z\\n\"]\nc: |\n  d\n\n  e\nf: >-\n  g\n  h\n"
+    "--- !t\n&a k: *a\n"
+    "x: &x \{p: 1\}\ny:\n  <<: *x\n  ? [q, r]\n  : - s\n    - t: u\n      v: w\n"
+    "%YAML 1.2\n%TAG !e! tag:e.com,2000:\n---\n- !e!f g\n...\n- !!str 1\n- !<u:v> w\n"
+    "? a\n? b\n: c\n: d\n"
+    "[a, \{b: c, ? d: e\}, \"f\": g, : h]\n"
+    "plain\n  over\n\n  lines # c\n"
+    "\{\"a\":[1,2.5e3,true,null,\"\\u00e9\\ud83d\\ude00\"]\}\n"
+]
+test "any text is read or refused" {
+    testing.counterexample(
+        (text: &str) { there_and_back(text, False) and there_and_back(text, True) }
+        cases = samples.copy()
+    ) == None
+}
+test "any text is a type or refused" {
+    testing.counterexample(
+        (text: &str) {
+            got: Result(Deep, yaml.Error) = yaml.parse(text, aliases = 1000)
+            if got is Err(why) { _ = why.str() }
+            map: Result(maps.Map(int, Option(f64)), yaml.Error) = yaml.parse(text, merge = True)
+            if map is Err(why) { _ = why.str() }
+            Ok(value) := got else => return True
+            Ok(once) := yaml.print(&value) else => return False
+            again: Result(Deep, yaml.Error) = yaml.parse(&once)
+            again is Ok(back) and yaml.print(&back) == Ok(once)
+        }
+        cases = [
+            "a: 1\nb: [c]\nc: \{d: \{Rect: \{w: 1, h: 2\}\}\}\n"
+            "d: \{Circle: .inf\}\n"
+            "1: 2.0\n"
+        ]
+    ) == None
+}
+// Whether a step of a pointer means this key, by the text that the key was written with.
+named := (key: &yaml.Value, step: &str) -> bool {
+    key is {
+        String(text) => step == text
+        Tagged(_, inner) => named(inner, step)
+        // `TRUE`, `~` and nothing at all are read as what they are.
+        _ => {
+            read: Result(yaml.Value, yaml.Error) = yaml.parse(step)
+            read is Ok(value) and value == key
+        }
+    }
+}
+// Whether `now` is `was` with `new` where `path` leads, and nothing else is different.
+changed := (
+    was: &yaml.Value
+    now: &yaml.Value
+    path: &List(str)
+    at: int
+    new: &yaml.Value
+) -> bool {
+    at == path.len() => now == new
+    was is {
+        Array(all) => {
+            Array(got) := now else => return False
+            if got.len() != all.len() { return False }
+            mut seen := False
+            for i in 0..all.len() {
+                if i.str() == path[at] {
+                    seen = changed(&all[i], &got[i], path, at + 1, new)
+                } else if got[i] != all[i] {
+                    return False
+                }
+            }
+            seen
+        }
+        Object(all) => {
+            Object(got) := now else => return False
+            if got.len() != all.len() { return False }
+            mut others := 0
+            mut seen := False
+            for (key, one) in all.pairs() {
+                Some(next) := got.get(key) else => return False
+                // Which key a step means is not in the value: `~` and one left out are both null.
+                here := named(key, &path[at]) and changed(one, next, path, at + 1, new)
+                if here and next != one { seen = True } else if next != one { others += 1 }
+                if here and next == one { seen = True }
+            }
+            seen and others == 0
+        }
+        Tagged(tag, inner) =>
+            now is Tagged(other, got) and other == tag and changed(inner, got, path, at, new)
+        _ => False
+    }
+}
+// A text that was changed says what it said before, but for the one value. With anchors a change
+// shows in every place of it, so those are left out.
+only_there := (text: &str, path: &str, new: &str) -> bool {
+    got: Result(str, yaml.Error) = yaml.set(text, path, new)
+    got is Err(why) => not (
+        why.problem is yaml.Problem.Std(problem.Problem.Expected(what, _))
+            and what == "the value that was set"
+    )
+    Ok(out) := got else => return True
+    text.has("&") => True
+    before: Result(List(yaml.Value), yaml.Error) = yaml.parse_all(text)
+    after: Result(List(yaml.Value), yaml.Error) = yaml.parse_all(&out)
+    Ok(old) := before else => return True
+    Ok(all) := after else => return False
+    mut parts: List(str) = []
+    if path.len() > 0 {
+        for part in &path.slice(1, path.len()).split("/") {
+            parts.push!(part.replace("~1", "/").replace("~0", "~"))
+        }
+    }
+    all.len() == old.len() and changed(&old[0], &all[0], &parts, 0, &yaml.Value.String(new.copy()))
+}
+// Lines of documents, which put together in any order are often one again.
+lines := [
+    "a: 1", "b:", "  - c", "  - |", "    d", "  e: f # g", "- h", "- [i, \{j: k\}]", "l: >-", ""
+    "# m", "  ", "? n", ": o", "---", "p: 'q r'", "s: \"t\"", "u: &v w", "x: *v", "\{y: z, a: []\}"
+    "- - b", "  c:", "    - d"
+]
+paths := [
+    "", "/a", "/b", "/b/0", "/b/1", "/b/e", "/0", "/1/1/j", "/l", "/n", "/p", "/s", "/y", "/c/0"
+]
+news := ["z", "", "x, y", "\n", " ", "[", "# a", "a\nb\n", "true", "'", "\"", ": ", "- "]
+test "one changed value, or why not" {
+    testing.counterexample(
+        (it: &(text: str, path: str, new: str)) { only_there(&it.text, &it.path, &it.new) }
+        cases = [
+            ("a: 1\nb:\n  - c # d\n  - |\n    e\n", "/b/1", "f")
+            ("[a, b]", "/0", "x, y")
+            ("k: &x\n  - 1\n", "/k", "\n")
+            ("? a\n: - b\n", "/a/0", " ")
+            ("?", "/", "")
+            ("? a # c\n? b\n", "/a", "z")
+            ("a: &x # c\nb: 1", "/a", "z")
+            ("? !a", "/", "")
+            ("\{!a\}", "/", "")
+            ("\{? \}", "/", "")
+            ("\{!aa,NULL\}", "/", "")
+            ("TRUE:", "/TRUE", "")
+            ("#:\n:\n...\na", "", "")
+        ]
+    ) == None
+}
+test "a change in any mix of lines" {
+    testing.counterexample(
+        (it: &(chosen: List(u8), path: u8, new: u8)) {
+            mut out := ""
+            for one in &it.chosen { out = "{out}{lines[int(one) % lines.len()]}\n" }
+            only_there(&out, &paths[int(it.path) % paths.len()], &news[int(it.new) % news.len()])
+        }
+        tries = 20_000
+    ) == None
+}
+// Characters that mean something somewhere, and a few that mean nothing.
+parts := [
+    "a", "1", " ", " ", "\n", "\n", ":", ": ", "-", "- ", "?", "#", " #", "|", ">", "&x", "*x", "!"
+    "!!str", "[", "]", "\{", "\}", ",", "\"", "'", "\\", "\t", "%", "---", "...", "  ", "\r\n", "é"
+    "<<", "+", "2", ".", "e", "no", "null", "~", "@", "`", "\xC2\x85", "\xEF\xBB\xBF"
+]
+test "any mix of signs is read or refused" {
+    testing.counterexample(
+        (chosen: &List(u8)) {
+            mut out: List(u8) = []
+            for one in chosen { out.push_str!(&parts[int(one) % parts.len()]) }
+            text := str.from(&out)
+            there_and_back(&text, True)
+        }
+        tries = 5000
+    ) == None
+}
+// The way back: every value that can be made has a text that says it.
+test "any string is written as it is" {
+    testing.counterexample(
+        (text: &str) {
+            not text.is_utf8() => yaml.print(text) is Err(_)
+            inside := (a = text.copy(), b = [text.copy()])
+            Ok(once) := yaml.print(&inside) else => return False
+            got: Result((a: str, b: List(str)), yaml.Error) = yaml.parse(&once)
+            got == Ok(inside)
+        }
+        tries = 5000
+    ) == None
+}
+test "any mix of signs is written as it is" {
+    testing.counterexample(
+        (chosen: &List(u8)) {
+            mut out: List(u8) = []
+            for one in chosen { out.push_str!(&parts[int(one) % parts.len()]) }
+            text := str.from(&out)
+            mut map: maps.Map(str, List(str)) = maps.Map.new()
+            map.set!(text.copy(), [text, "x"])
+            Ok(once) := yaml.print(&map) else => return False
+            got: Result(maps.Map(str, List(str)), yaml.Error) = yaml.parse(&once)
+            got == Ok(map)
+        }
+        tries = 20_000
+    ) == None
+}
+// Every way to write an empty value or its key, in every place, each changed.
+test "an empty value is set wherever it stands" {
+    keys := [
+        "a", "!a", "!a:", "&x", "&x:", "? ", "? a", "\"a\"", "'a'", "a:", "a :", "? !a"
+        "? a # c:\n", "? a\n", "a\n", "", "[b]", "? : "
+    ]
+    for key in &keys {
+        for text in [
+            "\{{key}\}"
+            "\{{key}, z: 1\}"
+            "[{key}]"
+            key.copy()
+            "- {key}"
+            "x:\n  {key}\nz: 1"
+        ] {
+            for path in ["/", "/a", "/0", "/0/", "/0/a", "/x/", "/x/a"] {
+                only_there(&text, &path, &"v")
+            }
+        }
+    }
+}
