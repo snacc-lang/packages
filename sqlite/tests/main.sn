@@ -9,13 +9,13 @@ use std.process
 // Windows makes no links for an ordinary user.
 linked := () -> str {
     process.system == "windows" => ""
-    "`link.db` is a link: a database and its journals are plain files; `near.db` is a link: a database and its journals are plain files; path escapes the directory; opened; `b.db-journal` is a link: a database and its journals are plain files; `b.db-wal` is a link: a database and its journals are plain files; `b.db-shm` is a link: a database and its journals are plain files; "
+    "`link.db` is a link: a database and its journals are plain files; `near.db` is a link: a database and its journals are plain files; outside of what this right reaches; opened; `b.db-journal` is a link: a database and its journals are plain files; `b.db-wal` is a link: a database and its journals are plain files; `b.db-shm` is a link: a database and its journals are plain files; "
 }
 main := (sys: System) -> Result {
     temp := sys.fs.temp_dir(".")?
     dir := temp.dir()
     names :=
-        "path escapes the directory; that is no name of a file; that is no name of a file; that is no name of a file; a byte 0; no such file; no such file; {linked()}True; True; outside: False"
+        "outside of what this right reaches; that is no name of a file; that is no name of a file; that is no name of a file; a byte 0; no such file; no such file; {linked()}True; True; outside: False"
     for (what, seen, wanted) in [
         ("kept", border.kept(dir)?, "2 rows, a.db")
         ("names", border.names(dir)?, names)
