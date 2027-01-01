@@ -1,0 +1,21 @@
+use link
+use std.io
+use std.tasks
+use std.terminal
+
+// The terminal of this program in the hands of the other side.
+
+// How that ends.
+pub Relayed := terminal.Relayed
+
+pub over(S: link.End) := (
+    far: &S
+    input: &io.Input
+    output: &io.Output
+    tasks: &tasks.Tasks
+    quit: u8
+) -> Result(Relayed, io.Error) {
+    own := terminal.raw(input, output)?
+    peer := link.Peer(far)
+    own.relay(&peer, tasks, (size) { far.resize(size) }, quit = Some(quit))
+}

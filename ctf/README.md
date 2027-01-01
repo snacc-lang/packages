@@ -25,7 +25,7 @@ Two challenges with their solvers: [an overflow](examples/overflow/main.sn) that
 | | |
 |---|---|
 | `start(&program, &args, options, how)` | a `Tube` to a program, from `sys.process.program("./vuln")?` |
-| `terminal(&program, &args, size = (80, 24), options, how)` | the same, and the program sees a terminal |
+| `terminal(&program, &args, size = (80, 24), options, how, raw = False)` | the same, and the program sees a terminal |
 | `connect(&host, options)` | over TCP, to `sys.net.host("chal.example.org", 1337)` |
 | `secure(&client, &host, name, options)` | over TLS, with a [`tls.Client`](https://github.com/snacc-lang/snacc/blob/main/docs/library/network/tls.md) |
 | `over(stream, options)` | over a stream that you have, such as one that a listener accepted |
@@ -34,7 +34,7 @@ Each gives a `Result` but for `over`. `how` is a `process.Options`, with the env
 
 Nothing turns the check of a certificate off. For a challenge that signed its own, give the client that one: `x509.Roots.from(&pem)`.
 
-Most programs keep what they print until 4 KiB are together when they are at no terminal. If nothing comes, try `terminal`. It shows what you send once more, ends lines with `\r\n`, and takes some bytes as keys: 3 is Ctrl-C, 4 the end of the input, 127 takes a byte back.
+Most programs keep what they print until 4 KiB are together when they are at no terminal. If nothing comes, try `terminal`. It shows what you send once more, ends lines with `\r\n`, and takes some bytes as keys: 3 is Ctrl-C, 4 the end of the input, 127 takes a byte back. With `raw = True` it does none of that, and a payload goes through as it is.
 
 `Options` can be given at the start, and changed later as `io.options`:
 
@@ -64,11 +64,12 @@ What comes is a `str`, which can hold any bytes.
 | `finish!()` | `shutdown` | says that nothing more is sent |
 | `status!()` | `poll(block=True)` | the exit code of a program, and `None` for a connection. 128 and the signal where one ended it: 139 is a segmentation fault |
 | `interactive!(&input, &output, &tasks)` | `interactive` | hands over to you, until the other side ends. Ctrl-D ends the input |
+| `relay!(&input, &output, &tasks, quit = 29)` | `interactive` | the same key by key, for a program at a terminal. Ctrl-] comes back |
 
 All that wait take a `timeout`, as in `io.line!(Some(time.second))`.
 
 - **An error takes nothing out of the tube**, so you can go on after one. It says what was waited for and what came: `waited 10 s for "> ", and this came: "wrong\n"`.
-- An `Error` is `TimedOut`, `Ended`, `TooMuch`, `Io`, `Tls`, or `Unread` for a text that is not what was expected. The first three have `wanted`, a `Wanted`, and `got`, all that came.
+- An `Error` is `TimedOut`, `Ended`, `Unsent`, `TooMuch`, `Io`, `Tls`, or `Unread` for a text that is not what was expected. Those about waiting have `wanted`, a `Wanted`, and `got`, all that came. `Ended` has the exit `code` of a program, and `Unsent` how many bytes it took.
 - `find!` takes the shortest start of what came in which the pattern is found. So `\d+` gives one digit, however the bytes come, and `(\d+)\n` a number.
 - A program that does not read its input holds up `send!` once 64 KB wait. Only the `timeout` of `how` ends that.
 

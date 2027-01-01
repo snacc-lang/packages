@@ -1,16 +1,17 @@
 use std.crypto.tls
 use std.io
+use std.process
 use std.time
 use text
 
 // What goes wrong while a program or a connection is talked with.
 
 // What a call waited for.
-pub Wanted := Mark(str) | Pattern | Bytes(int) | Anything | End {
+pub Wanted := Mark(str) | Pattern(str) | Bytes(int) | Anything | End {
     pub str := (&self) -> str {
         self is {
             Mark(mark) => "{text.quoted(mark)}"
-            Pattern => "a match of the pattern"
+            Pattern(src) => "a match of `{src}`"
             Bytes(1) => "a byte"
             Bytes(count) => "{count} bytes"
             Anything => "anything"
@@ -19,12 +20,14 @@ pub Wanted := Mark(str) | Pattern | Bytes(int) | Anything | End {
     }
 }
 
-// TimedOut: nothing came for so many nanoseconds. Ended: the other side has ended or closed.
+// TimedOut: nothing came for so many nanoseconds. Ended: the other side has ended or closed, a
+// program with this exit code. Unsent: for so many nanoseconds it took no more than `sent` bytes.
 // TooMuch: so many bytes came without what was waited for. `got` is what came so far, and all of it
 // stays in the tube for the next call. Unread: a text that is not what was expected.
 pub Error :=
         TimedOut(wanted: Wanted, after: int, got: str) |
-        Ended(wanted: Wanted, got: str) |
+        Ended(wanted: Wanted, got: str, ending: Option(process.Ending)) |
+        Unsent(sent: int, all: int, after: int) |
         TooMuch(wanted: Wanted, most: int, got: str) |
         Io(io.Error) |
         Tls(tls.Error) |
@@ -32,13 +35,22 @@ pub Error :=
     pub str := (&self) -> str {
         self is {
             TimedOut(wanted, after, got) => "waited {lasted(after)} for {wanted}, {so_far(got)}"
-            Ended(wanted, got) => "it ended before {wanted}, {so_far(got)}"
+            Ended(wanted, got, code) => "it ended{how(code)} before {wanted}, {so_far(got)}"
+            Unsent(sent, all, after) =>
+                "it took {sent} of {all} bytes, and then none for {lasted(after)}"
             TooMuch(wanted, most, got) =>
                 "{most} bytes came without {wanted}, the last of them {text.last(got)}"
             Io(why) => "{why}"
             Tls(why) => "{why}"
             Unread(wanted, got) => "expected {wanted}, found {text.last(got)}"
         }
+    }
+}
+how := (ending: &Option(process.Ending)) -> str {
+    ending is {
+        Some(Killed(signal)) => " by signal {signal}"
+        Some(Exited(code)) => " with {code}"
+        None => ""
     }
 }
 so_far := (got: &str) -> str {
@@ -56,6 +68,9 @@ test "what is said" {
     TimedOut(Mark("> "), 2 * time.second, "hello\n").str()
         == "waited 2 s for \"> \", and this came: \"hello\\n\""
     TimedOut(Bytes(8), time.millisecond, "").str() == "waited 1 ms for 8 bytes, and nothing came"
-    Ended(Pattern, "").str() == "it ended before a match of the pattern, and nothing came"
+    Ended(Pattern("a+"), "", None).str() == "it ended before a match of `a+`, and nothing came"
+    Ended(Anything, "", Some(process.Killed(11))).str()
+        == "it ended by signal 11 before anything, and nothing came"
+    Unsent(3, 9, time.second).str() == "it took 3 of 9 bytes, and then none for 1 s"
     TooMuch(End, 3, "abc").str() == "3 bytes came without the end, the last of them \"abc\""
 }

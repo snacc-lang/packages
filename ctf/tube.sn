@@ -1,4 +1,5 @@
 use errors.(Error, Wanted)
+use handed
 use link
 use log
 use part
@@ -121,7 +122,7 @@ pub Tube(S: link.End = link.Link) := (
                 return Ok(out)
             }
             tried = src.len()
-            self.wait!(Pattern, &timeout)?
+            self.wait!(Pattern(pattern.str()), &timeout)?
         }
     }
 
@@ -154,7 +155,14 @@ pub Tube(S: link.End = link.Link) := (
     ) -> Result((), Error) {
         _ = self.until!(after, timeout.copy())?
         if self.options.log is Some(log) { log.sent(&all) }
-        self.far.send(&all, timeout.or(self.options.timeout)).map_err(Io)
+        most := timeout.or(self.options.timeout)
+        mut at := 0
+        while at < all.len() {
+            count := self.far.send(&all.slice(at, all.len()), most).map_err(Io)?
+            count == 0 => return Err(Unsent(at, all.len(), most))
+            at += count
+        }
+        Ok(())
     }
     // Says that nothing more is sent: the input of a program ends, and a connection is half closed.
     pub finish! := (&mut self) -> Result((), Error) { self.far.finish!().map_err(Io) }
@@ -214,6 +222,24 @@ pub Tube(S: link.End = link.Link) := (
         }
     }
 
+    // Hands the terminal of this program over, for a program that has one of its own: each key goes
+    // there as it is, and so does the size of the window, until the other side ends or somebody
+    // types `quit`, which is Ctrl-].
+    pub relay! := (
+        &mut self
+        input: &io.Input
+        output: &io.Output
+        tasks: &tasks.Tasks
+        quit: u8 = 29
+    ) -> Result(handed.Relayed, Error) {
+        output.write(&self.held().bytes()).map_err(Io)?
+        self.at = self.came.len()
+        self.is_over => Ok(handed.Ended)
+        ended := handed.over(&self.far, input, output, tasks, quit).map_err(Io)?
+        if ended is handed.Ended { self.is_over = True }
+        Ok(ended)
+    }
+
     // How many bytes are there.
     waiting := (&self) -> int { self.came.len() - self.at }
     take! := (&mut self, count: int) -> str {
@@ -223,7 +249,7 @@ pub Tube(S: link.End = link.Link) := (
     }
     // Waits for more, and says what of it is there when nothing comes.
     wait! := (&mut self, wanted: Wanted, timeout: &Option(int)) -> Result((), Error) {
-        self.is_over => Err(Ended(wanted, self.held()))
+        self.is_over => Err(Ended(wanted, self.held(), self.far.ending!(0).map_err(Io)?))
         self.waiting() >= self.options.most => Err(TooMuch(wanted, self.waiting(), self.held()))
         // What was given away makes room, and not at each call, which would move the rest again.
         if self.at > self.waiting() {
@@ -240,12 +266,14 @@ pub Tube(S: link.End = link.Link) := (
             Quiet => Err(TimedOut(wanted, most, self.held()))
             Ended => {
                 self.is_over = True
-                Err(Ended(wanted, self.held()))
+                // Its output ends a moment before it does.
+                Err(Ended(wanted, self.held(), self.far.ending!(farewell).map_err(Io)?))
             }
         }
     }
 }
 chunk := 64 * 1024
+farewell := 200 * time.millisecond
 
 Side := Typing | Showing
 // Sends what is typed until the input ends, or nobody is there to take it.
@@ -254,6 +282,7 @@ typed(S: link.End) := (from: &io.Reader, far: &S, timeout: int) -> Result(Side, 
         piece := from.read(chunk).map_err(Io)?
         piece.len() == 0 => return Ok(Typing)
         far.send(&piece, timeout) is {
+            Ok(count) and count < piece.len() => return Err(Unsent(count, piece.len(), timeout))
             Ok(_) => ()
             // The other side has ended, which the one that shows notices.
             Err(why) and why.kind == io.Closed => return Ok(Typing)
@@ -312,15 +341,18 @@ pub start := (
     Ok(new(link.Link.Piped(program.stream(args, how).map_err(Io)?), options))
 }
 // The same at a terminal of this size. It shows what is sent to it again, ends each line with
-// `\r\n`, and takes some bytes as keys: 3 is Ctrl-C and 4 the end of the input.
+// `\r\n`, and takes some bytes as keys: 3 is Ctrl-C and 4 the end of the input. With `raw` it does
+// none of that, so a payload goes through as it is.
 pub terminal := (
     program: &process.Program
     args: &List(str) = &[]
     size: (width: int, height: int) = (80, 24)
     options: Options = Options()
     how: process.Options = merged.copy()
+    raw: bool = False
 ) -> Result(Tube, Error) {
-    Ok(new(link.Link.Terminal(program.terminal(args, size, how).map_err(Io)?), options))
+    stream := program.terminal(args, size, how, raw).map_err(Io)?
+    Ok(new({ raw => link.Link.Raw(stream), link.Link.Terminal(stream) }, options))
 }
 // Talks with a service over TCP.
 pub connect := (host: &net.Host, options: Options = Options()) -> Result(Tube, Error) {

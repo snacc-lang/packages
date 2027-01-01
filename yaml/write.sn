@@ -73,7 +73,7 @@ key(K) := (value: &K, out: &mut writer.Writer) {
     if K is str { word(value, out), return }
     if K is Integer { out.bytes.push_int!(value), return }
     if K is values.Value and value is String(text) { word(text, out), return }
-    mut own := writer.Writer(flow = True, depth = out.depth - out.open)
+    mut own := writer.Writer(flow = True, depth = out.depth - out.around)
     write(value, &mut own)
     if own.wrong is Some(why) { out.fail!(why) }
     out.bytes.extend!(&own.bytes)

@@ -4,6 +4,7 @@ use elf.layout
 use elf.source
 use elf.symbols
 use errors
+use handed
 use link
 use log
 use part
@@ -28,6 +29,8 @@ pub secure := tube.secure
 pub over := tube.over
 pub Log := log.Log
 pub Form := log.Form
+// How `relay!` ends.
+pub Relayed := handed.Relayed
 // What went wrong, and what was waited for.
 pub Error := errors.Error
 pub Wanted := errors.Wanted

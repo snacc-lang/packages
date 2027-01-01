@@ -11,6 +11,7 @@ main := (sys: System) -> Result {
     // This program starts itself for what it has to see from outside.
     args[0] is {
         "shell" => return talks.shell(&sys)
+        "relay" => return talks.relay(&sys)
         "log" => return talks.log(&sys)
         _ => ()
     }
@@ -18,6 +19,7 @@ main := (sys: System) -> Result {
     talks.programs(&sys)?
     talks.terminals(&sys)?
     talks.handed(&sys)?
+    talks.relayed(&sys)?
     talks.logged(&sys)?
     sys.stdout.print("programs on {process.system}: done")
     talks.connections(&sys)?

@@ -17,6 +17,11 @@ pub programs := (sys: &System) -> Result {
     mut crash := ctf.start(&sh, ["-c", "printf last; kill -SEGV $$"])?
     must.same("a crash", &crash.status!()?, &Some(139))?
     must.same("its last words", &crash.rest!()?, &"last")?
+    must.same(
+        "what ended it"
+        &{ crash.read!() is { Err(why) => why.str(), Ok(_) => "" } }
+        &"it ended by signal 11 before anything, and nothing came"
+    )?
     must.hold("nobody is there to send to", crash.send!("x") is Err(ctf.Error.Io(_)))?
 
     mut silent := ctf.start(&sh, ["-c", "printf so; exec sleep 60"])?
@@ -26,6 +31,13 @@ pub programs := (sys: &System) -> Result {
     must.same("a timeout", &said, &"waited 300 ms for \"> \", and this came: \"so\"")?
     took := sys.clock.steady() - began
     must.hold("it took {took} ns", took >= 300 * time.millisecond and took < 20 * time.second)?
+
+    // It takes what fits into the pipe, and nobody waits for ever.
+    deaf := silent.send!("x".repeat(1_000_000)) is {
+        Err(ctf.Error.Unsent(sent, 1_000_000, _)) => sent > 0
+        _ => False
+    }
+    must.hold("one that reads nothing", deaf)?
 
     patch := process.Patch(set = [("WORD", "given")])
     mut asked := ctf.start(
@@ -42,7 +54,28 @@ pub terminals := (sys: &System) -> Result {
     one.send_line!("twice")?
     must.same("what is typed is shown", &one.line!()?, &"twice")?
     must.same("and comes back", &one.line!()?, &"twice")?
-    must.same("its exit code", &one.status!()?, &Some(0))
+    must.same("its exit code", &one.status!()?, &Some(0))?
+    // A payload with all the bytes that are keys else.
+    mut bare := ctf.terminal(&sh, ["-c", "echo ready; exec cat"], raw = True)?
+    _ = bare.line!()?
+    bare.send!("\x03\x04\x7F\r\n\x11\x1A")?
+    must.same("as it is", &bare.exact!(7)?, &"\x03\x04\x7F\r\n\x11\x1A")
+}
+// Somebody at a terminal, which this program hands over to a shell that has one of its own.
+pub relayed := (sys: &System) -> Result {
+    mut one := ctf.terminal(&sys.process.current()?, ["relay"], size = (91, 33))?
+    _ = one.until!("33 91\r\n")?
+    one.send!("\x03")?
+    _ = one.until!("interrupted\r\n")?
+    one.send!("\x1D")?
+    must.hold("Ctrl-] ends it", one.rest!()?.ends_with("Quit(rest = [], sent = True)\r\n"))
+}
+pub relay := (sys: &System) -> Result {
+    line := "trap 'echo interrupted' INT; while :; do stty size; sleep 0.1; done"
+    mut one := ctf.terminal(&sys.process.program("/bin/sh")?, ["-c", line])?
+    ended := one.relay!(&sys.stdin, &sys.stdout, &sys.tasks)?
+    sys.stdout.print("{ended}")
+    Ok(())
 }
 // Somebody at a terminal, who types into this program, which hands it over to a shell.
 pub handed := (sys: &System) -> Result {

@@ -38,7 +38,7 @@ pub Writer := (
     bytes: List(u8) = []
     // The column of the collection that is open, and how many are.
     indent: int = 0
-    open: int = 0
+    around: int = 0
     after: After = Start
     // The quotes that a string has where it would not need them.
     marks: u8 = 0
@@ -80,7 +80,7 @@ pub Writer := (
             and seen.words
             and not seen.odd
             and (self.keeps or not text.ends_with("\n\n"))
-        if not self.flow and block and (self.open > 0 or not indented(text)) {
+        if not self.flow and block and (self.around > 0 or not indented(text)) {
             return self.literal!(text)
         }
         self.gap!()
@@ -127,14 +127,14 @@ pub Writer := (
     pub open! := (&mut self, bracket: u8) -> Level {
         shut: u8 = { bracket == '[' => ']', '\}' }
         out := Level(self.after.copy(), self.indent, 0, shut)
-        if self.open == self.depth { self.fail!(TooDeep(self.depth)) }
+        if self.around == self.depth { self.fail!(TooDeep(self.depth)) }
         if self.flow {
             self.gap!()
             self.bytes.push!(bracket)
         }
         hugs := self.compact and bracket == '[' and self.after is Key
-        self.indent = { self.open == 0 => 0, hugs => self.indent.copy(), self.indent + 2 }
-        self.open += 1
+        self.indent = { self.around == 0 => 0, hugs => self.indent.copy(), self.indent + 2 }
+        self.around += 1
         out
     }
     // What stands in front of the next item or key.
@@ -181,7 +181,7 @@ pub Writer := (
         self.after = Key
     }
     pub close! := (&mut self, level: Level) {
-        self.open -= 1
+        self.around -= 1
         self.indent = level.indent.copy()
         self.after = level.after.copy()
         if self.flow {
