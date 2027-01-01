@@ -1,7 +1,9 @@
+use std.crypto.constant
 use std.crypto.sha2
 use std.lists
 use std.package
 use std.strings
+use std.testing
 
 // Base58 as Bitcoin writes it, and Base58Check.
 
@@ -17,6 +19,9 @@ pub Alphabet := Bitcoin | Ripple | Flickr {
         }
     }
 }
+// Bytes and text are often keys. So no branch, no address and no division depends on them: the
+// time says how long they are, and nothing else.
+
 // Each zero byte in front is the first of them, a `1` for Bitcoin. `check` puts the first four
 // bytes of SHA-256 of SHA-256 behind the bytes. The work grows with the square of the length: this
 // is for keys and addresses.
@@ -25,11 +30,17 @@ pub print := (
     check: bool = False
     alphabet: Alphabet = Bitcoin
 ) -> str {
-    digits := alphabet.digits()
+    signs := alphabet.digits()
     mut whole := bytes.copy()
     if check { whole.extend(&sum(bytes)) }
-    out: List(u8) = changed(&whole, 256, 58).map((item) { digits[int(item)] })
-    str.from(&out)
+    mut number := raised(&whole)
+    mut out: List(u8) = []
+    for digit in &number { out.push(sign(&signs, digit)) }
+    text := str.from(&out)
+    constant.wipe_bytes(&mut whole)
+    constant.wipe_bytes(&mut number)
+    constant.wipe_bytes(&mut out)
+    text
 }
 // What a text may not have: the byte at a place is no digit, the last four bytes are not the check
 // sum, or it is longer than the limit.
@@ -49,42 +60,88 @@ pub parse := (
     alphabet: Alphabet = Bitcoin
 ) -> Result(List(u8), Problem) {
     text.len() > limit => Err(Long(limit))
-    known := alphabet.digits()
+    signs := alphabet.digits()
     mut digits: List(u8) = []
+    digits.reserve(text.len())
     for (i, c) in text.bytes().enumerate() {
-        Some(digit) := known.find(str.from(&[c])) else => return Err(Digit(i))
-        digits.push(u8(digit))
+        // Whether it is a digit is said by the error, so that may show.
+        (is_known, digit) := value(&signs, c)
+        if not is_known.reveal() { return Err(Digit(i)) }
+        digits.push(digit)
     }
-    out := changed(&digits, 58, 256)
+    mut out := lowered(&digits)
+    constant.wipe_bytes(&mut digits)
     not check => Ok(out)
     out.len() < 4 => Err(Sum)
     body := out.slice(0, out.len() - 4)
-    sum(&body) == out.slice(out.len() - 4, out.len()) => Ok(body)
+    said := out.slice(out.len() - 4, out.len())
+    constant.wipe_bytes(&mut out)
+    constant.equal_bytes(&sum(&body), &said).reveal() => Ok(body)
     Err(Sum)
 }
 sum := (bytes: &List(u8)) -> List(u8) {
     sha2.sha256(&sha2.sha256(bytes).bytes()).bytes().slice(0, 4)
 }
-// A number from one base in another, its first digit first. Zeros in front stay as many.
-changed := (from: &List(u8), base: int, to: int) -> List(u8) {
-    mut zeros := 0
-    while zeros < from.len() and from[zeros] == 0 { zeros += 1 }
-    // Lowest first.
-    mut number: List(u8) = []
-    for i in zeros..from.len() {
-        mut carry := int(from[i])
-        for j in 0..number.len() {
-            carry += int(number[j]) * base
-            number[j] = u8(carry % to)
-            carry /= to
-        }
-        while carry > 0 {
-            number.push(u8(carry % to))
-            carry /= to
+// The character of a digit, and the digit of a character. Both read all 58.
+sign := (signs: &str, digit: u8) -> u8 {
+    mut out: u8 = 0
+    for i in 0..58 { out = constant.equal(u8(i), digit).select(signs[i], out) }
+    out
+}
+value := (signs: &str, c: u8) -> (constant.Choice, u8) {
+    mut out: u8 = 0
+    mut found := constant.Choice.from(False)
+    for i in 0..58 {
+        same := constant.equal(signs[i], c)
+        out = same.select(u8(i), out)
+        found = found.or(&same)
+    }
+    (found, out)
+}
+// The number of these bytes in digits of 58, its first digit first. Every byte goes through every
+// place, and the divisor is written out, so that it becomes a multiplication.
+raised := (bytes: &List(u8)) -> List(u8) {
+    // A byte takes less than 1.38 digits.
+    mut out := List.repeat(u8(0), bytes.len() * 138 / 100 + 1)
+    for byte in bytes {
+        mut carry := u32(byte)
+        for back in 0..out.len() {
+            at := out.len() - 1 - back
+            carry += u32(out[at]) * 256
+            out[at] = u8.truncate(carry % 58)
+            carry /= 58
         }
     }
-    mut out: List(u8) = List.repeat(0, zeros)
-    for i in 0..number.len() { out.push(number[number.len() - 1 - i]) }
+    trimmed(bytes, &mut out)
+}
+// The other way round. A digit takes at most one byte.
+lowered := (digits: &List(u8)) -> List(u8) {
+    mut out := List.repeat(u8(0), digits.len())
+    for digit in digits {
+        mut carry := u32(digit)
+        for back in 0..out.len() {
+            at := out.len() - 1 - back
+            carry += u32(out[at]) * 58
+            out[at] = u8.truncate(carry)
+            carry = bits.shr(carry, 8)
+        }
+    }
+    trimmed(digits, &mut out)
+}
+// Of the zeros in front of `all` as many stay as `from` has. `all` is wiped.
+trimmed := (from: &List(u8), all: &mut List(u8)) -> List(u8) {
+    out := all.slice(zeros(all) - zeros(from), all.len())
+    constant.wipe_bytes(&mut all)
+    out
+}
+// How many zeros are in front, found without stopping at the first other one.
+zeros := (all: &List(u8)) -> int {
+    mut out := 0
+    mut still: u8 = 1
+    for one in all {
+        still = constant.equal(one, 0).select(still, 0)
+        out += int(still)
+    }
     out
 }
 
@@ -115,4 +172,27 @@ test "other alphabets" {
         parse(&text, check = True, alphabet = alphabet) == Ok([0, 0, 1, 2, 3])
     }
     parse("rrr0", alphabet = Ripple) == Err(Digit(3))
+}
+// The key of a wallet as text has `0x80` in front, so it is 51 characters whatever the key is.
+test "a secret key that does not show" {
+    testing.secret(32, (secret) {
+        mut key: List(u8) = [0x80]
+        key.extend(secret)
+        text := print(&key, check = True)
+        parse(&text, check = True) is Ok(read) and read.len() == 33
+    })
+}
+test "every length, with zeros in front and with the largest bytes" {
+    for size in 0..200 {
+        for zeros in [0, size / 3, size] {
+            mut bytes := List.repeat(u8(0), zeros)
+            bytes.extend(&List.repeat(u8(255), size - zeros))
+            text := print(&bytes)
+            text.starts_with(&"1".repeat(zeros)) and parse(&text) == Ok(bytes)
+        }
+        ones := "1".repeat(size)
+        parse(&ones) == Ok(List.repeat(u8(0), size))
+        highest := "z".repeat(size)
+        parse(&highest) is Ok(read) and print(&read) == highest
+    }
 }

@@ -21,6 +21,8 @@ Both take `alphabet`: `base58.Alphabet.Bitcoin`, which it is when nothing is sai
 
 `check` puts four bytes of SHA-256 of SHA-256 behind the bytes, and looks at them. The work grows with the square of the length: this is for keys, not for files.
 
+A private key is safe here: how long `print` and `parse` take says how long the bytes and the text are, and nothing else. `snacc test --secrets` shows it.
+
 Every name, in one test:
 
 ```test
@@ -33,4 +35,4 @@ test "base58" {
 }
 ```
 
-`snacc test` runs the tests. It uses nothing but `std`, and no `raw`.
+`snacc test` runs the tests, and `snacc test --secrets` shows that a key does not change how long it takes. It uses nothing but `std`, and no `raw`.
