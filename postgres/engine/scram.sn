@@ -4,7 +4,9 @@ use engine.errors
 use std.crypto.hmac
 use std.crypto.sha2
 use std.encoding.base64
+use std.secret.Secret
 use std.strings
+use std.testing
 
 // SCRAM-SHA-256, RFC 5802 and 7677: both sides prove that they know the password, which is never
 // sent. With channel binding the proof also holds the certificate of the TLS connection, so that
@@ -14,7 +16,13 @@ use std.strings
 // none although we could, or nothing because we cannot.
 pub Binding := Certificate(List(u8)) | NotOffered | Without
 
-pub Scram := (binding: Binding, nonce: str, user: str, first: str = "", expected: List(u8) = []) {
+pub Scram := (
+    binding: Binding
+    nonce: str
+    user: str
+    first: str = ""
+    expected: Option(hmac.Code(32)) = None
+) {
     header := (&self) -> str {
         self.binding is {
             Certificate(_) => "p=tls-server-end-point,,"
@@ -58,14 +66,16 @@ pub Scram := (binding: Binding, nonce: str, user: str, first: str = "", expected
         without := "c={base64.print(&bound)},r={nonce}"
         said := "{self.first},{text},{without}".bytes()
 
-        salted_password := pbkdf2(&password.bytes(), &salt, times)
-        client := mac(&salted_password, &"Client Key".bytes())
-        stored := sha2.sha256(&client).bytes()
-        signature := mac(&stored, &said)
+        hashed := pbkdf2(&Secret.from(password.bytes()), &salt, times)
+        client := Secret.from(mac(&hashed, &"Client Key".bytes()).bytes())
+        stored := Secret.from(sha2.sha256(client.reveal()).bytes())
+        signature := Secret.from(mac(&stored, &said).bytes())
         mut proof: List(u8) = []
-        for i in 0..client.len() { proof.push(bits.xor(client[i], signature[i])) }
-        server := mac(&salted_password, &"Server Key".bytes())
-        self.expected = mac(&server, &said)
+        for i in 0..client.reveal().len() {
+            proof.push(bits.xor(client.reveal()[i], signature.reveal()[i]))
+        }
+        server := Secret.from(mac(&hashed, &"Server Key".bytes()).bytes())
+        self.expected = Some(mac(&server, &said))
         Ok("{without},p={base64.print(&proof)}".bytes())
     }
     // The server's last message has to show that it knows the password too.
@@ -75,32 +85,32 @@ pub Scram := (binding: Binding, nonce: str, user: str, first: str = "", expected
             Err(errors.Auth("the server refused the proof: {why}"))
         Some(proof) := text.strip_prefix("v=") else => return Err(wrong("no signature of its own"))
         Ok(given) := base64.parse(&proof) else => return Err(wrong("its signature is no base64"))
-        self.expected.len() == 0 or given != self.expected => Err(errors.Auth(
-            "the server does not know the password: it is not who it says it is"
-        ))
-        Ok(())
+        // `Code` compares in constant time: how much of a wrong one was right stays unsaid.
+        code: Option(hmac.Code(32)) = hmac.Code.from(&given)
+        self.expected is Some(expected) and code is Some(it) and it == expected => Ok(())
+        Err(errors.Auth("the server does not know the password: it is not who it says it is"))
     }
 }
 wrong := (why: str) -> errors.Error { errors.Auth("SCRAM: {why}") }
 
-mac := (key: &List(u8), bytes: &List(u8)) -> List(u8) {
-    hmac.of(sha2.Sha256.new, key, bytes).bytes()
+mac := (key: &Secret(List(u8)), bytes: &List(u8)) -> hmac.Code(32) {
+    hmac.of(sha2.Sha256.new, key.reveal(), bytes)
 }
-// RFC 8018, with one block, which is as long as the hash.
-pbkdf2 := (password: &List(u8), salt: &List(u8), rounds: int) -> List(u8) {
-    base := hmac.Hasher.new(sha2.Sha256.new, password)
+// RFC 8018, with one block, which is as long as the hash. Every list of it is wiped when it goes.
+pbkdf2 := (password: &Secret(List(u8)), salt: &List(u8), rounds: int) -> Secret(List(u8)) {
+    base := hmac.Hasher.new(sha2.Sha256.new, password.reveal())
     mut step := base.again()
     step.push(salt)
     step.push(&[0, 0, 0, 1])
-    mut last := step.finish().bytes()
-    mut out := last.copy()
+    mut last := Secret.from(step.finish().bytes())
+    mut out := last.reveal().copy()
     for _ in 1..rounds {
         mut next := base.again()
-        next.push(&last)
-        last = next.finish().bytes()
-        for i in 0..out.len() { out[i] = bits.xor(out[i], last[i]) }
+        next.push(last.reveal())
+        last = Secret.from(next.finish().bytes())
+        for i in 0..out.len() { out[i] = bits.xor(out[i], last.reveal()[i]) }
     }
-    out
+    Secret.from(out)
 }
 
 // RFC 7677, 3.
@@ -135,4 +145,27 @@ test "what a server may not answer" {
     }
     // Nothing is proved before the exchange.
     example().check(&"v=".bytes()) is Err(_)
+}
+// Each is right for so many bytes from the front, and wrong behind them.
+test "a wrong signature takes as long as any other" {
+    testing.secret(
+        32
+        (secret) {
+            expected: Option(hmac.Code(32)) = hmac.Code.from(secret)
+            one := Scram(Without, "", "", expected = expected)
+            one.check(&"v={base64.print(&List.repeat(u8(0), 32))}".bytes()) is Err(_)
+        }
+        only = shared.copy()
+        // The server's line is what everybody sees.
+        open = ["std.encoding.base64.bytes"]
+    )
+}
+shared := {
+    mut out: List(List(u8)) = []
+    for right in [0, 1, 16, 31] {
+        mut one := List.repeat(u8(0), right)
+        one.extend(&List.repeat(u8(1), 32 - right))
+        out.push(one)
+    }
+    out
 }
