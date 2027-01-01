@@ -51,6 +51,6 @@ test "SQL cannot reach a file" {
         sample.said(db.run(sql)).has("authoriz")
     }
     sample.said(db.exec("attach ? as x", "/tmp/other.db")).has("not authorized")
-    sample.said(db.exec("select load_extension('x')")).has("not authorized")
+    sample.said(db.run("select load_extension('x')")).has("not authorized")
     db.run("create table t(x); vacuum; attach ':memory:' as y")?
 }

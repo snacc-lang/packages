@@ -157,13 +157,13 @@ test "SQL calls functions that are written here" {
     db.add_aggregate!("joined", sample.Joined("+"))?
     doubled: (int, int) = db.one("select times(4), thrice(times(1))")?
     doubled == (8, 6)
-    sample.said(db.exec("select times('a')")).starts_with("one number")
+    sample.said(db.run("select times('a')")).starts_with("one number")
     all: str = db.one("select joined(full_name) from person")?
     all == "ada+bob"
     none: Option(str) = db.one("select joined(full_name) from person where 0")?
     none is None
-    sample.said(db.exec("select joined(age) from person")).starts_with("one text")
+    sample.said(db.run("select joined(age) from person")).starts_with("one text")
     // What a file brings in a view does not call them.
     db.run("create view v as select times(1)")?
-    sample.said(db.exec("select * from v")).has("unsafe use of times()")
+    sample.said(db.run("select * from v")).has("unsafe use of times()")
 }
