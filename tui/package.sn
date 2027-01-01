@@ -6,10 +6,12 @@ use screen.style
 use std.package
 use std.terminal
 use widgets.block
+use widgets.editor
 use widgets.field
 use widgets.gauge
 use widgets.keys
 use widgets.menu
+use widgets.page
 use widgets.scroll
 use widgets.selection
 use widgets.table
@@ -63,4 +65,6 @@ pub Menu := menu.Menu
 pub Table := table.Table
 pub Column := table.Column
 pub Field := field.Field
+pub Editor := editor.Editor
+pub Page := page.Page
 pub Gauge := gauge.Gauge

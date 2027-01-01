@@ -1,0 +1,390 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.lists
+use std.numbers
+use std.strings
+use std.terminal
+use std.terminal.editing
+use widgets.changes
+
+// Several lines that somebody types and changes, wrapped and scrolled. What a key does to the text
+// is `std.terminal.editing`'s, as in a `Field`.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+wide := frame.width
+
+// `at` is the byte where the next character goes, `mark` where a selection begins that ends there,
+// and `cut` what was cut last. `rows` is where the last picture had it, and `top` its first row.
+pub Editor := (
+    text: str = ""
+    at: int = 0
+    mark: Option(int) = None
+    cut: str = ""
+    top: int = 0
+    rows: Rect = Rect(0, 0, 0, 0)
+    priv changes: changes.Changes = changes.Changes()
+) {
+    // With the cursor in front of the text.
+    pub new := (text: str = "") -> Editor { Editor(text) }
+    // Changes the text by a key or a paste. Whether it was one for an editor: Escape, Tab and the
+    // functions are the program's. With Shift the arrows select, Ctrl-X cuts that and Alt-X copies
+    // it, Ctrl-Y puts it in, Ctrl-Z takes the last change back and Alt-Z makes it again.
+    pub press! := (&mut self, press: &terminal.Press) -> bool {
+        self.settle!()
+        if press.key is terminal.Char(letter) and press.ctrl != press.alt {
+            if letter == "z" {
+                _ = self.again!(press.ctrl)
+                return True
+            }
+            if letter == "x" {
+                if self.selected() is Some(it) { self.cut = it }
+                if press.ctrl { self.insert!("") }
+                return True
+            }
+        }
+        not is_own(press) => False
+        plain := not press.ctrl and not press.alt
+        rows := numbers.max(self.rows.height, 1)
+        step := &press.key is {
+            terminal.Up => -1
+            terminal.Down => 1
+            terminal.PageUp => -rows
+            terminal.PageDown => rows
+            _ => 0
+        }
+        before := self.at
+        (from, to) := self.range()
+        if &press.key is terminal.Paste(it) {
+            self.insert!(&it.replace("\r\n", "\n").replace("\r", "\n"))
+            return True
+        }
+        if step != 0 {
+            self.move!(step)
+        } else if plain and from < to and press.key is (terminal.Backspace | terminal.Delete) {
+            self.insert!("")
+            return True
+        } else {
+            mut edit := editing.Editing([], self.text.copy(), self.at, self.cut.copy())
+            // What is typed stands for what was selected.
+            if from < to and is_typed(press) { edit.remove!(from, to) }
+            _ = edit.press!(press, (_) { False })
+            self.cut = edit.cut.copy()
+            if edit.text != self.text {
+                self.changes.note!(&self.text, &edit.text, self.at, edit.at)
+                self.text = edit.text.copy()
+                self.at = edit.at
+                self.mark = None
+                return True
+            }
+            self.at = edit.at
+        }
+        if not press.shift {
+            self.mark = None
+        } else if self.mark is None {
+            self.mark = Some(before)
+        }
+        True
+    }
+    // A click puts the cursor there, and a drag selects. Whether the pointer was on the text.
+    pub click! := (&mut self, pointer: &terminal.Pointer) -> bool {
+        not self.rows.has(pointer.x, pointer.y) => False
+        self.settle!()
+        &pointer.act is {
+            WheelUp => self.move!(-3)
+            WheelDown => self.move!(3)
+            Click(_) => {
+                self.place!(pointer)
+                self.mark = None
+            }
+            Drag(_) => {
+                before := self.at
+                self.place!(pointer)
+                if self.mark is None { self.mark = Some(before) }
+            }
+            _ => ()
+        }
+        True
+    }
+    // Puts text in at the cursor, or in the place of what is selected.
+    pub insert! := (&mut self, more: &str) {
+        self.settle!()
+        (from, to) := self.range()
+        text := "{self.text.slice(0, from)}{more}{self.text.slice(to, self.text.len())}"
+        at := from + more.len()
+        if text != self.text { self.changes.note!(&self.text, &text, self.at, at) }
+        self.text = text
+        self.at = at
+        self.mark = None
+    }
+    // What is selected.
+    pub selected := (&self) -> Option(str) {
+        (from, to) := self.range()
+        { from < to => Some(self.text.slice(from, to)), None }
+    }
+    // Takes the last change back, with all that was typed in one go, or makes it again. Whether
+    // there was one.
+    pub undo! := (&mut self) -> bool { self.again!(True) }
+    pub redo! := (&mut self) -> bool { self.again!(False) }
+    again! := (&mut self, back: bool) -> bool {
+        Some((text, at)) := self.changes.step!(&self.text, back) else => return False
+        self.text = text
+        self.at = at
+        self.mark = None
+        True
+    }
+    // Draws it, scrolled so that the cursor is seen. With `focused` the cursor of the terminal is
+    // put there.
+    pub draw! := (
+        &mut self
+        frame: &mut Frame
+        area: &Rect
+        style: Style = Style()
+        chosen: Style = Style(reverse = True)
+        focused: bool = True
+    ) {
+        self.settle!()
+        self.rows = area.copy()
+        if area.width <= 0 or area.height <= 0 { return }
+        rows := self.wrapped()
+        row := row_of(&rows, self.at)
+        self.top = numbers.clamp(self.top, row - area.height + 1, row)
+        self.top = numbers.clamp(self.top, 0, numbers.max(rows.len() - area.height, 0))
+        (from, to) := self.range()
+        for y in 0..numbers.min(area.height, rows.len() - self.top) {
+            (begin, end) := rows[self.top + y]
+            mut used := 0
+            (first, last) := (numbers.clamp(from, begin, end), numbers.clamp(to, begin, end))
+            for (a, b, look) in [
+                (begin, first, &style)
+                (first, last, &chosen)
+                (last, end, &style)
+            ] {
+                piece := shown(&self.text.slice(a, b))
+                used += frame.write!(area.x + used, area.y + y, &piece, look, area.width - used)
+            }
+        }
+        if focused {
+            x := wide(&shown(&self.text.slice(rows[row].from, self.at)))
+            frame.cursor = Some((area.x + numbers.min(x, area.width - 1), area.y + row - self.top))
+        }
+    }
+    // From where to where it is selected.
+    range := (&self) -> (from: int, to: int) {
+        mark := self.mark.or(self.at)
+        (numbers.min(mark, self.at), numbers.max(mark, self.at))
+    }
+    // The program can have put in another text.
+    settle! := (&mut self) {
+        self.at = settled(&self.text, self.at)
+        self.mark = self.mark.map((it) { settled(&self.text, it) })
+    }
+    wrapped := (&self) -> List((from: int, to: int)) { wrapped(&self.text, self.rows.width - 1) }
+    // So many rows down, as far to the right as now.
+    move! := (&mut self, by: int) {
+        rows := self.wrapped()
+        row := row_of(&rows, self.at)
+        cells := wide(&shown(&self.text.slice(rows[row].from, self.at)))
+        self.at = self.within(&rows, numbers.add(row, by).or(0), cells)
+    }
+    place! := (&mut self, pointer: &terminal.Pointer) {
+        row := self.top + pointer.y - self.rows.y
+        self.at = self.within(&self.wrapped(), row, pointer.x - self.rows.x)
+    }
+    // The place in a row that is so many cells from its beginning.
+    within := (&self, rows: &List((from: int, to: int)), row: int, cells: int) -> int {
+        row < 0 => 0
+        row >= rows.len() => self.text.len()
+        (from, to) := rows[row]
+        mut at := from
+        mut used := 0
+        while at < to {
+            end := editing.behind(&self.text, at)
+            used += wide(&shown(&self.text.slice(at, end)))
+            if used > cells { break }
+            at = end
+        }
+        // The place behind the last blank of a row is the first of the next one.
+        at == to and row + 1 < rows.len() and rows[row + 1].from == to and to > from =>
+            editing.before(&self.text, to)
+        at
+    }
+}
+// A tab as it is drawn.
+shown := (text: &str) -> str { text.replace("\t", "    ") }
+settled := (text: &str, at: int) -> int {
+    mut out := numbers.clamp(at, 0, text.len())
+    while out > 0 and out < text.len() and text[out] >= 0x80 and text[out] < 0xC0 { out -= 1 }
+    out
+}
+// The rows of a text, each from where to where: broken behind a blank, or inside a word that is
+// longer than a row. Blanks at the end of a row can stand over its edge.
+wrapped := (text: &str, width: int) -> List((from: int, to: int)) {
+    room := numbers.max(width, 1)
+    mut out: List((from: int, to: int)) = []
+    mut from := 0
+    // Where the last word began, and how many cells there are in front of it and in all.
+    mut word := 0
+    mut before := 0
+    mut used := 0
+    mut at := 0
+    while at < text.len() {
+        if text[at] == '\n' {
+            out.push!((from, at))
+            at += 1
+            from = at
+            word = at
+            used = 0
+            before = 0
+            continue
+        }
+        // Most are one of these, which has one cell.
+        is_plain := text[at] > 0x20
+            and text[at] < 0x7F
+            and (at + 1 == text.len() or text[at + 1] < 0x80)
+        end := { is_plain => at + 1, editing.behind(text, at) }
+        cells := { is_plain => 1, wide(&shown(&text.slice(at, end))) }
+        is_blank := text[at] == ' ' or text[at] == '\t'
+        if not is_blank and used + cells > room and at > from {
+            cut := { word > from => word, at }
+            out.push!((from, cut))
+            used -= { word > from => before, used }
+            before = 0
+            from = cut
+            word = cut
+            continue
+        }
+        used += cells
+        at = end
+        if is_blank {
+            word = at
+            before = used
+        }
+    }
+    out.push!((from, text.len()))
+    out
+}
+row_of := (rows: &List((from: int, to: int)), at: int) -> int {
+    mut low := 0
+    mut high := rows.len()
+    while low + 1 < high {
+        middle := (low + high) / 2
+        if rows[middle].from <= at { low = middle } else { high = middle }
+    }
+    low
+}
+is_typed := (press: &terminal.Press) -> bool {
+    press.ctrl => press.key == terminal.Char("y")
+    press.key is (terminal.Char(_) | terminal.Enter) and not press.alt
+}
+// Whether a key changes an editor or moves in it, besides those of `press!` itself.
+is_own := (press: &terminal.Press) -> bool {
+    press.ctrl => press.key is terminal.Char(it) and "abdefknpuwy".has(it)
+    &press.key is {
+        terminal.Char(it) => not press.alt or "bdf".has(it)
+        terminal.Backspace | terminal.Left | terminal.Right | terminal.Enter => True
+        terminal.Escape | terminal.Tab | terminal.Insert | terminal.Function(_) => False
+        _ => not press.alt
+    }
+}
+
+pressed := (all: &List(terminal.Press), text: str, width: int) -> Editor {
+    mut out := Editor.new(text)
+    mut frame := Frame.new(width, 3)
+    out.draw!(&mut frame, &frame.area())
+    for press in all { _ = out.press!(press) }
+    out
+}
+key := (of: terminal.Key, shift: bool = False) -> terminal.Press {
+    terminal.Press(of, shift = shift)
+}
+ctrl := (letter: str) -> terminal.Press { terminal.Press(terminal.Char(letter), ctrl = True) }
+Editor {
+    drawn! := (&mut self, width: int, height: int) -> (str, Option((int, int))) {
+        mut frame := Frame.new(width, height)
+        self.draw!(&mut frame, &frame.area())
+        (frame.str(), frame.cursor.copy())
+    }
+}
+test "rows end behind a word, and arrows go by rows" {
+    mut one := pressed(&[key(terminal.Down), key(terminal.End)], "one two three\nx", 9)
+    one.drawn!(9, 3) == ("one two\nthree\nx", Some((5, 1)))
+    _ = one.press!(&key(terminal.Down))
+    one.at == one.text.len()
+    _ = one.press!(&key(terminal.Up))
+    _ = one.press!(&key(terminal.Up))
+    _ = one.press!(&key(terminal.Enter))
+    one.drawn!(9, 2) == ("o\nne two", Some((0, 1)))
+    mut two := pressed(&[], "語語語 a", 5)
+    two.drawn!(5, 3) == ("語語\n語 a\n", Some((0, 0)))
+}
+test "what is selected is typed over, cut and put in again" {
+    right := key(terminal.Right, shift = True)
+    mut one := pressed(&[right.copy(), right.copy(), ctrl("x")], "abcd", 9)
+    one.text == "cd" and one.cut == "ab"
+    for press in [key(terminal.End), ctrl("y"), right.copy()] { _ = one.press!(&press) }
+    one.text == "cdab"
+    _ = one.press!(&key(terminal.Home, shift = True))
+    one.selected() == Some("cdab")
+    _ = one.press!(&key(terminal.Char("x")))
+    one.text == "x" and one.selected() == None
+    one.undo!() and one.text == "cdab"
+    one.redo!() and one.text == "x" and not one.redo!()
+}
+test "a word that was typed is taken back in one go" {
+    mut one := pressed(&[], "", 9)
+    for letter in ["o", "n", "e", " ", "t", "w"] { _ = one.press!(&key(terminal.Char(letter))) }
+    _ = one.press!(&key(terminal.Paste("\r\npasted")))
+    one.text == "one tw\npasted"
+    mut seen: List(str) = []
+    while one.press!(&ctrl("z")) and seen.len() < 9 { seen.push!(one.text.copy()) }
+    seen.slice(0, 3) == ["one tw", "one ", ""] and seen[8] == ""
+}
+test "a click goes to the character, and a drag selects" {
+    mut one := pressed(&[], "one two three\n語x", 9)
+    at := (x: int, y: int, act: terminal.Act) -> terminal.Pointer { terminal.Pointer(x, y, act) }
+    one.click!(&at(2, 1, .Click(.Primary)))
+    one.at == 10
+    one.click!(&at(2, 2, .Drag(.Primary)))
+    one.selected() == Some("ree\n語")
+    not one.click!(&at(2, 3, .Click(.Primary)))
+}
+test "no text, key or window breaks it" {
+    texts := [
+        ""
+        "\n\n"
+        "a\tb   "
+        "語語語語"
+        "e\xCC\x81\xCC\x81 \xFF\xE8x"
+        "🇨🇭🇨🇭 👩\xE2\x80\x8D🔬"
+        "long-word-without-end"
+    ]
+    keys := [
+        key(terminal.Up, True)
+        key(terminal.Down)
+        key(terminal.Left, True)
+        key(terminal.Right)
+        key(terminal.End, True)
+        key(terminal.Backspace)
+        key(terminal.Enter)
+        key(terminal.PageDown, True)
+        key(terminal.Delete)
+        ctrl("w")
+        ctrl("z")
+        ctrl("y")
+        key(terminal.Char("語"))
+    ]
+    for (i, text) in texts.enumerate() {
+        for width in 0..7 {
+            mut one := Editor.new(text.copy())
+            for n in 0..60 {
+                (_, cursor) := one.drawn!(width, n % 4)
+                if cursor is Some((x, y)) { x < width and y < n % 4 }
+                _ = one.press!(&keys[(n * 7 + i + width) % keys.len()])
+                one.at <= one.text.len() and str.from(&one.text.bytes()) == one.text
+            }
+        }
+    }
+}

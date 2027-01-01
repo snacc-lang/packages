@@ -22,15 +22,27 @@ pub Menu := (
     empty: str = ""
 ) {
     pub draw := (&self, frame: &mut Frame, area: &Rect, selection: &mut Selection) {
-        selection.reveal!(self.items.len(), area)
-        if self.items.len() == 0 and area.height > 0 {
+        self.draw_some(frame, area, selection, self.items.len(), (i) { self.items[i].copy() })
+    }
+    // The same for `len` rows that `item` gives, which is asked for those that are seen. `items` do
+    // not count here.
+    pub draw_some := (
+        &self
+        frame: &mut Frame
+        area: &Rect
+        selection: &mut Selection
+        len: int
+        item: (int) -> Span
+    ) {
+        selection.reveal!(len, area)
+        if len == 0 and area.height > 0 {
             _ = frame.write!(area.x, area.y, &self.empty, Style(dim = True), area.width)
         }
-        shown := numbers.min(area.height, self.items.len() - selection.top)
+        shown := numbers.min(area.height, len - selection.top)
         for row in 0..shown {
             i := selection.top + row
-            item := &self.items[i]
-            _ = frame.write!(area.x, area.y + row, &item.text, item.style, area.width)
+            one := item(i)
+            _ = frame.write!(area.x, area.y + row, &one.text, one.style, area.width)
             if i == selection.at {
                 frame.paint!(&Rect(area.x, area.y + row, area.width, 1), &self.chosen)
             }

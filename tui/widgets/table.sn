@@ -4,6 +4,7 @@ use screen.style
 use std.layout
 use std.lists
 use std.numbers
+use widgets.menu
 use widgets.selection
 use widgets.text
 
@@ -34,6 +35,18 @@ pub Table := (
 ) {
     // With a heading row when a column has a name.
     pub draw := (&self, frame: &mut Frame, area: &Rect, selection: &mut Selection) {
+        self.draw_some(frame, area, selection, self.rows.len(), (i) { self.rows[i].copy() })
+    }
+    // The same for `len` rows that `row` gives, which is asked for those that are seen. `rows` do
+    // not count here.
+    pub draw_some := (
+        &self
+        frame: &mut Frame
+        area: &Rect
+        selection: &mut Selection
+        len: int
+        row: (int) -> List(Span)
+    ) {
         named := self.columns.any((one) { one.name != "" })
         top := { named => 1, 0 }
         body := Rect(area.x, area.y + top, area.width, numbers.max(area.height - top, 0))
@@ -43,22 +56,23 @@ pub Table := (
                 self.put(frame, &cells[i], area.y, &Span(column.name, self.heading), column, False)
             }
         }
-        selection.reveal!(self.rows.len(), &body)
-        if self.rows.len() == 0 and body.height > 0 {
+        selection.reveal!(len, &body)
+        if len == 0 and body.height > 0 {
             _ = frame.write!(body.x, body.y, &self.empty, Style(dim = True), body.width)
         }
-        for row in 0..numbers.min(body.height, self.rows.len() - selection.top) {
-            i := selection.top + row
-            if self.rows[i].len() != self.columns.len() {
+        for y in 0..numbers.min(body.height, len - selection.top) {
+            i := selection.top + y
+            pieces := row(i)
+            if pieces.len() != self.columns.len() {
                 panic(
-                    "row {i} has {self.rows[i].len()} cells in a table of {self.columns.len()} columns"
+                    "row {i} has {pieces.len()} cells in a table of {self.columns.len()} columns"
                 )
             }
             for (c, column) in self.columns.enumerate() {
-                self.put(frame, &cells[c], body.y + row, &self.rows[i][c], column, frame.ascii)
+                self.put(frame, &cells[c], body.y + y, &pieces[c], column, frame.ascii)
             }
             if i == selection.at {
-                frame.paint!(&Rect(body.x, body.y + row, body.width, 1), &self.chosen)
+                frame.paint!(&Rect(body.x, body.y + y, body.width, 1), &self.chosen)
             }
         }
     }
@@ -79,6 +93,18 @@ pub Table := (
     }
 }
 
+test "a million rows are asked for only where they are seen" {
+    mut one := Frame.new(9, 3)
+    mut at := Selection(at = 999_998)
+    seen := (i: int) -> Span {
+        if i < 999_996 { panic("row {i} is not seen") }
+        Span(i.str())
+    }
+    Table([Column()], []).draw_some(&mut one, &one.area(), &mut at, 1_000_000, (i) { [seen(i)] })
+    one.str() == "999996\n999997\n999998"
+    menu.Menu([]).draw_some(&mut one, &one.area(), &mut at, 1_000_000, seen)
+    one.str() == "999996\n999997\n999998"
+}
 test "columns with headings, and a selected row" {
     mut one := Frame.new(12, 4)
     mut at := Selection(at = 1)
