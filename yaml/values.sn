@@ -164,7 +164,7 @@ pub read := (
                     key := read(all, pair.key, trail)?
                     one := read(all, pair.value, trail)?
                     if pair.through { trail.aliased -= 1 }
-                    map.set!(key, one)
+                    map.set!(&key, one)
                 }
                 Object(map)
             }

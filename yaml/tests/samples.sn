@@ -217,11 +217,11 @@ test "a value that is too deep has no text" {
 test "a key that is long or no string" {
     mut map: maps.Map(yaml.Value, yaml.Value) = maps.Map.new()
     map.set!(
-        yaml.Value.Array([yaml.Value.Number("1"), yaml.Value.String("a")])
+        &yaml.Value.Array([yaml.Value.Number("1"), yaml.Value.String("a")])
         yaml.Value.String("x\ny")
     )
-    map.set!(yaml.Value.String("k".repeat(2000)), yaml.Value.Array([yaml.Value.Null]))
-    map.set!(yaml.Value.Null, yaml.Value.Object(maps.Map.new()))
+    map.set!(&yaml.Value.String("k".repeat(2000)), yaml.Value.Array([yaml.Value.Null]))
+    map.set!(&yaml.Value.Null, yaml.Value.Object(maps.Map.new()))
     whole: yaml.Value = yaml.Value.Object(map)
     yaml.parse(&render(&whole)) == Ok(whole.copy())
     yaml.parse(&render(&[whole.copy()])) == Ok([whole])

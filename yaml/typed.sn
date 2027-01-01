@@ -130,7 +130,7 @@ mapping(K: Eq, V) := (
         if pair.through { trail.aliased -= 1 }
         name := step(all, pair.key)
         value_of(all, pair, trail) is {
-            Ok(one) => { out.set!(key, one) }
+            Ok(one) => { out.set!(&key, one) }
             Err(fault) => return Err(fault.in_field(&name))
         }
     }

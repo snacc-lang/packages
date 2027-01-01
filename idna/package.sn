@@ -64,7 +64,7 @@ labels := (name: &str) -> Result(List(str), Problem) {
         c = folded(c)
         if not mapped.push_rune!(c) { return Err(Problem.Character(c)) }
     }
-    mut parts := str.from(&mapped).split(".")
+    mut parts := str.from(&mapped).split(".").strs()
     for i in 0..parts.len() {
         if parts[i] == "" {
             if i + 1 == parts.len() and i > 0 { continue }
