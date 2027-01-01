@@ -4,6 +4,7 @@ use engine.client
 use engine.decode
 use engine.encode
 use engine.errors
+use engine.limits
 use engine.link
 use engine.options
 use engine.reading
@@ -12,9 +13,12 @@ use engine.value
 use engine.wire
 use std.crypto.tls
 use std.deque
+use std.io
 use std.lists
 use std.maps
 use std.numbers
+use std.strings
+use std.testing
 
 // A connection that listens to channels. What is published while it is not connected is gone, so
 // it says when it lost the server, and connects again only when told to.
@@ -97,9 +101,18 @@ pub Subscriber(S: tls.Transport = link.Link) := priv (
         args.add(names)
         self.put(&args)?
         mut left := names.len()
+        // What is published meanwhile is kept, and one answer's worth of it at most.
+        mut room := self.wire.limits.reply
         while left > 0 {
             self.hear().map_err((why) { session.named(why, verb.copy()) })? is {
-                Said(message) => self.waiting.push(message)
+                Said(message) => {
+                    room -= 16 + message.channel.len() + message.payload.len()
+                    if room < 0 {
+                        why := "more than `limits.reply` bytes of messages before a confirmation"
+                        return Err(self.wire.refuse(why))
+                    }
+                    self.waiting.push(message)
+                }
                 Confirmed(_) => left -= 1
                 Pong => ()
             }
@@ -176,4 +189,21 @@ Dialled {
         if patterns.len() > 0 { self.tell("PSUBSCRIBE", &patterns)? }
         Ok(())
     }
+}
+
+// A stream that gives these bytes and takes whatever is written.
+Recorded := (from: testing.Input) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.from.read(most) }
+    pub write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
+    pub set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+
+test "a confirmation that does not come is not waited for with more and more messages" {
+    one := "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$5\r\nhello\r\n"
+    to := options.Options(protocol = .Resp2, limits = limits.Limits(reply = 1_000))
+    mut sub := subscriber_over(Recorded(testing.input(one.repeat(500))), to)?
+    sub.subscribe(&["news"]) is Err(why) and why.str().has("limits.reply")
 }

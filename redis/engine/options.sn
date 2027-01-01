@@ -43,7 +43,15 @@ pub Options := (
     // From `redis://user:password@host:port/database`, or `rediss://` for TLS. `valkey://` and
     // `valkeys://` mean the same.
     pub parse := (address: &str) -> Result(Options, errors.Error) {
-        url := urls.parse(address).map_err((why) { errors.Config("the address: {why}") })?
+        // What the parser says can be of the password, and so can what it takes for a path or a
+        // query when a sign in front of the `@` is not escaped.
+        url := urls.parse(address).map_err((why) {
+            address.find_last("@") is Some(end) and why.at <= end =>
+                errors.Error.Config("the address, at byte {why.at}: {bare}")
+            errors.Error.Config("the address: {why}")
+        })?
+        signs := { url.user() is Some(_) => 1, 0 }
+        address.count("@") != signs => Err(errors.Config("the address: {bare}"))
         mut out := Options()
         url.scheme() is {
             "redis" | "valkey" => out.tls = .Off
@@ -72,7 +80,7 @@ pub Options := (
             for pair in query.split("&") {
                 if pair == "" { continue }
                 Some((name, value)) := pair.cut("=") else =>
-                    return Err(errors.Config("`{pair}` in the address has no value"))
+                    return Err(errors.Config("a part of the query in the address has no `=`"))
                 out.take(&plain(&name)?, plain(&value)?)?
             }
         }
@@ -101,6 +109,10 @@ pub Options := (
         Ok(())
     }
 }
+// What stands in front of an `@` and may be a password is not repeated.
+bare :=
+    "a sign of the user or the password has to be escaped: `@` is %40, `:` %3A, `/` %2F, `?` %3F, `#` %23, `%` %25 and a blank %20"
+
 bad := (name: &str, value: &str, wanted: str) -> errors.Error {
     errors.Config("{name}={value}: {wanted} is wanted")
 }
@@ -126,4 +138,18 @@ test "what an address may not say" {
     said("redis://:hunter2@b?colour=red").has("`colour` in the address is not known")
     not said("redis://:hunter2@b?colour=red").has("hunter2")
     said("redis://b?connect_timeout=soon").has("seconds is wanted")
+}
+test "no password is in what is said of an address" {
+    for address in [
+        "redis://a:12?hunter2@h/1"
+        "redis://a:12?x=hunter2@h"
+        "redis://a:12?protocol=hunter2@h"
+        "redis://a:12/hunter2@h"
+        "redis://a:pw/hunter2@h"
+        "redis://a:hunter2@h@i"
+        "redis://a:hunter2 x@h"
+        "redis://h?x=1&hunter2"
+    ] {
+        Options.parse(&address) is Err(why) and not why.str().has("hunter2")
+    }
 }

@@ -112,12 +112,15 @@ Streams: `xadd`, `xrange`, `xgroup_create`, `xreadgroup(.., wait = .For(time.sec
 - **A timeout ends the connection,** since the answer may still come.
 - **`redis://` is not encrypted,** and sends the password as it is. `rediss://` checks the certificate, and `Options()` has TLS on. There is no mode that encrypts without checking.
 - **Over TLS a long pipeline or transaction goes in steps** of 16 KB of commands, each answered before the next. Redis 7.0 to 8.4 drops a TLS connection (`bad length` in its log) when commands arrive while it waits to write earlier answers. Valkey has this fixed. The price is a round trip a step, so commands larger than 16 KB go one by one. The same bug can close a TLS subscriber that falls far behind, which nothing on this side prevents.
+- **A subscriber that waits for the server to confirm `subscribe` keeps at most `limits.reply` bytes of messages** that come meanwhile. Beyond that it is an error and the connection is gone, where it used to keep them all.
 - **Commands that change what a connection is are refused:** `select` and `auth` (use `Options`), `multi` and `watch` (use `begin`), `subscribe` (use a subscriber), `monitor`, `reset`, `hello`.
 - **A failed command inside a transaction does not undo the others.** The server has no rollback, so `commit` is `Error.Partial`.
 
 ## Errors
 
 `redis.Error.Server(code, message)` is what the server refused, with its first word as `code`. No error repeats a key, a value or a password of the program, except where the server's own message does.
+
+An address with an `@` beyond the one behind the user and password is refused, also in the query: write it `%40` there. Earlier versions took it.
 
 ```test
 use redis

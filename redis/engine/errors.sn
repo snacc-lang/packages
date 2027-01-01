@@ -1,7 +1,9 @@
 pub(package, engine)
 
 use std.crypto.tls
+use std.encoding.hex
 use std.io
+use std.numbers
 use std.strings
 
 // Why a call did not work. No key, value or password of the program is in any of these.
@@ -57,14 +59,15 @@ pub Error :=
     }
     pub str := (&self) -> str {
         self is {
-            Server(code, message) => "{code} {message}"
+            // What the server wrote is shown so that a terminal obeys none of it.
+            Server(code, message) => "{shown(&code)} {shown(&message)}"
             Partial(at, code, message) =>
-                "command {at + 1} failed and the others ran: {code} {message}"
+                "command {at + 1} failed and the others ran: {shown(&code)} {shown(&message)}"
             Io(error) => error.str()
             Tls(error) => "TLS: {error}"
-            Auth(why) => "cannot sign in: {why}"
-            Protocol(why) => "the server broke the protocol: {why}"
-            Reply(why, command) => "the answer to `{command}`: {why}"
+            Auth(why) => "cannot sign in: {shown(&why)}"
+            Protocol(why) => "the server broke the protocol: {shown(&why)}"
+            Reply(why, command) => "the answer to `{command}`: {shown(&why)}"
             Usage(why) => why
             Timeout(command) =>
                 "`{command}` took longer than the timeout, and may or may not have run"
@@ -72,10 +75,31 @@ pub Error :=
             Exhausted =>
                 "no connection of the pool came back in time: give loans back sooner, or raise `most`"
             Busy => "the connection is in a transaction: end it first, or take another connection"
-            Broken(why) => "the connection is gone: {why}"
+            Broken(why) => "the connection is gone: {shown(&why)}"
             Config(why) => why
         }
     }
+}
+
+// Text from a server with nothing that a terminal obeys. A line break goes on indented.
+shown := (text: &str) -> str {
+    mut out: List(u8) = []
+    mut at := 0
+    while at < text.len() {
+        control := text.control_len(at)
+        if text[at] == '\n' {
+            out.push_str(&"\n    ")
+        } else if control > 0 {
+            for i in at..at + control {
+                out.push_str(&"\\x")
+                out.extend(&hex.print(&[text[i]]).bytes())
+            }
+        } else {
+            out.push(text[at])
+        }
+        at += numbers.max(control, 1)
+    }
+    str.from(&out)
 }
 
 // What the server said, split at its first word. An unknown command is answered with its
@@ -97,4 +121,18 @@ test "a refusal never repeats the arguments" {
     said == Error.Server("ERR", "unknown command 'AUHT'")
     said.code() == "ERR" and "{said}" == "ERR unknown command 'AUHT'"
     refusal(&"NOPE") == Error.Server("NOPE", "")
+}
+
+test "what a server wrote reaches no terminal as it is" {
+    said := "a\x1B[2J"
+    for error in [
+        Error.Server(said.copy(), said.copy())
+        Error.Partial(0, said.copy(), said.copy())
+        Error.Auth(said.copy())
+        Error.Protocol(said.copy())
+        Error.Reply(said.copy(), "GET")
+        Error.Broken(said.copy())
+    ] {
+        error.str().has("a\\x1b[2J") and not error.str().has("\x1B")
+    }
 }

@@ -1,10 +1,14 @@
 pub(package, engine)
 
 use engine.errors
+use engine.limits
 use engine.value
 use engine.wire
 use std.crypto.tls
+use std.io
 use std.lists
+use std.strings
+use std.testing
 
 // The answers of RESP2 and RESP3, read from the wire as they come. What a length claims is not
 // made before its bytes are there.
@@ -89,30 +93,37 @@ wire.Wire(S: tls.Transport) {
         }
     }
     message := (&mut self, deeper: int, left: &mut int) -> Result(Message, errors.Error) {
+        // A loop and no recursion, since a server can put any number of attributes in front.
+        while {
+            if self.one(deeper, left)? is Some(found) { return Ok(found) }
+        }
+    }
+    // What begins here; `None` for attributes, which are said about what follows and are not it.
+    one := (&mut self, deeper: int, left: &mut int) -> Result(Option(Message), errors.Error) {
         self.need(1)?
         tag := self.inbox[self.at]
         self.at += 1
         (from, to) := self.line()?
         // What each value costs, so that many empty ones have an end too.
         self.spend(16 + to - from, left)?
-        tag == '+' => Ok(Reply(.Text(self.copied(from, to))))
-        tag == '-' => Ok(Reply(.Failed(self.copied(from, to))))
-        tag == ':' => Ok(Reply(.Int(self.number(from, to)?)))
+        tag == '+' => Ok(Some(Reply(.Text(self.copied(from, to)))))
+        tag == '-' => Ok(Some(Reply(.Failed(self.copied(from, to)))))
+        tag == ':' => Ok(Some(Reply(.Int(self.number(from, to)?))))
         if tag == '$' or tag == '=' or tag == '!' {
-            if tag == '$' and self.copied(from, to) == "-1" { return Ok(Reply(.Null)) }
+            if tag == '$' and self.copied(from, to) == "-1" { return Ok(Some(Reply(.Null))) }
             text := self.counted(self.number(from, to)?, left)?
-            if tag == '!' { return Ok(Reply(.Failed(text))) }
-            if tag == '$' { return Ok(Reply(.Text(text))) }
+            if tag == '!' { return Ok(Some(Reply(.Failed(text)))) }
+            if tag == '$' { return Ok(Some(Reply(.Text(text)))) }
             // A verbatim string says in three letters and a colon how it is to be shown.
             if text.len() < 4 { return Err(self.refuse("a verbatim string without its kind")) }
-            return Ok(Reply(.Text(text.slice(4, text.len()))))
+            return Ok(Some(Reply(.Text(text.slice(4, text.len())))))
         }
         if tag == '*' or tag == '~' or tag == '>' {
-            if tag == '*' and self.copied(from, to) == "-1" { return Ok(Reply(.Null)) }
+            if tag == '*' and self.copied(from, to) == "-1" { return Ok(Some(Reply(.Null))) }
             items := self.items(self.number(from, to)?, deeper, left)?
-            if tag == '>' { return Ok(Push(items)) }
-            if tag == '~' { return Ok(Reply(.Set(items))) }
-            return Ok(Reply(.Array(items)))
+            if tag == '>' { return Ok(Some(Push(items))) }
+            if tag == '~' { return Ok(Some(Reply(.Set(items)))) }
+            return Ok(Some(Reply(.Array(items))))
         }
         if tag == '%' or tag == '|' {
             count := self.number(from, to)?
@@ -120,8 +131,7 @@ wire.Wire(S: tls.Transport) {
                 return Err(self.refuse("a map of {count}"))
             }
             mut flat := self.items(count * 2, deeper, left)?
-            // Attributes are said about the answer that follows, and are not it.
-            if tag == '|' { return self.message(deeper, left) }
+            if tag == '|' { return Ok(None) }
             mut pairs: List((value.Value, value.Value)) = []
             flat.reverse()
             for _ in 0..count {
@@ -129,20 +139,20 @@ wire.Wire(S: tls.Transport) {
                 held := flat.pop().expect("two for each")
                 pairs.push((key, held))
             }
-            return Ok(Reply(.Map(pairs)))
+            return Ok(Some(Reply(.Map(pairs))))
         }
-        tag == '_' => Ok(Reply(.Null))
+        tag == '_' => Ok(Some(Reply(.Null)))
         if tag == '#' {
             text := self.copied(from, to)
             if text != "t" and text != "f" { return Err(self.refuse("a boolean that is none")) }
-            return Ok(Reply(.Bool(text == "t")))
+            return Ok(Some(Reply(.Bool(text == "t"))))
         }
         if tag == ',' {
             Some(number) := value.double(&self.copied(from, to)) else =>
                 return Err(self.refuse("a double that is none"))
-            return Ok(Reply(.Double(number)))
+            return Ok(Some(Reply(.Double(number))))
         }
-        tag == '(' => Ok(Reply(.Big(self.copied(from, to))))
+        tag == '(' => Ok(Some(Reply(.Big(self.copied(from, to)))))
         Err(self.refuse("an answer of a kind that there is not"))
     }
     // The next message, whole.
@@ -156,4 +166,20 @@ wire.Wire(S: tls.Transport) {
             if self.next()? is Reply(one) { return Ok(one) }
         }
     }
+}
+
+// A stream that gives these bytes and takes whatever is written.
+Recorded := (from: testing.Input) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.from.read(most) }
+    pub write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
+    pub set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+
+test "attributes without end take no stack" {
+    said := "{"|0\r\n".repeat(10_000_000)}:1\r\n"
+    mut server := wire.new(Recorded(testing.input(said)), limits.Limits(), None)
+    server.reply()? == value.Value.Int(1)
 }
