@@ -13,6 +13,8 @@ use std.testing
 use std.time
 use std.urls
 
+written := use std.secret.text
+
 // One-time passwords: HOTP (RFC 4226), TOTP (RFC 6238) and the `otpauth://` address.
 
 about := package.About("snacc/otp", version = "0.1.0", snacc = "0.1", license = "Unlicense")
@@ -64,13 +66,16 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
         digits: int = 6
         algorithm: Algorithm = Sha1
     ) -> Result(Key, Problem) {
-        plain := text.replace(" ", "").upper()
-        Ok(read) := base32.parse(plain.trim_end("="), padded = False) else =>
+        mut plain: List(u8) = []
+        plain.reserve(text.len())
+        for i in 0..text.len() { if text[i] != ' ' { plain.push(text[i]) } }
+        while plain.len() > 0 and plain[plain.len() - 1] == '=' { _ = plain.pop() }
+        given := Secret.from(plain)
+        Some(bytes) := written.parse(&given, written.Base32, padded = Some(False)) else =>
             return Err(Problem.Base32)
-        bytes := Secret.from(read)
         bytes.reveal().len() == 0 => Err(Problem.Base32)
         digits < 6 or digits > 8 => Err(Digits)
-        Ok(Key.new(bytes.reveal(), digits, algorithm))
+        Ok(Key(bytes, digits, algorithm))
     }
     // The password of a counter.
     pub hotp := (&self, counter: u64) -> str {
@@ -164,7 +169,8 @@ pub Address := (key: Key, account: str, issuer: Option(str), kind: Kind) {
                 ("totp", "period={seconds}")
             }
         }
-        secret := base32.print(self.key.secret.reveal(), padded = False)
+        digits := written.print(&self.key.secret, written.Base32, padded = Some(False))
+        secret := str.from(digits.reveal())
         mut label := urls.escape(&self.account)
         mut named := ""
         if self.issuer is Some(issuer) {
@@ -326,6 +332,15 @@ test "a secret that does not show" {
         key.hotp(7)
     })
     code.len() == 6
+}
+test "a secret that is typed in does not show" {
+    _ = testing.secret(20, (secret) {
+        address := Address(Key.new(secret), "ada", None, Kind.Counter(1))
+        typed := str.from(written.print(&address.key.secret, written.Base32).reveal())
+        key := Key.parse(&typed).expect("a key")
+        _ = address.str()
+        key.secret.reveal().copy()
+    })
 }
 test "a new key, and one that was typed in" {
     for (algorithm, size) in [(Algorithm.Sha1, 20), (Sha256, 32), (Sha512, 64)] {
