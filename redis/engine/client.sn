@@ -10,6 +10,7 @@ use engine.session
 use engine.wire
 use std.crypto.tls
 use std.crypto.x509
+use std.fs
 use std.net
 use std.random
 use std.tasks
@@ -24,6 +25,8 @@ pub Client := (
     clock: &time.SystemClock
     // Who vouches for servers, as `x509.Roots.system(&sys.fs)` gives. TLS needs them.
     roots: Option(&x509.Roots) = None
+    // Below which directory a Unix socket is looked for: `Some(&sys.fs)` takes any path.
+    files: Option(&fs.Dir) = None
 ) {
     pub str := (&self) -> str { "a Redis client" }
     // A connection to the server that an address names: `redis://host:6379/0`.
@@ -60,7 +63,12 @@ pub Client := (
     dial := (&self, to: &options.Options) -> Result(link.Link, errors.Error) {
         wait := to.timeout.or(100 * 365 * time.day)
         stream := {
-            to.socket is Some(path) => self.net.unix(path).connect(wait)
+            to.socket is Some(path) => {
+                Some(files) := self.files else => return Err(errors.Config(
+                    "a Unix socket is a file and the client has none: give `files = Some(&sys.fs)`"
+                ))
+                files.socket(path).map_err((why) { errors.Io(why) })?.connect(wait)
+            }
             self.net.host(to.host.copy(), to.port).connect(wait)
         }.map_err((why) { errors.Io(why) })?
         stream.set_timeout(to.timeout.copy(), to.timeout.copy()).map_err((why) { errors.Io(why) })?

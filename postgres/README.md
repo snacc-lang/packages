@@ -67,6 +67,7 @@ Parameters are one value or a tuple, by place: `&7`, `&(7, "a")`. A row is a val
 
 ## Rules
 
+- A server on this machine is reached by its Unix socket with `postgres://ann@/shop?host=/run/postgresql`. The socket is a file, so the client needs `files = Some(&sys.fs)`, or the directory that it may look in.
 - **TLS is on, and the certificate is checked.** Give the client the roots that vouch for the server. `tls = .Off` (`sslmode=disable`) turns TLS off; there is no mode that encrypts without checking.
 - **Passwords go by SCRAM-SHA-256**, bound to the certificate where the server offers it. MD5 is refused, and so is a server that asks for the password as it is unless you say `cleartext = True`.
 - **One call at a time.** While rows are read or a pipeline is answered, another call is `Error.Busy`.

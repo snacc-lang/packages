@@ -12,6 +12,7 @@ use engine.wire
 use std.crypto.tls
 use std.crypto.x509
 use std.encoding.base64
+use std.fs
 use std.lru
 use std.net
 use std.random
@@ -27,6 +28,8 @@ pub Client := (
     clock: &time.SystemClock
     // Who vouches for servers, as `x509.Roots.system(&sys.fs)` gives. TLS needs them.
     roots: Option(&x509.Roots) = None
+    // Below which directory a Unix socket is looked for: `Some(&sys.fs)` takes any path.
+    files: Option(&fs.Dir) = None
 ) {
     pub str := (&self) -> str { "a PostgreSQL client" }
     // A connection to the server that an address names: `postgres://user@host/database`.
@@ -61,7 +64,14 @@ pub Client := (
     ) -> Result((link.Link, Option(List(u8))), errors.Error) {
         wait := to.timeout.or(100 * 365 * time.day)
         stream := {
-            to.socket is Some(dir) => self.net.unix("{dir}/.s.PGSQL.{to.port}").connect(wait)
+            to.socket is Some(dir) => {
+                Some(files) := self.files else => return Err(errors.Config(
+                    "a Unix socket is a file and the client has none: give `files = Some(&sys.fs)`"
+                ))
+                files.socket("{dir}/.s.PGSQL.{to.port}")
+                    .map_err((why) { errors.Io(why) })?
+                    .connect(wait)
+            }
             self.net.host(to.host.copy(), to.port).connect(wait)
         }.map_err((why) { errors.Io(why) })?
         stream.set_timeout(to.timeout.copy(), to.timeout.copy()).map_err((why) { errors.Io(why) })?

@@ -106,6 +106,7 @@ Streams: `xadd`, `xrange`, `xgroup_create`, `xreadgroup(.., wait = .For(time.sec
 
 ## Rules
 
+- A server on this machine is reached by its Unix socket with `redis://:secret@/?host=/run/valkey/valkey.sock`. The socket is a file, so the client needs `files = Some(&sys.fs)`, or the directory that it may look in.
 - **Nothing is sent twice.** A command that failed with the connection may or may not have run, and only the program knows whether it may run again.
 - **Nothing reconnects by itself.** A broken connection says so on every call. A pool throws it away and makes a new one. A subscriber has `reconnect`.
 - **Every wait has an end,** 30 seconds unless `timeout` says otherwise. A command that waits in the server, such as `blpop`, adds its own wait. For a general command say so: `redis.command(.., wait = .Forever)`.

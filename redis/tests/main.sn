@@ -18,7 +18,14 @@ main := (sys: System) -> Result {
     dir := sys.fs.dir(&work)?
     roots := x509.Roots.from(&fs.read_str(&dir, "ca.pem")?).expect("a root")
     other := x509.Roots.from(&fs.read_str(&dir, "other.pem")?).expect("a root")
-    client := redis.Client(&sys.net, &sys.tasks, &sys.random, &sys.clock, roots = Some(&roots))
+    client := redis.Client(
+        &sys.net
+        &sys.tasks
+        &sys.random
+        &sys.clock
+        roots = Some(&roots)
+        files = Some(&sys.fs)
+    )
     stranger := redis.Client(&sys.net, &sys.tasks, &sys.random, &sys.clock, roots = Some(&other))
     plain := redis.Options(port = port, password = Some("correct horse"), tls = .Off)
     secure := redis.Options(port = secure_port, password = Some("correct horse"))
