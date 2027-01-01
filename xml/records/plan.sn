@@ -1,0 +1,84 @@
+use chars
+use std.date
+use std.encoding.record
+
+// What a type says about how it stands in XML.
+
+// The namespace of a type, or of the element or attribute of a field.
+pub Ns := (uri: str)
+// Where a field stands, when it is not an element of its name.
+pub Place :=
+    // An attribute of the element.
+    Attr |
+    // The text in the element.
+    Content |
+    // The elements that are named after the variants of its type.
+    Choice
+
+// Refuses, while compiling, a record whose fields cannot be told apart, or have a name that none
+// can have.
+pub checked(T) := (_: &Option(T)) -> bool {
+    for v in @T.variants {
+        mut seen: List(str) = []
+        for f in @v.fields {
+            if @(f.name == "") { continue }
+            key := record.name(f.attr(), f.name)
+            marked: Option(Ns) = f.attr()
+            place: Option(Place) = f.attr()
+            if not chars.is_local(&key) {
+                panic("`{key}` of {T.name} is no name: a namespace is given by `@xml.Ns`")
+            }
+            one := { place is Some(Content) => "content", "{place} {marked} {key}" }
+            if seen.has(&one) { panic("two fields of {T.name} stand for the same: {key}") }
+            seen.push!(one)
+        }
+    }
+    True
+}
+// Whether a value is a single text: a number, a `bool`, a string, a date, a type marked with
+// `record.Text`, or one of variants that hold nothing.
+pub is_scalar(T) := (of: &Option(T)) -> bool {
+    T is bool => True
+    T is Integer => True
+    T is Float => True
+    T is str => True
+    T is date.Date => True
+    @(T.attr() is Some(record.Text(_))) => True
+    is_bare(of)
+}
+is_bare(T) := (_: &Option(T)) -> bool {
+    mut out := T.variants.len() > 1
+    for v in @T.variants { if @(v.fields.len() > 0) { out = False } }
+    out
+}
+// The name of a type at the root of a document.
+pub root_name(T) := (_: &Option(T)) -> str {
+    record.name(T.attr(), T.name)
+}
+// The namespace that a type gives itself.
+pub own_space(T) := (_: &Option(T)) -> Option(str) {
+    mark: Option(Ns) = T.attr()
+    mark is { Some(Ns(uri)) => Some(uri), None => None }
+}
+// That of what a list or an `Option` holds.
+pub inner_space(T) := (of: &Option(T)) -> Option(str) {
+    if T is List(I) {
+        none: Option(I) = None
+        return own_space(&none)
+    }
+    if T is Option(I) {
+        none: Option(I) = None
+        return own_space(&none)
+    }
+    own_space(of)
+}
+// The namespace of the element of a field: its own, else that of its type, else that of the
+// element around it.
+pub element_space := (marked: Option(Ns), typed: Option(str), around: &str) -> str {
+    marked is Some(Ns(uri)) => uri
+    typed is { Some(uri) => uri, None => around.copy() }
+}
+// The namespace of an attribute: none, unless the field says one.
+pub attribute_space := (marked: Option(Ns)) -> str {
+    marked is { Some(Ns(uri)) => uri, None => "" }
+}

@@ -1,0 +1,107 @@
+pub(package, engine)
+
+use engine.database
+use engine.errors
+use engine.guard
+use engine.handles
+use engine.linked
+use engine.place
+use std.c
+use std.fs
+use std.time
+
+// Opening: a database is below a directory that the program was given, or only in memory.
+
+// How a database is opened.
+pub Options := (
+    // How long a statement waits for a lock that another connection holds.
+    wait: int = 5 * time.second
+    // Whether `references` is enforced. SQLite leaves it off for programs older than itself.
+    keys: bool = True
+    // Keeps a log beside the file, so that readers and a writer do not wait for each other. The
+    // file stays so for whoever opens it later. Not for a file system of a network.
+    wal: bool = False
+    write: bool = True
+    // Whether a file that is not there is made.
+    create: bool = True
+)
+
+// Opens the database in the file `name` below `dir`. SQLite keeps its journal or log beside it.
+pub open := (
+    dir: &fs.Dir
+    name: str
+    options: Options = Options()
+) -> Result(database.Database, errors.Error) {
+    path := place.of(dir, &name, options.write and options.create)?
+    // NOFOLLOW and EXRESCODE, FULLMUTEX, and READWRITE with CREATE, or READONLY.
+    how := {
+        not options.write => 1
+        options.create => 6
+        2
+    }
+    at(path, how + 0x0301_0000, options)
+}
+// A database that is gone when it is dropped.
+pub memory := (options: Options = Options()) -> Result(database.Database, errors.Error) {
+    at(":memory:", 0x0201_0006, options)
+}
+at := (path: str, flags: int, options: Options) -> Result(database.Database, errors.Error) {
+    Some(file) := c.Text.from(&path) else => return Err(errors.Refused(path, "a byte 0"))
+    out: c.Memory(handles.Conn) = c.Memory.new()
+    code := int(linked.open(file.pointer(), out.pointer(), i32(flags), 0))
+    conn := out.get()
+    if code != 0 {
+        // There is a connection to close even so, unless memory ran out.
+        why := { conn.at == 0 => errors.plain(code), errors.of(conn, &"") }
+        _ = linked.close(conn)
+        why is Sql(_, message, ..) => return Err(errors.Refused(path, message))
+        return Err(why)
+    }
+    db := database.Database.new(conn)
+    set(&db, options)?
+    Ok(db)
+}
+// What SQLite leaves open for programs that are older than it, closed.
+set := (db: &database.Database, options: Options) -> Result((), errors.Error) {
+    conn := db.connection()
+    _ = linked.busy_timeout(conn, i32(options.wait / time.millisecond))
+    for (what, on) in [
+        // DEFENSIVE: SQL cannot damage the file.
+        (1010, 1)
+        // TRUSTED_SCHEMA: what a file has in views and triggers calls no function of ours.
+        (1017, 0)
+        // ENABLE_LOAD_EXTENSION.
+        (1005, 0)
+        // ENABLE_FKEY.
+        (1002, { options.keys => 1, 0 })
+        // DQS_DML and DQS_DDL: a misspelt name in `"` is not silently a string.
+        (1013, 0)
+        (1014, 0)
+    ] {
+        code := int(linked.configure(conn, i32(what), i32(on), 0))
+        if code != 0 { return Err(errors.plain(code)) }
+    }
+    code := int(guard.set(conn))
+    code != 0 => Err(errors.plain(code))
+    // Reading the schema is what says that this is no database.
+    schema: List(str) = db.all("select name from sqlite_schema limit 0")?
+    _ = schema
+    if options.wal and options.write {
+        mode: str = db.one("pragma journal_mode = wal")?
+        if mode != "wal" {
+            why := "no write-ahead log here: the journal mode stays `{mode}`"
+            return Err(errors.Refused("wal", why))
+        }
+    }
+    Ok(())
+}
+
+test "foreign keys hold unless that is switched off" {
+    schema := "create table a(id integer primary key); create table b(a references a(id));"
+    db := memory()?
+    db.run(schema)?
+    db.exec("insert into b values(1)") is Err(why) and why.is_constraint()
+    free := memory(Options(keys = False))?
+    free.run(schema)?
+    free.exec("insert into b values(1)")? == 1
+}

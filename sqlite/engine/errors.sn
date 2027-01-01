@@ -1,0 +1,97 @@
+pub(package, engine)
+
+use engine.handles
+use engine.linked
+use engine.sample
+use std.c
+use std.io
+use std.strings
+
+// What goes wrong, with what SQLite says of it and where in the SQL.
+
+// Why a call did not work.
+pub Error :=
+        // SQLite refused. `code` is its extended result code, and `at` the byte of `sql` it means.
+        Sql(code: int, message: str, sql: str, at: Option(int)) |
+        // The parameters do not fit the statement.
+        Parameter(why: str, sql: str) |
+        // The columns of a row do not fit the type.
+        Column(why: str, sql: str) |
+        // `one` found no row, and `one` or `get` found several.
+        NoRow(sql: str) |
+        ManyRows(sql: str) |
+        // A database that may not be opened here.
+        Refused(name: str, why: str) |
+        Io(io.Error) {
+    // The primary result code of SQLite, such as 5 for a database that is locked; 0 for the rest.
+    pub code := (&self) -> int {
+        self is {
+            Sql(code, ..) => bits.and(code, 255)
+            _ => 0
+        }
+    }
+    // Another connection holds a lock, also after waiting for it.
+    pub is_busy := (&self) -> bool { self.code() is 5 | 6 }
+    // A constraint of the schema was not met: unique, not null, check or a foreign key.
+    pub is_constraint := (&self) -> bool { self.code() == 19 }
+    pub str := (&self) -> str {
+        self is {
+            Sql(code, message, sql, at) => "{message} [{name(code)}]{shown(&sql, at)}"
+            Parameter(why, sql) => "{why}{shown(&sql, None)}"
+            Column(why, sql) => "{why}{shown(&sql, None)}"
+            NoRow(sql) => "no row{shown(&sql, None)}"
+            ManyRows(sql) => "more than one row where one was asked for{shown(&sql, None)}"
+            Refused(name, why) => "cannot open `{name}`: {why}"
+            Io(error) => error.str()
+        }
+    }
+}
+// The line of the SQL that is meant, with a mark below the place.
+shown := (sql: &str, at: Option(int)) -> str {
+    sql == "" => ""
+    Some(place) := at else => return "\n  in: {sql.trim()}"
+    mut from := 0
+    mut line := 1
+    for i in 0..place { if sql[i] == '\n' { from = i + 1, line += 1 } }
+    end := sql.find("\n", from).or(sql.len())
+    mark := " ".repeat(place - from)
+    "\n  {sql.slice(from, end)}\n  {mark}^ line {line}"
+}
+// The name that SQLite has for a result code.
+name := (code: int) -> str {
+    names := [
+        "OK", "ERROR", "INTERNAL", "PERM", "ABORT", "BUSY", "LOCKED", "NOMEM", "READONLY"
+        "INTERRUPT", "IOERR", "CORRUPT", "NOTFOUND", "FULL", "CANTOPEN", "PROTOCOL", "EMPTY"
+        "SCHEMA", "TOOBIG", "CONSTRAINT", "MISMATCH", "MISUSE", "NOLFS", "AUTH", "FORMAT"
+        "RANGE", "NOTADB"
+    ]
+    Some(word) := names.get(bits.and(code, 255)) else => return "code {code}"
+    "SQLITE_{word} {code}"
+}
+// What the connection says of the call that just failed. Call it with the lock of the connection.
+pub(engine) of := (db: handles.Conn, sql: &str) -> Error {
+    code := int(linked.errcode(db))
+    at := int(linked.error_offset(db))
+    message := c.read_str(linked.errmsg(db))
+    Sql(code, message, sql.copy(), { at < 0 or sql == "" => None, Some(at) })
+}
+// For a call that only gave its code.
+pub(engine) plain := (code: int) -> Error {
+    Sql(code, c.read_str(linked.errstr(i32(code))), "", None)
+}
+
+test "SQLite's errors have its code, its words and the place" {
+    db := sample.people()?
+    sample.said(db.exec("delete form person"))
+        == "near \"form\": syntax error [SQLITE_ERROR 1]\n  delete form person\n         ^ line 1"
+    found := db.run("select 1;\nselect nope from person;")
+    sample.said(found).ends_with("line 2")
+        and sample.said(found).starts_with("no such column: nope")
+    again := db.exec("insert into person(full_name) values('ada')")
+    again is Err(why) and why.is_constraint() and why.code() == 19 and not why.is_busy()
+    sample.said(db.exec("select \"nope\"")).starts_with("no such column")
+    sample.said(db.exec("select 1; select 2")).starts_with("more than one statement")
+    sample.said(db.exec("select 1 \x00; drop table person")).starts_with("the SQL has a byte 0")
+    sample.said(db.exec("  -- nothing")).starts_with("there is no statement")
+    db.exec("delete from person where 0; -- all stay\n")? == 0
+}

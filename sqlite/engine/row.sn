@@ -1,0 +1,177 @@
+pub(package, engine)
+
+use engine.bytes
+use engine.errors
+use engine.handles
+use engine.linked
+use engine.sample
+use engine.shape
+use engine.value
+use std.c
+use std.encoding.record
+use std.lists
+use std.strings
+
+// Reads the row that a statement stands on into a type: a single value, a tuple by the places of
+// the columns, or a record by their names.
+
+// What column `i` of the row holds.
+pub(engine) column := (stmt: handles.Stmt, i: int) -> value.Value {
+    at := i32(i)
+    linked.column_type(stmt, at) is {
+        1 => value.Int(linked.column_int(stmt, at))
+        2 => value.Real(linked.column_real(stmt, at))
+        // The address first: asking for it is what settles the length.
+        3 => {
+            from := linked.column_text(stmt, at)
+            value.Text(bytes.read(from, int(linked.column_bytes(stmt, at))))
+        }
+        4 => {
+            from := linked.column_blob(stmt, at)
+            value.Blob(bytes.taken(from, int(linked.column_bytes(stmt, at))))
+        }
+        _ => value.Null
+    }
+}
+names := (stmt: handles.Stmt) -> List(str) {
+    mut out: List(str) = []
+    for i in 0..int(linked.columns(stmt)) {
+        out.push!(c.read_str(linked.column(stmt, i32(i))))
+    }
+    out
+}
+// For each field of `R` the column that it is read from, or -1 for one that has none and needs
+// none. Worked out once for a statement that runs.
+pub(engine) Plan(R) := (columns: List(int))
+// The plan for the statement as it stands.
+pub(engine) plan(R) := (stmt: handles.Stmt, sql: &str) -> Result(Plan(R), errors.Error) {
+    wrong := (why: str) -> errors.Error { errors.Column(why, sql.copy()) }
+    count := int(linked.columns(stmt))
+    if @{ form: shape.Shape(R) = shape.Shape.of(), form.single } {
+        count != 1 =>
+            return Err(wrong("{R.name} is read from one column, and the statement has {count}"))
+        return Ok(Plan([0]))
+    }
+    columns := names(stmt)
+    // SQL does not tell the case of a name apart. Lowered once, not for each pair.
+    folded := columns.map((it) { it.lower() })
+    mut out: List(int) = []
+    for v in @R.variants {
+        mut number := 0
+        mut by_name := False
+        for f in @v.fields {
+            if @(f.name == "") {
+                out.push!(number)
+            } else {
+                by_name = True
+                name := @record.name(f.attr(), f.name)
+                wanted := name.lower()
+                mut found := -1
+                for (i, one) in folded.enumerate() {
+                    if one != wanted { continue }
+                    if found >= 0 {
+                        return Err(wrong(
+                            "two columns are called `{name}`: give one another name with `as`"
+                        ))
+                    }
+                    found = i
+                }
+                if found < 0 and record.default(f.default()) is None {
+                    return Err(wrong("no column for the field `{name}` of {R.name}; the columns are {columns.join(", ")}"))
+                }
+                out.push!(found)
+            }
+            number += 1
+        }
+        if not by_name {
+            if count != number {
+                return Err(
+                    wrong("{R.name} has {number} parts, and the statement has {count} columns")
+                )
+            }
+        } else if not @(R.attr() is Some(record.Ignored)) {
+            for (i, one) in columns.enumerate() {
+                if not out.has(&i) {
+                    return Err(wrong("no field of {R.name} for the column `{one}`"))
+                }
+            }
+        }
+    }
+    Ok(Plan(out))
+}
+read(T) := (stmt: handles.Stmt, i: int, sql: &str) -> Result(T, errors.Error) {
+    // Text and reals are taken as they are, without a `Value` on the way.
+    at := i32(i)
+    if T is str and linked.column_type(stmt, at) == 3 {
+        from := linked.column_text(stmt, at)
+        return Ok(bytes.read(from, int(linked.column_bytes(stmt, at))))
+    }
+    T is f64 and linked.column_type(stmt, at) == 2 => Ok(linked.column_real(stmt, at))
+    T is int and linked.column_type(stmt, at) == 1 => Ok(linked.column_int(stmt, at))
+    column(stmt, i).take().map_err((why) {
+        name := c.read_str(linked.column(stmt, i32(i)))
+        errors.Column("column `{name}`: {why}", sql.copy())
+    })
+}
+// The row, by the plan that `plan` made for this type.
+pub(engine) whole(R) := (stmt: handles.Stmt, plan: &Plan(R), sql: &str) -> Result(R, errors.Error) {
+    @{ form: shape.Shape(R) = shape.Shape.of(), form.single } => read(stmt, 0, sql)
+    for v in @R.variants {
+        mut number := 0
+        return Ok(v.new(for f in @v.fields {
+            at := plan.columns[number]
+            number += 1
+            {
+                at < 0 => record.default(f.default()) is {
+                    Some(it) => it
+                    None => panic("the plan has no column for {R.name}")
+                }
+                read(stmt, at, sql)?
+            }
+        }))
+    }
+    panic("{R.name} has no variant")
+}
+
+test "rows are records, tuples and single values" {
+    db := sample.people()?
+    ada := sample.Person(1, "ada", Some(36))
+    all: List(sample.Person) = db.all("select * from person order by id")?
+    all == [ada, sample.Person(2, "bob", None)]
+    pairs: List((int, str)) = db.all("select id, full_name from person where id = ?", 2)?
+    pairs == [(2, "bob")]
+    names: List(str) = db.all("select full_name from person where age > ?", (30))?
+    names == ["ada"]
+    none: Option(sample.Person) = db.get("select * from person where id = 7")?
+    none is None
+    age: Option(int) = db.one("select age from person where id = 2")?
+    age is None
+    real: f64 = db.one("select 3")?
+    real == 3.0
+}
+
+test "what does not fit says which column, which type and where" {
+    db := sample.people()?
+    ages: Result(List((str, int)), errors.Error) = db.all("select full_name, age from person")
+    sample.said(ages)
+        == "column `age`: expected int, found NULL\n  in: select full_name, age from person"
+    narrow: Result(u8, errors.Error) = db.one("select 300 as n")
+    sample.said(narrow).starts_with("column `n`: 300 is out of range for u8")
+    short: Result(List(sample.Person), errors.Error) = db.all("select id from person")
+    sample.said(short)
+        .starts_with("no column for the field `full_name` of Person; the columns are id")
+    long: Result(List(sample.Person), errors.Error) = db.all("select *, 1 as more from person")
+    sample.said(long).starts_with("no field of Person for the column `more`")
+    pair: Result((int, int), errors.Error) = db.one("select 1")
+    sample.said(pair).starts_with("(int, int) has 2 parts, and the statement has 1 columns")
+    two: Result(str, errors.Error) = db.one("select full_name from person")
+    sample.said(two).starts_with("more than one row")
+    no: Result(str, errors.Error) = db.one("select full_name from person where 0")
+    sample.said(no).starts_with("no row")
+    sample.said(db.exec("select 1")).starts_with("the statement gives rows")
+    sample.said(db.exec("delete from person where id = ?")).starts_with(
+        "the statement has 1 parameters, and 0 values are given"
+    )
+    sample.said(db.exec("delete from person where id = ?", (id = 1)))
+        .starts_with("parameter 1 is a `?`")
+}

@@ -1,0 +1,96 @@
+use chars
+use std.io
+use std.strings
+
+// What is wrong with a document or a value, and where.
+
+pub Problem :=
+        Expected(what: str, found: str) |
+        // A rule of XML or of its namespaces, in words.
+        Broken(rule: str) |
+        // A code point that no document has.
+        Forbidden(code: int) |
+        BadUtf8 |
+        BadUtf16 |
+        Encoding(name: str) |
+        Unclosed(name: str) |
+        Mismatched(open: str, close: str) |
+        Duplicate(name: str) |
+        Unbound(prefix: str) |
+        Entity(name: str) |
+        External(name: str) |
+        Markup(name: str) |
+        // Something a DTD would add or change, which `expand` does not allow.
+        Unapplied(what: str) |
+        TooDeep(most: int) |
+        TooMany(what: str, most: int) |
+        TooLong(most: int) |
+        Missing(what: str) |
+        Unexpected(what: str) |
+        OutOfRange(number: str, type: str) |
+        Io(io.Error) {
+    pub str := (&self) -> str {
+        self is {
+            Expected(what, found) => "expected {what}, found {found}"
+            Broken(rule) => rule
+            Forbidden(code) => "the character U+{code} (decimal) is not allowed in XML"
+            BadUtf8 => "invalid UTF-8: save the document as UTF-8 or UTF-16"
+            BadUtf16 => "invalid UTF-16"
+            Encoding(name) =>
+                "cannot read `{chars.shown(name)}`: only UTF-8 and UTF-16 are, and the bytes have to be what is declared"
+            Unclosed(name) => "`<{chars.shown(name)}>` is not closed"
+            Mismatched(open, close) =>
+                "`</{chars.shown(close)}>` does not close `<{chars.shown(open)}>`"
+            Duplicate(name) => "`{chars.shown(name)}` stands twice"
+            Unbound(prefix) =>
+                "the prefix `{chars.shown(prefix)}` has no namespace: declare `xmlns:{chars.shown(prefix)}`"
+            Entity(name) =>
+                "unknown entity `&{chars.shown(name)};`: only `lt`, `gt`, `amp`, `apos`, `quot` and those of the document are known"
+            External(name) =>
+                "`&{chars.shown(name)};` is outside of the document, which is never loaded"
+            Markup(name) => "`&{chars.shown(name)};` holds markup, which is not expanded"
+            Unapplied(what) =>
+                "the DTD {what}: allow it with `xml.Limits(expand = ..)` if you trust the document"
+            TooDeep(most) => "nesting deeper than {most}"
+            TooMany(what, most) => "more than {most} {what}"
+            TooLong(most) => "more than {most} bytes in one piece"
+            Missing(what) => "missing {what}"
+            Unexpected(what) => "unexpected {what}"
+            OutOfRange(number, type) => "{chars.shown(number)} out of range for {type}"
+            Io(error) => error.str()
+        }
+    }
+}
+
+// A problem with its line and column, both from 1 and in characters, and the elements that lead to
+// it. `excerpt` is the line, or a part of it, and `mark` the character of it that is meant.
+pub Error := (
+    line: int
+    column: int
+    path: str
+    problem: Problem
+    excerpt: str = ""
+    mark: int = 0
+) {
+    pub str := (&self) -> str {
+        said := "{self.path}{ self.path == "" => "", ": " }{self.problem}"
+        // A value that no text stands behind has no line.
+        self.line == 0 => said
+        where := "{self.line}:{self.column}: {said}"
+        self.excerpt == "" => where
+        "{where}\n  {self.excerpt}\n  {" ".repeat(self.mark)}^"
+    }
+}
+
+// What is wrong at a byte of what is held, before its line is counted.
+pub Bad := (at: int, problem: Problem)
+
+// Why a value has no text in XML, and the way to it.
+pub PrintError := (path: str, why: str) {
+    pub str := (&self) -> str { "{self.path}{ self.path == "" => "", ": " }{self.why}" }
+}
+// A step in front of the way behind it.
+pub joined := (step: &str, path: &str) -> str {
+    path == "" => step.copy()
+    "{step}.{path}"
+}

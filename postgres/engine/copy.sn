@@ -1,0 +1,98 @@
+pub(package, engine)
+
+use engine.errors
+use engine.execution
+use engine.simple
+use engine.wire
+use std.crypto.tls
+use std.io
+use std.lists
+
+// `copy`, whose rows go as they are between a stream of the program and the server.
+
+wire.Wire(S: tls.Transport) {
+    // `copy .. from stdin`: everything of `from` is sent. How many rows the server made of it.
+    pub(engine) copy_in! := (&mut self, sql: &str, from: &io.Reader) -> Result(int, errors.Error) {
+        self.expect_copy!(sql, 'G')?
+        while {
+            read := from.read(65_536)
+            if read is Err(error) {
+                self.fail_source!()?
+                _ = self.ready!(sql)
+                return Err(errors.Io(error))
+            }
+            Ok(bytes) := read else => break
+            bytes.len() == 0 => break
+            self.out.begin!('d')
+            self.out.raw!(&bytes)
+            self.out.end!()
+            self.flush!()?
+        }
+        self.out.empty!('c')
+        self.flush!()?
+        self.copied!(sql)
+    }
+    // `copy .. to stdout`: everything is written to `to`. How many rows there were.
+    pub(engine) copy_out! := (&mut self, sql: &str, to: &io.Writer) -> Result(int, errors.Error) {
+        self.expect_copy!(sql, 'H')?
+        mut failed: Option(io.Error) = None
+        while {
+            frame := self.next!()?
+            if frame.tag == 'd' {
+                // After a failed write the rest is read, so that the connection stays in order.
+                if failed is None {
+                    bytes := self.inbox.slice(frame.from, frame.to)
+                    if to.write(&bytes) is Err(error) { failed = Some(error) }
+                }
+            } else if frame.tag == 'c' {
+                break
+            } else if frame.tag == 'E' {
+                error := self.failed!(&frame, sql)
+                _ = self.ready!(sql)
+                return Err(error)
+            } else {
+                return Err(self.unexpected!(frame.tag))
+            }
+        }
+        count := self.copied!(sql)?
+        replace(&mut failed, None) is Some(error) => Err(errors.Io(error))
+        Ok(count)
+    }
+    // Sends the statement and reads that the server is in the copy of this direction.
+    expect_copy! := (&mut self, sql: &str, direction: u8) -> Result((), errors.Error) {
+        self.query!(sql)?
+        frame := self.next!()?
+        frame.tag == direction => Ok(())
+        if frame.tag == 'E' {
+            error := self.failed!(&frame, sql)
+            _ = self.ready!(sql)
+            return Err(error)
+        }
+        if frame.tag == 'G' {
+            self.fail_source!()?
+        }
+        _ = self.ready!(sql)
+        wanted := { direction == 'G' => "`copy .. from stdin`", "`copy .. to stdout`" }
+        Err(errors.Parameter("this is no {wanted}", sql.copy()))
+    }
+    fail_source! := (&mut self) -> Result((), errors.Error) {
+        self.out.begin!('f')
+        self.out.text!(&"the client gave up")
+        self.out.end!()
+        self.flush!()
+    }
+    // `CommandComplete` and that the server is ready.
+    copied! := (&mut self, sql: &str) -> Result(int, errors.Error) {
+        frame := self.next!()?
+        if frame.tag == 'E' {
+            error := self.failed!(&frame, sql)
+            _ = self.ready!(sql)
+            return Err(error)
+        }
+        frame.tag != 'C' => Err(self.unexpected!(frame.tag))
+        mut all := self.body(&frame)
+        tag := all.text!()?
+        self.ready!(sql)?
+        Ok(execution.touched(&tag))
+    }
+}

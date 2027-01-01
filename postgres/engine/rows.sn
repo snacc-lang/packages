@@ -1,0 +1,111 @@
+pub(package, engine)
+
+use engine.connection
+use engine.errors
+use engine.execution
+use engine.link
+use engine.statements
+use engine.values.row
+use engine.wire
+
+// The rows of a statement as they come, without holding them all.
+
+// After an error there are no more. The connection is busy until the last one was read or this is
+// dropped, which reads the rest.
+pub Rows(T) := priv (
+    db: &connection.Connection
+    wire: Option(wire.Wire(link.Link))
+    sql: str
+    prepared: statements.Prepared
+    plan: row.Plan(T)
+    cells: row.Cells
+) {
+    // The next row, or why there is none; `None` at the end.
+    pub next! := (&mut self) -> Option(Result(T, errors.Error)) {
+        // The wire is read where it is: moving it out and back for each row costs more than the
+        // row.
+        mut failed: Option(errors.Error) = None
+        if &mut self.wire is Some(held) {
+            failed = { held.step_row!(&self.sql, True) } is {
+                Ok(Row(frame)) => {
+                    held.cells!(&frame, self.prepared.columns.len(), &mut self.cells) is {
+                        Err(error) => Some(error)
+                        Ok(_) => {
+                            read: Result(T, str) = self.plan.read(
+                                &held.inbox
+                                &self.cells
+                                &self.prepared.columns
+                            )
+                            { read } is {
+                                Ok(row) => return Some(Ok(row))
+                                Err(why) => Some(errors.Column(why, self.sql.copy()))
+                            }
+                        }
+                    }
+                }
+                Ok(Done(_)) => None
+                Err(error) => Some(error)
+            }
+        } else {
+            return None
+        }
+        Some(found) := replace(&mut self.wire, None) else => return None
+        mut done := { found }
+        { failed } is {
+            Some(error) => {
+                settled: Result(T, errors.Error) = self.db.settle(&mut done, &self.sql, Err(error))
+                self.db.give(done)
+                Some(settled)
+            }
+            None => {
+                self.db.give(done)
+                None
+            }
+        }
+    }
+    // Reads what is left, so that the connection can be used again.
+    pub drop! := (&mut self) {
+        Some(found) := replace(&mut self.wire, None) else => return
+        mut held := { found }
+        // What fails in the rest is kept as a notice; a broken wire stays marked.
+        if held.ready!(&self.sql) is Err(error) { held.unheard!(&error) }
+        self.db.give(held)
+    }
+}
+
+pub(engine) open(T, P) := (
+    db: &connection.Connection
+    sql: str
+    params: P
+) -> Result(Rows(T), errors.Error) {
+    mut held := db.checkout()?
+    started: Result((statements.Prepared, row.Plan(T)), errors.Error) = begin(
+        &mut held
+        &sql
+        &params
+    )
+    { started } is {
+        Ok((prepared, plan)) => Ok(Rows(db, Some(held), sql, prepared, plan, []))
+        Err(error) => {
+            failed: Result((), errors.Error) = db.settle(&mut held, &sql, Err(error.copy()))
+            db.give(held)
+            { failed } is { Ok(_) => Err(error), Err(why) => Err(why) }
+        }
+    }
+}
+begin(T, P) := (
+    held: &mut wire.Wire(link.Link)
+    sql: &str
+    params: &P
+) -> Result((statements.Prepared, row.Plan(T)), errors.Error) {
+    prepared := held.prepare!(sql)?
+    not prepared.gives => Err(errors.Column(
+        "the statement gives no rows: run it with `exec`"
+        sql.copy()
+    ))
+    plan: row.Plan(T) = row.plan(&prepared.columns).map_err((why) {
+        errors.Column(why, sql.copy())
+    })?
+    running := held.start!(sql, params)?
+    Ok((running, plan))
+}

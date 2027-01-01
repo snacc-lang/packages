@@ -1,0 +1,141 @@
+use std.(
+    strings
+    testing
+)
+use std.encoding.utf16
+use xml
+
+// What a stranger sends: each limit and each refusal, shown to fire.
+
+why := (text: &str, limits: xml.Limits = xml.Limits()) -> str {
+    got: Result(xml.Element, xml.Error) = xml.parse(text.copy(), limits)
+    got is { Ok(_) => "it was read", Err(error) => error.problem.str() }
+}
+told := (text: &str, limits: xml.Limits = xml.Limits()) -> str {
+    got: Result(xml.Element, xml.Error) = xml.parse(text.copy(), limits)
+    got is { Ok(root) => root.text(), Err(error) => error.problem.str() }
+}
+
+laughs := (levels: int) -> str {
+    mut out := "<!DOCTYPE a [<!ENTITY e0 \"ha\">"
+    for i in 1..levels + 1 {
+        out = "{out}<!ENTITY e{i} \"{"&e{i - 1};".repeat(10)}\">"
+    }
+    "{out}]><a>&e{levels};</a>"
+}
+
+test "nothing outside of the document is loaded" {
+    text :=
+        "<!DOCTYPE a SYSTEM \"http://example.invalid/a.dtd\" [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>"
+    why(&text) == "`&x;` is outside of the document, which is never loaded"
+    why(&text, xml.Limits(expand = 1000000)) == why(&text)
+    why("<!DOCTYPE a SYSTEM \"a.dtd\"><a>&nbsp;</a>").has("unknown entity `&nbsp;`")
+    // In an attribute too.
+    why("<!DOCTYPE a [<!ENTITY x SYSTEM \"y\">]><a b=\"&x;\"/>").has("never loaded")
+}
+test "a DTD adds nothing that was not allowed" {
+    declared := "<!DOCTYPE a [<!ENTITY e \"text\">]><a>&e;</a>"
+    why(&declared).has("allow it with `xml.Limits(expand = ..)`")
+    told(&declared, xml.Limits(expand = 100)) == "text"
+    default := "<!DOCTYPE a [<!ATTLIST a b CDATA \"c\">]><a/>"
+    why(&default).has("gives an attribute by default")
+    root: xml.Element = xml.parse(default, xml.Limits(expand = 100))?
+    root.attr("b") == Some("c")
+    why("<!DOCTYPE a [<!ATTLIST a b NMTOKEN #IMPLIED>]><a b=\" c \"/>").has("changes the spaces")
+    // A default of a type of tokens has its spaces collapsed too.
+    spaced := "<!DOCTYPE a [<!ATTLIST a b NMTOKENS ' x   y '>]><a/>"
+    tokens: xml.Element = xml.parse(spaced, xml.Limits(expand = 100))?
+    tokens.attr("b") == Some("x y")
+    // A DTD that changes nothing is read.
+    why("<!DOCTYPE a [<!ATTLIST a b CDATA #IMPLIED>]><a b=\"c\"/>") == "it was read"
+}
+test "entities that grow stop" {
+    why(&laughs(9), xml.Limits(expand = 1000000)).has("allow it with")
+    why(&laughs(30), xml.Limits(expand = 1000000)) == "nesting deeper than 16"
+    inner := "&e0;".repeat(100)
+    outer := "&e1;".repeat(100)
+    empty := "<!DOCTYPE a [<!ENTITY e0 ''><!ENTITY e1 '{inner}'>]><a>{outer}</a>"
+    why(&empty, xml.Limits(expand = 1000)).has("allow it with")
+    why("<!DOCTYPE a [<!ENTITY e \"&e;\">]><a>&e;</a>", xml.Limits(expand = 1000000))
+        == "nesting deeper than 16"
+    why("<!DOCTYPE a [<!ENTITY e \"<b/>\">]><a>&e;</a>", xml.Limits(expand = 100)).has(
+        "holds markup"
+    )
+}
+test "depth, attributes and declarations" {
+    why("<a>".repeat(129)) == "nesting deeper than 128"
+    why("{"<a>".repeat(128)}{"</a>".repeat(128)}") == "it was read"
+    mut many := "<a"
+    for i in 0..257 { many = "{many} b{i}=\"\"" }
+    why("{many}/>") == "more than 256 attributes"
+    mut spaces := ""
+    for i in 0..5 { spaces = "{spaces} xmlns:p{i}=\"u\"" }
+    why("<a{spaces}/>", xml.Limits(attributes = 5)) == "it was read"
+    why("<a{spaces}><b xmlns:q=\"u\"/></a>", xml.Limits(attributes = 5)).has(
+        "namespace declarations"
+    )
+}
+
+// The first error of a stream, read a few bytes at a time.
+streamed := (text: &str, limits: xml.Limits) -> str {
+    source := testing.input(text.copy(), chunk = 7)
+    mut events := xml.reader(&source, limits)
+    while events.next!() is Some(got) {
+        got is Err(error) => return error.problem.str()
+    }
+    "it was read"
+}
+test "what one piece of a stream may hold" {
+    small := xml.Limits(size = 100)
+    long := "x".repeat(200)
+    for text in [
+        "<a>{long}</a>"
+        "<a b=\"{long}\"/>"
+        "<a><!--{long}--></a>"
+        "<a><![CDATA[{long}]]></a>"
+        "<a>{"<![CDATA[xxxxxxxxxx]]>".repeat(20)}</a>"
+        "<!DOCTYPE a [<!--{long}-->]><a/>"
+        "<a>{long}"
+    ] {
+        streamed(&text, small) == "more than 100 bytes in one piece"
+    }
+    streamed("<a>{"<b>x</b>".repeat(100)}</a>", small) == "it was read"
+    // An element that is read whole counts as one piece.
+    source := testing.input("<a>{"<b>x</b>".repeat(100)}</a>")
+    mut events := xml.reader(&source, small)
+    Some(Ok(Start(tag))) := events.next!() else => panic("a start")
+    events.element!(tag) is Err(error) and error.problem.str().has("more than 100")
+}
+
+test "encodings" {
+    text := "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a>é\xF0\x9F\x98\x80</a>"
+    for big in [True, False] {
+        bytes := utf16.print(&text, { big => .Big, .Little }).expect("UTF-8")
+        marked := str.from(&bytes)
+        // Without a mark the declaration has to name the order.
+        mut with: List(u8) = { big => [0xFE, 0xFF], [0xFF, 0xFE] }
+        with.extend!(&bytes)
+        told(&str.from(&with)) == "é\xF0\x9F\x98\x80"
+        why(&marked).has("cannot read `UTF-16`")
+        named := text.replace("UTF-16", { big => "UTF-16BE", "UTF-16LE" })
+        order := { big => utf16.Order.Big, .Little }
+        told(&str.from(&utf16.print(&named, order).expect("UTF-8"))) == "é\xF0\x9F\x98\x80"
+        _ = with.pop!()
+        why(&str.from(&with)) == "invalid UTF-16"
+    }
+    why("\xEF\xBB\xBF<a/>") == "it was read"
+    why("<?xml version=\"1.0\" encoding=\"utf-8\"?><a/>") == "it was read"
+    for other in ["ISO-8859-1", "windows-1252", "US-ASCII", "UTF-16"] {
+        why("<?xml version=\"1.0\" encoding=\"{other}\"?><a/>").has("cannot read `{other}`")
+    }
+    why("<a>\xE9</a>").has("invalid UTF-8")
+    why("<a>\x00</a>").has("U+0")
+    why("<a>&#0;</a>").has("not allowed")
+}
+test "line ends and places" {
+    told("<a>x\r\ny\rz&#13;</a>") == "x\ny\nz\r"
+    got: Result(xml.Element, xml.Error) = xml.parse("<a>\r\n  é <1/>\r\n</a>")
+    Err(error) := got else => panic("it was read")
+    (error.line, error.column) == (2, 6)
+    error.str() == "2:6: a: expected the name of an element, found `1`\n    é <1/>\n       ^"
+}

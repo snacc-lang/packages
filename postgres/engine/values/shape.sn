@@ -1,0 +1,36 @@
+pub(package, engine)
+
+use engine.values.value
+use std.big
+use std.date
+use std.encoding.record
+use std.uuid
+
+// What kind of type stands for the parameters or for a row.
+
+pub Shape(T) := (
+    // One value: everything but a tuple and a record.
+    single: bool
+    // A record whose fields have names, which is then read by them.
+    named: bool
+    // Variants without fields, such as an enum, which go by their names.
+    bare: bool
+) {
+    // The kind of `T`, worked out while compiling.
+    pub of := () -> Shape(T) {
+        mut named := False
+        mut bare := T.variants.len() > 0
+        for v in @T.variants {
+            for f in @v.fields {
+                bare = False
+                if f.name != "" { named = True }
+            }
+        }
+        mut single := T.variants.len() != 1
+        if T is Option(_) or T is List(_) or T is Rc(_) { single = True }
+        if T is date.Date or T is uuid.Uuid or T is big.Int or T is big.Decimal { single = True }
+        if T is value.Json(_) { single = True }
+        if @(T.attr() is Some(record.Text(_))) { single = True }
+        Shape(single, named, bare)
+    }
+}

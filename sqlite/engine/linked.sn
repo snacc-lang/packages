@@ -1,0 +1,242 @@
+pub(package, engine)
+
+use engine.handles
+use std.c
+use std.process
+
+// The functions of the SQLite that the system has, and what only C needs to know of them.
+
+// Linux has it as a package, macOS has it, and Windows has had its own build since Windows 10.
+file := {
+    process.system == "windows" => "winsqlite3.dll"
+    process.system == "macos" => "/usr/lib/libsqlite3.dylib"
+    "libsqlite3.so.0"
+}
+sqlite := c.Library(file)
+
+// What a function of SQL is called with, and what ends an aggregate.
+pub(engine) Call := (handles.Context, i32, c.Pointer(handles.Cell)) -> ()
+pub(engine) Finish := (handles.Context) -> ()
+// What is asked before each act of a statement that is prepared.
+pub(engine) Judge := (
+    c.Pointer(u8)
+    i32
+    c.Pointer(u8)
+    c.Pointer(u8)
+    c.Pointer(u8)
+    c.Pointer(u8)
+) -> i32
+
+// A connection: made, ended, set up and locked.
+@sqlite.named("sqlite3_open_v2")
+pub(engine) open: (file: c.Pointer(u8), out: c.Pointer(handles.Conn), flags: i32, vfs: int) -> i32
+@sqlite.named("sqlite3_close_v2")
+pub(engine) close: (db: handles.Conn) -> i32
+@sqlite.named("sqlite3_busy_timeout")
+pub(engine) busy_timeout: (db: handles.Conn, ms: i32) -> i32
+@sqlite.named("sqlite3_db_config")
+pub(engine) configure: (db: handles.Conn, what: i32, @c.Variadic on: i32, was: int) -> i32
+@sqlite.named("sqlite3_set_authorizer")
+pub(engine) authorize: (db: handles.Conn, judge: Judge, data: int) -> i32
+@sqlite.named("sqlite3_db_mutex")
+pub(engine) mutex: (db: handles.Conn) -> handles.Lock
+@sqlite.named("sqlite3_mutex_enter")
+pub(engine) enter: (lock: handles.Lock) -> ()
+@sqlite.named("sqlite3_mutex_leave")
+pub(engine) leave: (lock: handles.Lock) -> ()
+
+// What the last call that failed says.
+@sqlite.named("sqlite3_extended_errcode")
+pub(engine) errcode: (db: handles.Conn) -> i32
+@sqlite.named("sqlite3_errmsg")
+pub(engine) errmsg: (db: handles.Conn) -> c.Pointer(u8)
+@sqlite.named("sqlite3_errstr")
+pub(engine) errstr: (code: i32) -> c.Pointer(u8)
+@sqlite.named("sqlite3_error_offset")
+pub(engine) error_offset: (db: handles.Conn) -> i32
+
+// A statement: made, run and ended.
+@sqlite.named("sqlite3_prepare_v3")
+pub(engine) prepare: (
+    db: handles.Conn
+    sql: int
+    len: i32
+    flags: u32
+    out: c.Pointer(handles.Stmt)
+    tail: c.Pointer(int)
+) -> i32
+@sqlite.named("sqlite3_step")
+pub(engine) step: (stmt: handles.Stmt) -> i32
+@sqlite.named("sqlite3_reset")
+pub(engine) reset: (stmt: handles.Stmt) -> i32
+@sqlite.named("sqlite3_clear_bindings")
+pub(engine) clear: (stmt: handles.Stmt) -> i32
+@sqlite.named("sqlite3_finalize")
+pub(engine) finalize: (stmt: handles.Stmt) -> i32
+@sqlite.named("sqlite3_sql")
+pub(engine) sql: (stmt: handles.Stmt) -> c.Pointer(u8)
+@sqlite.named("sqlite3_next_stmt")
+pub(engine) next_stmt: (db: handles.Conn, after: handles.Stmt) -> handles.Stmt
+
+// The parameters of a statement and their values.
+@sqlite.named("sqlite3_bind_parameter_count")
+pub(engine) parameters: (stmt: handles.Stmt) -> i32
+@sqlite.named("sqlite3_bind_parameter_name")
+pub(engine) parameter: (stmt: handles.Stmt, i: i32) -> c.Pointer(u8)
+@sqlite.named("sqlite3_bind_null")
+pub(engine) bind_null: (stmt: handles.Stmt, i: i32) -> i32
+@sqlite.named("sqlite3_bind_int64")
+pub(engine) bind_int: (stmt: handles.Stmt, i: i32, value: int) -> i32
+@sqlite.named("sqlite3_bind_double")
+pub(engine) bind_real: (stmt: handles.Stmt, i: i32, value: f64) -> i32
+// A destructor of -1 makes SQLite take a copy before it returns.
+@sqlite.named("sqlite3_bind_text64")
+pub(engine) bind_text: (
+    stmt: handles.Stmt
+    i: i32
+    at: int
+    len: u64
+    free: int
+    encoding: u8
+) -> i32
+@sqlite.named("sqlite3_bind_blob64")
+pub(engine) bind_blob: (stmt: handles.Stmt, i: i32, at: int, len: u64, free: int) -> i32
+@sqlite.named("sqlite3_bind_zeroblob64")
+pub(engine) bind_zeros: (stmt: handles.Stmt, i: i32, len: u64) -> i32
+
+// The columns of the row that a statement stands on.
+@sqlite.named("sqlite3_column_count")
+pub(engine) columns: (stmt: handles.Stmt) -> i32
+@sqlite.named("sqlite3_column_name")
+pub(engine) column: (stmt: handles.Stmt, i: i32) -> c.Pointer(u8)
+@sqlite.named("sqlite3_column_type")
+pub(engine) column_type: (stmt: handles.Stmt, i: i32) -> i32
+@sqlite.named("sqlite3_column_int64")
+pub(engine) column_int: (stmt: handles.Stmt, i: i32) -> int
+@sqlite.named("sqlite3_column_double")
+pub(engine) column_real: (stmt: handles.Stmt, i: i32) -> f64
+@sqlite.named("sqlite3_column_text")
+pub(engine) column_text: (stmt: handles.Stmt, i: i32) -> int
+@sqlite.named("sqlite3_column_blob")
+pub(engine) column_blob: (stmt: handles.Stmt, i: i32) -> int
+@sqlite.named("sqlite3_column_bytes")
+pub(engine) column_bytes: (stmt: handles.Stmt, i: i32) -> i32
+
+// What happened on a connection.
+@sqlite.named("sqlite3_changes64")
+pub(engine) changes: (db: handles.Conn) -> int
+@sqlite.named("sqlite3_last_insert_rowid")
+pub(engine) last_id: (db: handles.Conn) -> int
+@sqlite.named("sqlite3_get_autocommit")
+pub(engine) autocommit: (db: handles.Conn) -> i32
+
+// A blob in pieces.
+@sqlite.named("sqlite3_blob_open")
+pub(engine) blob_open: (
+    db: handles.Conn
+    schema: c.Pointer(u8)
+    table: c.Pointer(u8)
+    column: c.Pointer(u8)
+    row: int
+    write: i32
+    out: c.Pointer(handles.Piece)
+) -> i32
+@sqlite.named("sqlite3_blob_reopen")
+pub(engine) blob_reopen: (blob: handles.Piece, row: int) -> i32
+@sqlite.named("sqlite3_blob_bytes")
+pub(engine) blob_bytes: (blob: handles.Piece) -> i32
+@sqlite.named("sqlite3_blob_read")
+pub(engine) blob_read: (blob: handles.Piece, into: int, len: i32, at: i32) -> i32
+@sqlite.named("sqlite3_blob_write")
+pub(engine) blob_write: (blob: handles.Piece, from: int, len: i32, at: i32) -> i32
+@sqlite.named("sqlite3_blob_close")
+pub(engine) blob_close: (blob: handles.Piece) -> i32
+
+// A copy of a database, page by page.
+@sqlite.named("sqlite3_backup_init")
+pub(engine) backup_init: (
+    to: handles.Conn
+    into: c.Pointer(u8)
+    from: handles.Conn
+    of: c.Pointer(u8)
+) -> handles.Copy
+@sqlite.named("sqlite3_backup_step")
+pub(engine) backup_step: (copy: handles.Copy, pages: i32) -> i32
+@sqlite.named("sqlite3_backup_remaining")
+pub(engine) backup_remaining: (copy: handles.Copy) -> i32
+@sqlite.named("sqlite3_backup_pagecount")
+pub(engine) backup_pages: (copy: handles.Copy) -> i32
+@sqlite.named("sqlite3_backup_finish")
+pub(engine) backup_finish: (copy: handles.Copy) -> i32
+
+// Functions of SQL, their arguments and what they give.
+@sqlite.named("sqlite3_create_function_v2")
+pub(engine) define_scalar: (
+    db: handles.Conn
+    name: c.Pointer(u8)
+    args: i32
+    flags: i32
+    data: int
+    call: Call
+    step: int
+    finish: int
+    free: int
+) -> i32
+@sqlite.named("sqlite3_create_function_v2")
+pub(engine) define_aggregate: (
+    db: handles.Conn
+    name: c.Pointer(u8)
+    args: i32
+    flags: i32
+    data: int
+    call: int
+    step: Call
+    finish: Finish
+    free: int
+) -> i32
+@sqlite.named("sqlite3_user_data")
+pub(engine) user_data: (context: handles.Context) -> int
+@sqlite.named("sqlite3_aggregate_context")
+pub(engine) aggregate_memory: (context: handles.Context, size: i32) -> int
+@sqlite.named("sqlite3_value_type")
+pub(engine) value_type: (value: handles.Cell) -> i32
+@sqlite.named("sqlite3_value_int64")
+pub(engine) value_int: (value: handles.Cell) -> int
+@sqlite.named("sqlite3_value_double")
+pub(engine) value_real: (value: handles.Cell) -> f64
+@sqlite.named("sqlite3_value_text")
+pub(engine) value_text: (value: handles.Cell) -> int
+@sqlite.named("sqlite3_value_blob")
+pub(engine) value_blob: (value: handles.Cell) -> int
+@sqlite.named("sqlite3_value_bytes")
+pub(engine) value_bytes: (value: handles.Cell) -> i32
+@sqlite.named("sqlite3_result_null")
+pub(engine) result_null: (context: handles.Context) -> ()
+@sqlite.named("sqlite3_result_int64")
+pub(engine) result_int: (context: handles.Context, value: int) -> ()
+@sqlite.named("sqlite3_result_double")
+pub(engine) result_real: (context: handles.Context, value: f64) -> ()
+@sqlite.named("sqlite3_result_text64")
+pub(engine) result_text: (
+    context: handles.Context
+    at: int
+    len: u64
+    free: int
+    encoding: u8
+) -> ()
+@sqlite.named("sqlite3_result_blob64")
+pub(engine) result_blob: (context: handles.Context, at: int, len: u64, free: int) -> ()
+@sqlite.named("sqlite3_result_zeroblob64")
+pub(engine) result_zeros: (context: handles.Context, len: u64) -> i32
+@sqlite.named("sqlite3_result_error")
+pub(engine) result_error: (context: handles.Context, message: int, len: i32) -> ()
+
+// How many bytes SQLite has, and which SQLite it is.
+@sqlite.named("sqlite3_memory_used")
+pub(engine) memory_used: () -> int
+@sqlite.named("sqlite3_libversion_number")
+pub(engine) version_number: () -> i32
+@sqlite.named("sqlite3_stmt_busy")
+pub(engine) stmt_busy: (stmt: handles.Stmt) -> i32
+@sqlite.named("sqlite3_total_changes64")
+pub(engine) total_changes: (db: handles.Conn) -> int

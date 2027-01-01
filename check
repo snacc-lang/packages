@@ -7,12 +7,18 @@ snacc=${SNACC:-snacc}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The blocks of a README are examples: each has to check, and one marked `test` has to pass.
+# The blocks of a README are examples: each has to check, and one marked `test` has to pass. They
+# stand where the tests of the package do, and use it as those do.
 examples() {
-    mkdir "$work/$1"
-    cp -r "$1" "$work/$1/package"
-    printf 'use std.package\n\nuses := [package.Dir("package")]\n' > "$work/$1/package.sn"
-    awk -v dir="$work/$1" '
+    cp -r "$1" "$work/$1"
+    shown="$work/$1/shown"
+    mkdir "$shown"
+    if [ -f "$1/tests/package.sn" ]; then
+        cp "$1/tests/package.sn" "$shown/"
+    else
+        printf 'use std.package\n\nuses := [package.Dir("..")]\n' > "$shown/package.sn"
+    fi
+    awk -v dir="$shown" '
         /^```/ {
             if (open) { open = 0; file = ""; next }
             open = 1
@@ -23,11 +29,33 @@ examples() {
         }
         file != "" { print > file }
     ' "$1/README.md"
-    for file in "$work/$1"/shown*.sn "$work/$1"/tried*.sn; do
+    for file in "$shown"/shown*.sn "$shown"/tried*.sn; do
         case $file in
         *'*.sn') continue ;;
-        */shown*) "$snacc" check --errors "$file" ;;
-        */tried*) "$snacc" test "$file" ;;
+        "$shown"/shown*) "$snacc" check --errors "$file" ;;
+        "$shown"/tried*) "$snacc" test "$file" ;;
+        esac
+    done
+}
+
+# What a package must not let anybody write: `tests/refused/*.sn`, whose first line has the words.
+refused() {
+    for file in "$1"/tests/refused/*.sn; do
+        case $file in
+        *'*.sn' | */package.sn) continue ;;
+        esac
+        words=$(sed -n '1s|^// ||p' "$file")
+        if said=$("$snacc" check "$file" 2>&1); then
+            echo "$file: nothing is refused"
+            exit 1
+        fi
+        case $said in
+        *"$words"*) ;;
+        *)
+            echo "$file: it has to say: $words"
+            echo "$said"
+            exit 1
+            ;;
         esac
     done
 }
@@ -39,11 +67,12 @@ for name; do
     echo "== $name"
     cmp LICENSE "$name/LICENSE"
     test -f "$name/README.md"
+    # It runs the tests too.
     (cd "$name" && "$snacc" package check)
     "$snacc" format --check "$name"
     "$snacc" check "$name"
-    "$snacc" test "$name"
     examples "$name"
+    refused "$name"
     for file in "$name"/tests/*.sn; do
         case $file in
         *'*.sn' | */package.sn) continue ;;
@@ -51,6 +80,12 @@ for name; do
         "$snacc" check "$file"
         "$snacc" test "$file"
     done
+    # What no `test` can do, since it needs files or a server.
+    if [ -f "$name/tests/server.sh" ]; then
+        sh "$name/tests/server.sh" "$snacc" run "$name/tests"
+    elif [ -f "$name/tests/main.sn" ]; then
+        "$snacc" run --guard "$name/tests"
+    fi
     # Where a test has a secret, it may not show.
     for file in "$name/package.sn" "$name"/tests/*.sn; do
         if grep -qs 'testing\.secret(' "$file"; then

@@ -1,0 +1,55 @@
+use sqlite
+use std.fs
+use std.strings
+use std.tasks
+use std.time
+
+// Several connections to one file, and several tasks at one connection.
+
+// Two connections to one file.
+pub locks := (dir: &fs.Dir) -> Result(str) {
+    first := sqlite.open(dir, "l.db")?
+    first.run("create table t(x)")?
+    second := sqlite.open(dir, "l.db", sqlite.Options(wait = 20 * time.millisecond))?
+    mut out: List(str) = []
+    mut held := first.begin()?
+    _ = first.exec("insert into t values(1)")?
+    out.push!({ second.begin() is Err(why) => "busy {why.is_busy()}", "began" })
+    // A reader goes on while a writer has not committed.
+    n: int = second.one("select count(*) from t")?
+    out.push!(n.str())
+    held.commit!()?
+    after: int = second.one("select count(*) from t")?
+    out.push!(after.str())
+    Ok(out.join("; "))
+}
+// Tasks with a connection each, and tasks that share one.
+pub tasked := (all: &tasks.Tasks, dir: &fs.Dir) -> Result(str) {
+    shared := sqlite.open(dir, "s.db", sqlite.Options(wal = True))?
+    shared.run("create table t(who, n)")?
+    workers := [0, 1, 2, 3, 4, 5, 6, 7]
+    // Each with a connection of its own, which waits for the others.
+    for done in all.over(&workers, 8, (who) -> Result((), sqlite.Error) {
+        db := sqlite.open(dir, "s.db")?
+        for n in 0..25 {
+            mut tx := db.begin()?
+            _ = db.exec("insert into t values(?, ?)", (who, n))?
+            tx.commit!()?
+        }
+        Ok(())
+    }) {
+        done?
+    }
+    // All at one connection: each call is whole.
+    for done in all.over(&workers, 8, (who) -> Result((), sqlite.Error) {
+        for n in 25..50 {
+            if shared.exec("insert into t values(?, ?)", (who, n))? != 1 { panic("not one row") }
+        }
+        Ok(())
+    }) {
+        done?
+    }
+    both: (int, int) = shared.one("select count(*), count(distinct who * 100 + n) from t")?
+    (rows, kinds) := both
+    Ok("{rows} {kinds}")
+}

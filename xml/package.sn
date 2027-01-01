@@ -1,0 +1,228 @@
+use errors
+use events
+use name
+use printer
+use records.plan
+use records.read
+use std.encoding.record
+use std.io
+use std.package
+use std.strings
+use stream
+use tree
+
+// XML 1.0 with namespaces: events from a stream, a tree, and records by their types.
+
+about := package.About("snacc/xml", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// The name of an element, an attribute or a variant, as in every format.
+pub Key := record.Key
+// `@xml.Ignored` in front of a type leaves unknown attributes, elements and text alone.
+pub Unknown := record.Unknown
+// The namespace of a type or a field.
+pub Ns := plan.Ns
+// `@xml.Attr`, `@xml.Content` and `@xml.Choice`: where a field stands.
+pub Place := plan.Place
+
+pub Name := name.Name
+pub Attribute := name.Attribute
+pub Declaration := name.Declaration
+pub Tag := name.Tag
+pub Spot := name.Spot
+pub xml_space := name.xml_space
+
+pub Element := tree.Element
+pub Node := tree.Node
+pub Document := tree.Document
+
+pub Reader := events.Reader
+pub Event := events.Event
+pub Limits := events.Limits
+pub Writer := stream.Writer
+
+pub Problem := errors.Problem
+pub Error := errors.Error
+pub PrintError := errors.PrintError
+pub WriteError := stream.WriteError
+
+// The events of a stream, one by one.
+pub reader(R: io.Reader) := (from: &R, limits: Limits = Limits()) -> Reader(R) {
+    events.of(from, limits)
+}
+// The events of a text.
+pub scan := (src: str, limits: Limits = Limits()) -> Reader(events.Nothing) {
+    events.over(src, limits)
+}
+
+// A whole document: as a `Document`, as its root `Element`, or as a record.
+pub parse(T) := (src: str, limits: Limits = Limits()) -> Result(T, Error) {
+    mut events := events.over(src, limits)
+    mut before: List(tree.Node) = []
+    mut root: Option(tree.Element) = None
+    mut after: List(tree.Node) = []
+    while events.next!() is Some(got) {
+        event := got?
+        node := { event } is {
+            Start(tag) => {
+                root = Some(events.element!(tag)?)
+                continue
+            }
+            Comment(text) => tree.Node.Comment(text)
+            Instruction(target, data) => tree.Node.Instruction(target, data)
+            Doctype(text) => tree.Node.Doctype(text)
+            End(_) => panic("the root was read whole")
+            Text(_) => panic("no text stands beside the root")
+        }
+        if root is Some(_) { after.push!(node) } else { before.push!(node) }
+    }
+    { root } is {
+        Some(element) => {
+            if T is tree.Document { return Ok(tree.Document(element, before, after)) }
+            if T is tree.Element { return Ok(element) }
+            rooted(&element).map_err((fault) { placed(src, &fault) })
+        }
+        None => panic("a document without a root is refused")
+    }
+}
+// A record whose element is the root, which has to be named as the type says.
+rooted(T) := (root: &tree.Element) -> Result(T, read.Fault) {
+    none: Option(T) = None
+    space := plan.own_space(&none).or("")
+    if @(T.variants.len() > 1) {
+        if root.name.ns != space {
+            return Err(read.Fault(
+                root.at.copy()
+                ""
+                errors.Problem.Expected("the namespace `{space}`", "`{root.name.ns}`")
+            ))
+        }
+    } else {
+        called := plan.root_name(&none)
+        if not root.name.matches(&called, &space) {
+            where := { space == "" => "", " of the namespace `{space}`" }
+            return Err(read.Fault(
+                root.at.copy()
+                ""
+                errors.Problem.Expected("`<{called}>`{where}", "`<{root.name}>`")
+            ))
+        }
+    }
+    read.value(root).map_err((wrong) {
+        read.Fault(
+            wrong.at.copy()
+            errors.joined(&root.name.str(), &wrong.path)
+            wrong.problem.copy()
+        )
+    })
+}
+// A fault of an element as an error, with its line where the text is at hand.
+placed := (src: &str, fault: &read.Fault) -> Error {
+    line := src.split("\n").get(fault.at.line - 1).map((one) { one.trim_end("\r") }).or("")
+    mark := fault.at.column - 1
+    mut excerpt := ""
+    mut shift := 0
+    // A long line is shown around the place.
+    if line.count_chars() > 100 and mark > 60 { shift = mark - 60 }
+    chars := line.chars()
+    mut out: List(u8) = []
+    for i in shift..chars.len() {
+        if i - shift == 100 { break }
+        out.push_str!({ chars[i] == "\t" or chars[i].control_len(0) > 0 => " ", chars[i] })
+    }
+    excerpt = str.from(&out)
+    Error(
+        fault.at.line
+        fault.at.column
+        fault.path.copy()
+        fault.problem.copy()
+        excerpt
+        mark - shift
+    )
+}
+// A record out of an element that was read or built. Its name is not looked at.
+pub from(T) := (element: &Element) -> Result(T, Error) {
+    read.value(element).map_err((fault) {
+        Error(fault.at.line, fault.at.column, fault.path.copy(), fault.problem.copy())
+    })
+}
+
+// A `Document`, an `Element` or a record as text, compact or with `indent` spaces a level.
+pub print(T) := (value: &T, indent: int = 0) -> Result(str, PrintError) {
+    styled(value, printer.Style(indent = indent))
+}
+// The canonical form of a document, Canonical XML 1.0, with or without its comments. Two documents
+// that differ only in how they are written have the same bytes.
+pub canonical(T) := (value: &T, comments: bool = False) -> Result(str, PrintError) {
+    styled(value, printer.Style(canonical = True, comments = comments))
+}
+styled(T) := (value: &T, style: printer.Style) -> Result(str, PrintError) {
+    mut to := printer.Printer(style)
+    stream.put(&mut to, value)?
+    to.finish()?
+    Ok(str.from(&to.out))
+}
+// Writes a document to a stream piece by piece.
+pub writer(W: io.Writer) := (to: &W, indent: int = 0) -> Writer(W) { stream.of(to, indent) }
+
+why(T) := (got: Result(T, Error)) -> str {
+    got is { Ok(_) => "it was read", Err(error) => error.str() }
+}
+said := (got: Result(str, PrintError)) -> str {
+    got is { Ok(text) => text, Err(error) => error.str() }
+}
+again := (src: str) -> str {
+    got: Result(Document, Error) = parse(src)
+    got is { Ok(document) => said(print(&document)), Err(error) => error.str() }
+}
+@Key("feed")
+@Ns("urn:atom")
+Feed := (
+    title: str
+    @Place.Attr version: int = 1
+    @Key("entry") entries: List(Entry)
+    updated: Option(str)
+)
+Entry := (
+    @Place.Attr @Key("id") @Ns(xml_space) id: Option(str)
+    title: str
+    @Key("link") links: List(Link)
+)
+Link := (@Place.Attr href: str, @Place.Content text: str = "")
+Shape := Circle(@Place.Attr r: f64) | Rect(@Place.Attr w: int, @Place.Attr h: int) | Br
+Drawing := (@Place.Choice shapes: List(Shape))
+
+test "a document and back" {
+    text :=
+        "<?xml version=\"1.0\"?><!-- a --><r xmlns=\"u\" xmlns:p=\"v\" a=\"1&amp;2\" p:b=\"\t\"><p:c/>t&#x41;<![CDATA[<x>]]></r><?pi d?>"
+    again(
+        text
+    ) == "<!-- a --><r xmlns=\"u\" xmlns:p=\"v\" a=\"1&amp;2\" p:b=\" \"><p:c/>tA&lt;x&gt;</r><?pi d?>"
+}
+test "records" {
+    feed: Feed = parse(
+        "<feed xmlns=\"urn:atom\" version=\"2\">\n <title>T</title>\n <entry><title>a</title><link href=\"h\">x</link></entry>\n</feed>"
+    )?
+    feed == Feed("T", 2, [Entry(None, "a", [Link("h", "x")])], None)
+    text := print(&feed)?
+    text == "<feed xmlns=\"urn:atom\" version=\"2\"><title>T</title><entry><title>a</title><link href=\"h\">x</link></entry></feed>"
+    back: Feed = parse(&text)?
+    back == feed
+}
+test "choice" {
+    drawing := Drawing([Circle(1.5), Br, Rect(1, 2)])
+    text := print(&drawing)?
+    text == "<Drawing><Circle r=\"1.5\"/><Br/><Rect w=\"1\" h=\"2\"/></Drawing>"
+    back: Drawing = parse(&text)?
+    back == drawing
+}
+test "errors" {
+    got: Result(Feed, Error) =
+        parse("<feed xmlns=\"urn:atom\">\n  <title>T</title>\n  <entry>\n    <titel>a</titel>\n  </entry>\n</feed>")
+    why(
+        got
+    ) == "3:3: feed.entry[0]: missing element `<title>` of the namespace `urn:atom`\n    <entry>\n    ^"
+}
+test "broken" {
+    got: Result(Element, Error) = parse("<a>\n  <b></c>\n</a>")
+    why(got) == "2:6: a.b: `</c>` does not close `<b>`\n    <b></c>\n       ^"
+}

@@ -1,0 +1,350 @@
+use chars
+use errors
+use name
+use records.plan
+use records.scalars
+use std.encoding.record
+use std.strings
+use tree
+
+// A record out of an element. Each field takes the attributes, elements or text that it names, and
+// what nobody took is an error, unless the type is marked with `Unknown`.
+
+// What is wrong with an element, where it was read, and the elements that lead there.
+pub Fault := (at: name.Spot, path: str, problem: errors.Problem)
+
+fault := (of: &tree.Element, problem: errors.Problem) -> Fault { Fault(of.at, "", problem) }
+under := (step: &str, inner: &Fault) -> Fault {
+    Fault(inner.at.copy(), errors.joined(step, &inner.path), inner.problem.copy())
+}
+
+// Which attributes and elements of one element a field took.
+Taken := (attributes: List(bool), nodes: List(bool), text: bool = False)
+
+// `skips`: what the element has and the type does not name is left alone.
+pub value(T) := (of: &tree.Element, skips: bool = False) -> Result(T, Fault) {
+    T is tree.Element => Ok(of.copy())
+    T is Option(I) => Ok(Some(value(of, skips)?))
+    if T is List(I) { @panic("a list is the field of a record: it has no element of its own") }
+    @{ none: Option(T) = None, plan.is_scalar(&none) } => alone(of, skips)
+    compound(of, skips)
+}
+// An element that holds one value.
+alone(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
+    if of.attributes.len() > 0 and not skips {
+        called := chars.shown(&of.attributes[0].name.str())
+        return Err(fault(
+            of
+            errors.Problem.Unexpected(
+                "attribute `{called}`: a record with `Content` reads it"
+            )
+        ))
+    }
+    mut text: List(u8) = []
+    for node in &of.nodes {
+        node is {
+            Text(piece) => text.push_str!(&piece)
+            Element(child) => return Err(
+                fault(&child, errors.Problem.Unexpected("element `<{child.name}>` in a value"))
+            )
+            _ => ()
+        }
+    }
+    scalars.parse(&str.from(&text)).map_err((problem) { fault(of, problem) })
+}
+// A record, or one of several variants by the name of the element.
+compound(T) := (of: &tree.Element, skips: bool) -> Result(T, Fault) {
+    if @(T.variants.len() == 0) { @panic("{T.name} has no XML form") }
+    _ = @{ none: Option(T) = None, plan.checked(&none) }
+    several := @(T.variants.len() > 1)
+    for v in @T.variants {
+        if @v.sealed { @panic("{T.name} has private fields") }
+        written := @record.name(v.attr(), v.name)
+        if several and of.name.local != written { continue }
+        omits := @(T.attr() is Some(record.Ignored) or v.attr() is Some(record.Ignored))
+        if @(v.fields.len() == 0) {
+            if not skips { nothing(of)? }
+            return Ok(v.new(for _ in @v.fields { value(of)? }))
+        }
+        mut taken := Taken(
+            List.repeat(False, of.attributes.len())
+            List.repeat(False, of.nodes.len())
+        )
+        out := v.new(for f in @v.fields {
+            if @(f.name == "" and v.fields.len() > 1) {
+                @panic("{T.name} has several fields without names")
+            }
+            key := @record.name(f.attr(), f.name)
+            marked: Option(plan.Ns) = @f.attr()
+            ignoring := @(T.attr() is Some(record.Ignored) or v.attr() is Some(record.Ignored))
+            got := {
+                // One field without a name holds all of the element.
+                @(f.name == "") => whole(of, &mut taken, skips)
+                @(f.attr() is Some(plan.Place.Attr)) =>
+                    attribute(of, &mut taken, &key, marked, f.default())
+                @(f.attr() is Some(plan.Place.Content)) => content(of, &mut taken, f.default())
+                @(f.attr() is Some(plan.Place.Choice)) =>
+                    choice(of, &mut taken, marked, f.default(), ignoring)
+                field(of, &mut taken, &key, marked, f.default(), ignoring)
+            }
+            got?
+        })
+        if not omits and not skips { leftovers(of, &taken)? }
+        return Ok(out)
+    }
+    names: &record.Tags(T) = &@record.Tags.new()
+    Err(fault(
+        of
+        errors.Problem.Expected(
+            "one of {names.names.join(", ")}"
+            "`<{chars.shown(&of.name.str())}>`"
+        )
+    ))
+}
+whole(F) := (of: &tree.Element, taken: &mut Taken, skips: bool) -> Result(F, Fault) {
+    taken.attributes = List.repeat(True, of.attributes.len())
+    taken.nodes = List.repeat(True, of.nodes.len())
+    taken.text = True
+    value(of, skips)
+}
+// An element of a variant without fields says nothing.
+nothing := (of: &tree.Element) -> Result((), Fault) {
+    taken := Taken(List.repeat(False, of.attributes.len()), List.repeat(False, of.nodes.len()))
+    leftovers(of, &taken)
+}
+leftovers := (of: &tree.Element, taken: &Taken) -> Result((), Fault) {
+    for i in 0..of.attributes.len() {
+        if not taken.attributes[i] {
+            called := chars.shown(&of.attributes[i].name.str())
+            return Err(fault(of, errors.Problem.Unexpected("attribute `{called}`")))
+        }
+    }
+    for i in 0..of.nodes.len() {
+        if taken.nodes[i] { continue }
+        of.nodes[i] is {
+            Element(child) => return Err(fault(
+                &child
+                errors.Problem.Unexpected(
+                    "element `<{chars.shown(&child.name.str())}>`"
+                )
+            ))
+            Text(text) => if not taken.text and text.trim(" \t\n\r") != "" {
+                return Err(fault(of, errors.Problem.Unexpected("text `{chars.shown(&text)}`")))
+            }
+            _ => ()
+        }
+    }
+    Ok(())
+}
+
+field(F) := (
+    of: &tree.Element
+    taken: &mut Taken
+    key: &str
+    marked: Option(plan.Ns)
+    own: Option(F)
+    skips: bool
+) -> Result(F, Fault) {
+    none: Option(F) = None
+    space := plan.element_space(marked, plan.inner_space(&none), &of.name.ns)
+    if F is List(I) {
+        if @{ inner: Option(I) = None, not skips_variants(&inner) } {
+            @panic("a list of {I.name} needs `@xml.Choice`")
+        }
+        mut out: List(I) = []
+        for i in 0..of.nodes.len() {
+            of.nodes[i] is {
+                Element(child) and child.name.matches(key, &space) => {
+                    taken.nodes[i] = True
+                    got: Result(I, Fault) = value(&child, skips)
+                    { got } is {
+                        Ok(one) => out.push!(one)
+                        Err(wrong) => return Err(under("{key}[{out.len()}]", &wrong))
+                    }
+                }
+                _ => ()
+            }
+        }
+        if out.len() == 0 and own is Some(default) { return Ok(default.copy()) }
+        return Ok(out)
+    }
+    if F is Option(I) {
+        if @{ inner: Option(I) = None, not skips_variants(&inner) } {
+            @panic("{I.name} needs `@xml.Choice`")
+        }
+    } else {
+        if @{ field: Option(F) = None, not skips_variants(&field) } {
+            @panic("{F.name} needs `@xml.Choice`")
+        }
+    }
+    mut at: Option(int) = None
+    for i in 0..of.nodes.len() {
+        of.nodes[i] is {
+            Element(child) and child.name.matches(key, &space) => {
+                if at is Some(_) {
+                    return Err(fault(&child, errors.Problem.Duplicate("<{child.name}>")))
+                }
+                at = Some(i)
+            }
+            _ => ()
+        }
+    }
+    Some(found) := at else => {
+        record.default(own) is Some(default) => return Ok(default)
+        return Err(fault(of, errors.Problem.Missing(lacking(of, key, &space))))
+    }
+    taken.nodes[found] = True
+    of.nodes[found] is {
+        Element(child) => value(&child, skips).map_err((wrong) { under(key, &wrong) })
+        _ => panic("an element was found here")
+    }
+}
+// Whether a type can be read by the name of a field: no variants that hold fields.
+skips_variants(T) := (of: &Option(T)) -> bool {
+    T is tree.Element => True
+    T.variants.len() < 2 => True
+    plan.is_scalar(of)
+}
+// What says that an element is missing, and that one of its name stands in another namespace.
+lacking := (of: &tree.Element, key: &str, space: &str) -> str {
+    mut there := ""
+    for node in &of.nodes {
+        node is {
+            Element(child) and child.name.local == key => there = child.name.ns.copy()
+            _ => ()
+        }
+    }
+    there == "" and space == "" => "element `<{key}>`"
+    there == "" => "element `<{key}>` of the namespace `{chars.shown(space)}`"
+    "element `<{key}>` of the namespace `{chars.shown(space)}`: the one here is of `{chars.shown(&there)}`"
+}
+
+attribute(F) := (
+    of: &tree.Element
+    taken: &mut Taken
+    key: &str
+    marked: Option(plan.Ns)
+    own: Option(F)
+) -> Result(F, Fault) {
+    space := plan.attribute_space(marked)
+    mut found: Option(int) = None
+    for i in 0..of.attributes.len() {
+        if of.attributes[i].name.matches(key, &space) { found = Some(i) }
+    }
+    Some(at) := found else => {
+        record.default(own) is Some(default) => return Ok(default)
+        return Err(fault(of, errors.Problem.Missing("attribute `{key}`")))
+    }
+    taken.attributes[at] = True
+    got: Result(F, Fault) = single(of, &of.attributes[at].value)
+    got.map_err((wrong) { under("@{key}", &wrong) })
+}
+// The text of the element itself, without that of the elements in it.
+content(F) := (of: &tree.Element, taken: &mut Taken, own: Option(F)) -> Result(F, Fault) {
+    taken.text = True
+    mut text: List(u8) = []
+    for node in &of.nodes {
+        node is {
+            Text(piece) => text.push_str!(&piece)
+            _ => ()
+        }
+    }
+    F is Option(I) and text.len() == 0 => Ok(record.default(own).or(None))
+    single(of, &str.from(&text))
+}
+// A scalar, or an `Option` of one that is there.
+single(F) := (of: &tree.Element, text: &str) -> Result(F, Fault) {
+    if F is Option(I) {
+        got: Result(I, Fault) = single(of, text)
+        return { got }.map((one) { Some(one) })
+    }
+    if @{
+        none: Option(F) = None
+        not plan.is_scalar(&none)
+    } {
+        @panic("an attribute or text cannot hold {F.name}")
+    }
+    scalars.parse(text).map_err((problem) { fault(of, problem) })
+}
+
+// The elements whose names are variants of the type of the field, in order.
+choice(F) := (
+    of: &tree.Element
+    taken: &mut Taken
+    marked: Option(plan.Ns)
+    own: Option(F)
+    skips: bool
+) -> Result(F, Fault) {
+    if F is List(I) {
+        mut out: List(I) = []
+        inner: Option(I) = None
+        tags: &record.Tags(I) = &@record.Tags.new()
+        space := plan.element_space(marked, plan.own_space(&inner), &of.name.ns)
+        for i in 0..of.nodes.len() {
+            of.nodes[i] is {
+                Element(child)
+                        and not taken.nodes[i]
+                        and child.name.ns == space
+                        and tags.names.has(&child.name.local) => {
+                    taken.nodes[i] = True
+                    got: Result(I, Fault) = value(&child, skips)
+                    { got } is {
+                        Ok(one) => out.push!(one)
+                        Err(wrong) => return Err(under(&child.name.local, &wrong))
+                    }
+                }
+                _ => ()
+            }
+        }
+        if out.len() == 0 and ({ own }) is Some(default) { return Ok(default) }
+        return Ok(out)
+    }
+    if F is Option(I) {
+        inner: Option(I) = None
+        tags: &record.Tags(I) = &@record.Tags.new()
+        space := plan.element_space(marked, plan.own_space(&inner), &of.name.ns)
+        Some(found) := only(of, taken, &tags.names, &space)? else =>
+            return Ok(record.default(own).or(None))
+        got: Result(I, Fault) = named(of, found, skips)
+        return { got }.map((one) { Some(one) })
+    }
+    none: Option(F) = None
+    tags: &record.Tags(F) = &@record.Tags.new()
+    space := plan.element_space(marked, plan.own_space(&none), &of.name.ns)
+    Some(found) := only(of, taken, &tags.names, &space)? else => {
+        ({ own }) is Some(default) => return Ok(default)
+        return Err(fault(of, errors.Problem.Missing("one of {tags.names.join(", ")}")))
+    }
+    named(of, found, skips)
+}
+// The element at this place, read with its name in front of what is wrong.
+named(F) := (of: &tree.Element, at: int, skips: bool) -> Result(F, Fault) {
+    of.nodes[at] is {
+        Element(child) => value(&child, skips).map_err((wrong) { under(&child.name.local, &wrong) })
+        _ => panic("an element was found here")
+    }
+}
+only := (
+    of: &tree.Element
+    taken: &mut Taken
+    names: &List(str)
+    space: &str
+) -> Result(Option(int), Fault) {
+    mut at: Option(int) = None
+    for i in 0..of.nodes.len() {
+        of.nodes[i] is {
+            Element(child)
+                    and not taken.nodes[i]
+                    and child.name.ns == space
+                    and names.has(&child.name.local) => {
+                if at is Some(_) {
+                    return Err(fault(&child, errors.Problem.Duplicate("<{child.name}>")))
+                }
+                at = Some(i)
+            }
+            _ => ()
+        }
+    }
+    if at is Some(found) { taken.nodes[found] = True }
+    Ok(at)
+}

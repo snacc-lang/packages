@@ -1,0 +1,35 @@
+pub(package, engine)
+
+use engine.connection
+use engine.errors
+use engine.rows
+
+// A statement that was prepared. The connection keeps the last ones by their text, so this is the
+// text and the promise that it was good.
+
+pub Statement := priv (
+    db: &connection.Connection
+    sql: str
+) {
+    pub exec(P) := (&self, params: &P = &()) -> Result(int, errors.Error) {
+        self.db.exec(&self.sql, params)
+    }
+    pub all(R2, P) := (&self, params: &P = &()) -> Result(List(R2), errors.Error) {
+        self.db.all(&self.sql, params)
+    }
+    pub get(R2, P) := (&self, params: &P = &()) -> Result(Option(R2), errors.Error) {
+        self.db.get(&self.sql, params)
+    }
+    pub one(R2, P) := (&self, params: &P = &()) -> Result(R2, errors.Error) {
+        self.db.one(&self.sql, params)
+    }
+    pub rows(R2, P) := (&self, params: P = ()) -> Result(rows.Rows(R2), errors.Error) {
+        self.db.rows(self.sql, params)
+    }
+}
+pub(engine) new := (
+    db: &connection.Connection
+    sql: str
+) -> Statement {
+    Statement(db, sql)
+}

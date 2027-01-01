@@ -1,0 +1,292 @@
+pub(package, engine)
+
+use engine.binding
+use engine.copy
+use engine.errors
+use engine.execution
+use engine.limits
+use engine.options
+use engine.simple
+use engine.startup
+use engine.statements
+use engine.values.literal
+use engine.values.value
+use engine.wire
+use std.big
+use std.encoding.hex
+use std.io
+use std.lists
+use std.lru
+use std.strings
+use std.testing
+
+// The protocol against bytes that a server sent, and against servers that send anything: every
+// one ends in an error or in values, and none in a panic.
+
+// A stream that gives these bytes, in pieces, and takes whatever is written.
+Recorded := (from: testing.Input) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) { self.from.read(most) }
+    pub write := (&self, _bytes: &List(u8)) -> Result((), io.Error) { Ok(()) }
+    pub set_timeout := (&self, _read: Option(int), _write: Option(int)) -> Result((), io.Error) {
+        Ok(())
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) { Ok((None, None)) }
+}
+// A session on these bytes, which come so many at a time.
+pub(engine) wired := (bytes: &List(u8), chunk: int) -> wire.Wire(Recorded) {
+    cache: lru.Cache(str, statements.Prepared) = lru.Cache.new(4)
+    limits := limits.Limits(message = 65_536, result = 65_536, notifications = 3, notices = 3)
+    wire.Wire(Recorded(testing.input(str.from(bytes), chunk = chunk)), limits, cache)
+}
+pub(engine) login := () -> startup.Login {
+    startup.Login("trudy", Some("shop"), None, None, False, False, None, False, False, "nonce")
+}
+signing_in := () -> startup.Login {
+    mut out := login()
+    out.password = Some("secret")
+    out
+}
+pub(engine) bytes_of := (recorded: &List(str)) -> List(u8) {
+    hex.parse(&recorded.join("")).expect("hex")
+}
+
+// Recorded from PostgreSQL 18.7 on 2027-01-01: a session of a user that needs no password, the
+// preparation of a `select` with one parameter, its run, and a syntax error.
+pub(engine) greeting := [
+    "5200000008000000005300000017696e5f686f745f7374616e646279006f6666005300000019696e74656765725f6461"
+    "746574696d6573006f6e00530000001554696d655a6f6e65004574632f55544300530000001b496e74657276616c5374"
+    "796c6500706f7374677265730053000000207365617263685f7061746800222475736572222c207075626c6963005300"
+    "00001569735f737570657275736572006f66660053000000166170706c69636174696f6e5f6e616d6500005300000026"
+    "64656661756c745f7472616e73616374696f6e5f726561645f6f6e6c79006f666600530000001a736372616d5f697465"
+    "726174696f6e730034303936005300000017446174655374796c650049534f2c204d44590053000000237374616e6461"
+    "72645f636f6e666f726d696e675f737472696e6773006f6e00530000002073657373696f6e5f617574686f72697a6174"
+    "696f6e007472756479005300000019636c69656e745f656e636f64696e6700555446380053000000377365727665725f"
+    "76657273696f6e0031382e3720285562756e74752031382e372d307562756e7475302e32362e30342e31290053000000"
+    "197365727665725f656e636f64696e670055544638004b0000000c000e91714eeba4ff5a0000000549"
+]
+pub(engine) prepared_answer := [
+    "3100000004740000000a00010000001754000000600004696400000000000000000000170004ffffffff00006e616d65"
+    "0000000000000000000019ffffffffffff00007365656e00000000000000000003efffffffffffff00006f7765640000"
+    "0000000000000006a4ffffffffffff00005a0000000549"
+]
+pub(engine) run_answer := [
+    "320000000444000000490004000000040000000700000003616461000000200000000100000001000000170000000200"
+    "0000010000000400000001ffffffff0000000c0002000000000002000c1388430000000d53454c4543542031005a0000"
+    "000549"
+]
+pub(engine) refusal := [
+    "450000005d534552524f5200564552524f5200433432363031004d73796e746178206572726f72206174206f72206e65"
+    "6172202273656c65632200503100467363616e2e6c004c3132333600527363616e6e65725f79796572726f7200005a00"
+    "00000549"
+]
+
+pub(
+    engine
+) sql :=
+    "select $1::int4 as id, 'ada'::text as name, array[1,null]::int4[] as seen, 12.50::numeric as owed"
+pub(engine) Row := (id: int, name: str, seen: List(Option(int)), owed: big.Decimal)
+
+test "cut anywhere, it is an error and no more" {
+    mut all := bytes_of(&greeting)
+    all.extend!(&bytes_of(&prepared_answer))
+    all.extend!(&bytes_of(&run_answer))
+    for end in 0..all.len() {
+        mut server := wired(&all.slice(0, end), 4096)
+        if server.begin_session!(&login()) is Ok(_) {
+            rows: Result(List(Row), errors.Error) = server.all!(&sql, &7)
+            rows is Err(_)
+        }
+    }
+}
+
+// A message as a server would write it.
+message := (tag: u8, body: &str) -> List(u8) {
+    content := hex.parse(body).expect("hex")
+    size := content.len() + 4
+    mut out := [tag, 0, 0, u8(size / 256), u8(size % 256)]
+    out.extend!(&content)
+    out
+}
+said := (messages: List(List(u8)), login: &startup.Login) -> str {
+    mut all: List(u8) = []
+    for one in &messages { all.extend!(one) }
+    mut server := wired(&all, 4096)
+    server.begin_session!(login) is { Ok(_) => "in", Err(why) => why.str() }
+}
+test "what a server may not say at the start" {
+    ok := () -> List(u8) { message('R', "00000000") }
+    ready := () -> List(u8) { message('Z', "49") }
+    plain := login()
+    secret := signing_in()
+    said([ok(), ready()], &plain) == "in"
+    // Asks nothing of one who has a password, on a connection that nothing protects.
+    said([ok(), ready()], &secret).has("asked for no proof")
+    said([message('R', "00000005aabbccdd")], &secret).has("MD5")
+    said([message('R', "00000003")], &secret).has("as it is")
+    said([message('R', "00000007")], &secret).has("not known (7)")
+    said([message('R', "00000003")], &plain).has("the options have none")
+    // SCRAM that the server gives up half way, or ends without its proof.
+    offer := () -> List(u8) { message('R', "0000000a534352414d2d5348412d3235360000") }
+    said([offer(), ok()], &secret).has("begun and not continued")
+    said([offer(), message('R', "0000000c763d")], &secret).has("begun and not continued")
+    said([message('R', "0000000a58000000")], &secret).has("none of the methods")
+    said([ready()], &plain).has("none may come")
+    said([message('R', "00")], &plain).has("ends too soon")
+    said([ok(), message('D', "0000")], &plain).has("none may come")
+    said([[u8('R'), 255, 255, 255, 255]], &plain).has("are the most")
+    said([[u8('R'), 0, 0, 0, 0]], &plain).has("are the most")
+    said([message('v', "00030000")], &plain).has("version 3.0")
+    // `client_encoding` = `LATIN1`.
+    said([ok(), message('S', "636c69656e745f656e636f64696e67004c4154494e3100")], &plain).has(
+        "only UTF8"
+    )
+    said([message('E', "534641544c4c004d676f206177617900433238303030")], &plain).has("")
+}
+test "what a server may not answer to a statement" {
+    answered := (parts: List(List(u8))) -> str {
+        mut all: List(u8) = []
+        for one in &parts { all.extend!(one) }
+        mut server := wired(&all, 4096)
+        server.status = 'I'
+        rows: Result(List(int), errors.Error) = server.all!("q", &())
+        rows is { Ok(_) => "rows", Err(why) => why.str() }
+    }
+    parsed := () -> List(u8) { message('1', "") }
+    takes_none := () -> List(u8) { message('t', "0000") }
+    // One column `a` of int4.
+    described := () -> List(u8) {
+        message('T', "0001610000000000000000000017000400000000 0000".replace(" ", ""))
+    }
+    ready := () -> List(u8) { message('Z', "49") }
+    bound := () -> List(u8) { message('2', "") }
+    done := () -> List(u8) { message('C', "53454c454354203100") }
+    head := () -> List(List(u8)) { [parsed(), takes_none(), described(), ready(), bound()] }
+    then := (more: List(List(u8))) -> str {
+        mut all := head()
+        all.extend!(&more)
+        answered(all)
+    }
+    then([message('D', "00010000000400000005"), done(), ready()]) == "rows"
+    // More values than columns, a value that ends behind the row, and one of the wrong size.
+    then([message('D', "00020000000400000005"), done(), ready()]).has("2 values for 1 columns")
+    then([message('D', "00017fffffff00"), done(), ready()]).has("ends too soon")
+    then([message('D', "0001fffffffe"), done(), ready()]).has("ends too soon")
+    then([message('D', "0001000000020005"), done(), ready()]).has("column `a` is int4")
+    then([message('G', "000000")]).has("copy_in")
+    then([message('K', "00")]).has("none may come")
+    // A row description that claims more columns than it has bytes.
+    answered([parsed(), takes_none(), message('T', "ffff"), ready()]).has("ends too soon")
+    answered([message('t', "ffff"), ready()]).has("ends too soon")
+    answered([message('Z', "49"), message('Z', "49")]).has("")
+    // Ready, when nobody asked.
+    mut idle := wired(&message('Z', "49"), 4096)
+    idle.next!() is Err(_) and idle.broken is Some(_)
+}
+test "notifications are kept, and not without end" {
+    mut all: List(u8) = []
+    for _ in 0..5 { all.extend!(&message('A', "000000016300 7800".replace(" ", ""))) }
+    mut server := wired(&all, 4096)
+    server.next!() is Err(_)
+    server.lost == 2 and server.notes.len() == 3
+    server.notified_within!(None) is Err(Missed(2))
+    for _ in 0..3 {
+        server.notified_within!(None) is Ok(Some(one)) and one.channel == "c" and one.payload == "x"
+    }
+}
+
+// A stream of messages out of chosen tags and any bodies, which reaches further than any bytes.
+built := (tags: &str, chosen: &List((u8, List(u8)))) -> List(u8) {
+    mut out: List(u8) = []
+    for (pick, body) in chosen {
+        out.push!(tags[int(pick) % tags.len()])
+        size := body.len() % 60_000 + 4
+        out.extend!(&[0, 0, u8(size / 256), u8(size % 256)])
+        out.extend!(&body.slice(0, size - 4))
+    }
+    out
+}
+// Every way through a session. That it comes back is all that is asked.
+fed := (bytes: &List(u8)) -> bool {
+    mut first := wired(bytes, 4096)
+    _ = first.begin_session!(&signing_in())
+    mut rows := wired(bytes, 4096)
+    got: Result(List(value.Value), errors.Error) = rows.all!("q", &())
+    _ = got
+    mut typed := wired(bytes, 4096)
+    records: Result(List((List(Option(str)), big.Decimal)), errors.Error) = typed.all!("q", &1)
+    _ = records
+    mut changed := wired(bytes, 4096)
+    _ = changed.exec!("q", &("a", 2, True))
+    mut script := wired(bytes, 4096)
+    _ = script.simple!(&"q")
+    mut out := wired(bytes, 4096)
+    sink := testing.output(most = 100)
+    _ = out.copy_out!("q", &sink)
+    mut into := wired(bytes, 4096)
+    _ = into.copy_in!("q", &testing.input("1"))
+    mut notes := wired(bytes, 4096)
+    for _ in 0..10 { _ = notes.notified_within!(None) }
+    True
+}
+test "any messages" {
+    testing.counterexample(
+        (chosen: &List((u8, List(u8)))) { fed(&built("RKSZNAE123tTnDCIsGHdcv", chosen)) }
+        tries = 3_000
+    ) == None
+}
+test "any rows" {
+    testing.counterexample(
+        (it: &(u32, List(u8), bool)) {
+            (oid, body, many) := it
+            mut all: List(u8) = []
+            all.extend!(&message('1', ""))
+            all.extend!(&message('t', "0000"))
+            // One column, of a type out of those that are read by their bytes.
+            oids := [
+                16, 17, 20, 21, 23, 25, 700, 701, 1082, 1184, 1700, 2950, 3802, 1007, 1009, 3807
+            ]
+            mut column: List(u8) = [0, 1, 97, 0, 0, 0, 0, 0, 0, 0]
+            kind := oids[int(oid) % oids.len()]
+            column.extend!(&[0, 0, u8(kind / 256), u8(kind % 256), 0, 0, 0, 0, 0, 0, 0, 0])
+            all.extend!(&built("T", &[(0, column)]))
+            all.extend!(&message('Z', "49"))
+            all.extend!(&message('2', ""))
+            mut row: List(u8) = [0, 1]
+            size := body.len() % 1_000
+            row.extend!(&[0, 0, u8(size / 256), u8(size % 256)])
+            row.extend!(&body.slice(0, size))
+            all.extend!(&built("D", &[(0, row)]))
+            all.extend!(&message('C', "00"))
+            all.extend!(&message('Z', "49"))
+            mut server := wired(&all, 4096)
+            if many {
+                got: Result(List(List(Option(int))), errors.Error) = server.all!("q", &())
+                _ = got
+            } else {
+                got: Result(List(value.Value), errors.Error) = server.all!("q", &())
+                _ = got
+            }
+            True
+        }
+        tries = 3_000
+    ) == None
+}
+test "any text" {
+    testing.counterexample(
+        (text: &str) {
+            _ = literal.read(text)
+            _ = options.Options.parse(text)
+            _ = options.Options.parse(&"postgres://a@b/?{text}")
+            True
+        }
+        tries = 2_000
+    ) == None
+    testing.counterexample(
+        (bytes: &List(u8)) {
+            _ = binding.of(bytes)
+            _ = execution.touched(&str.from(bytes))
+            True
+        }
+        tries = 2_000
+    ) == None
+}

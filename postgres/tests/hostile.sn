@@ -1,0 +1,57 @@
+use must
+use postgres
+use std.io
+use std.net
+use std.strings
+
+// Servers that are none: what they answer to the request for TLS and to the first message.
+
+// Takes one connection, reads what comes first and says `answer`.
+serve := (door: &net.Listener, answer: &List(u8)) -> Result((), io.Error) {
+    stream := door.accept()?
+    _ = stream.read(1_000)?
+    stream.write(answer)?
+    stream.shutdown()?
+    _ = stream.read(1_000)
+    Ok(())
+}
+// What the client says of a server that answers so.
+said := (
+    sys: &System
+    client: &postgres.Client
+    answer: List(u8)
+    tls: postgres.Tls
+) -> Result(str, io.Error) {
+    door := sys.net.listen(0)?
+    to := postgres.Options(
+        "ann"
+        host = "127.0.0.1"
+        port = door.port()?
+        password = Some("x")
+        tls = tls
+    )
+    mut out := ""
+    for done in sys.tasks.over(&[True, False], 2, (server) {
+        server => serve(&door, &answer).map((_) { "" })
+        Ok(client.open(to.copy()) is { Ok(_) => "in", Err(why) => why.str() })
+    }) {
+        text := done?
+        if text != "" { out = text }
+    }
+    Ok(out)
+}
+pub all := (sys: &System, client: &postgres.Client) -> Result((), io.Error) {
+    said_to := (answer: List(u8), tls: postgres.Tls) -> Result(str, io.Error) {
+        said(sys, client, answer, tls)
+    }
+    must.that(said_to("N".bytes(), .Verified)?.has("the server has no TLS"))
+    must.that(said_to("E".bytes(), .Verified)?.has("neither yes nor no"))
+    // Bytes that somebody put in front of the encryption are not taken.
+    must.that(said_to("SR\x00\x00\x00\x08\x00\x00\x00\x00".bytes(), .Verified)?.has("TLS"))
+    must.that(said_to([], .Verified)?.has("neither"))
+    must.that(said_to([], .Off)?.has("closed"))
+    must.that(said_to("HTTP/1.1 400 Bad Request\r\n\r\n".bytes(), .Off)? != "in")
+    // Trusts whoever asks, without TLS, although there is a password.
+    must.that(said_to("R\x00\x00\x00\x08\x00\x00\x00\x00".bytes(), .Off)?.has("asked for no proof"))
+    Ok(())
+}

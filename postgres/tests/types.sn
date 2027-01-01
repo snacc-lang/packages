@@ -1,0 +1,199 @@
+use must
+use postgres
+use std.big
+use std.date
+use std.encoding.json
+use std.encoding.record
+use std.strings
+use std.uuid
+
+// Every type, there and back, and what does not fit.
+
+// The server reads the value and sends it back.
+round(T: Eq) := (db: &postgres.Connection, kind: str, value: &T) {
+    db.one("select $1::{kind}", value) is {
+        Ok(got) => {
+            same: T = got
+            if same != value { panic("{kind}: sent {value}, got {same}") }
+        }
+        Err(why) => panic("{kind}: {why}")
+    }
+}
+// What the server reads from the parameter is what it reads from this literal.
+reads(T) := (db: &postgres.Connection, kind: str, value: &T, literal: str) {
+    db.one("select $1::{kind} is not distinct from '{literal}'::{kind}", value) is {
+        Ok(got) => {
+            same: bool = got
+            if not same { panic("{kind}: {value} is not read as {literal}") }
+        }
+        Err(why) => panic("{kind}: {why}")
+    }
+}
+numbers := (db: &postgres.Connection) {
+    for n in [0, 1, -1, 32_767, -32_768] { round(db, "int2", &n) }
+    for n in [0, 2_147_483_647, -2_147_483_648] { round(db, "int4", &n) }
+    for n in [0, int.max(), int.min()] { round(db, "int8", &n) }
+    round(db, "int2", &u8(200))
+    round(db, "numeric", &u64.max())
+    round(db, "bool", &True)
+    round(db, "bool", &False)
+    for text in [
+        "0"
+        "1"
+        "-1"
+        "0.001"
+        "10000"
+        "123456789012345678901234567890.000000000000000000001"
+        "-99999999.99999999"
+        "0.00"
+    ] {
+        number := big.Decimal.parse(&text).expect("a number")
+        round(db, "numeric", &number)
+        reads(db, "numeric", &number, text.copy())
+    }
+    huge := big.Int.parse("-123456789012345678901234567890123456789").expect("a number")
+    round(db, "numeric", &huge)
+    for x in [0.0, -1.5, 1e300, 1.0 / 0.0] {
+        got: Result(f64, postgres.Error) = db.one("select $1::float8", &x)
+        must.that(got is Ok(back) and back == x)
+    }
+    one: Result(f32, postgres.Error) = db.one("select $1::float4", &f32(2.5))
+    must.that(one is Ok(back) and back == 2.5)
+    reads(db, "float4", &1.1, "1.1")
+    reads(db, "numeric", &2.5, "2.5")
+    reads(db, "float8", &7, "7")
+    whole: Result(int, postgres.Error) = db.one("select sum(n) from (values (1::int8), (2)) v(n)")
+    must.that(whole is Ok(3))
+}
+texts := (db: &postgres.Connection) {
+    for s in ["", "a", "é ü 漢 \xF0\x9F\x98\x80", "'; drop table x; --", "\\"] {
+        round(db, "text", &s)
+        round(db, "varchar", &s)
+    }
+    round(db, "text", &"x".repeat(3_000_000))
+    round(db, "bytea", &List.repeat(u8(0), 0))
+    bytes: List(u8) = [0, 1, 2, 92, 39, 255]
+    round(db, "bytea", &bytes)
+    // A text is read by the server as in a query.
+    reads(db, "interval", &"1 day 02:00", "26 hours")
+    reads(db, "int4", &"42", "42")
+    got: Result(str, postgres.Error) = db.one("select '1 day'::interval")
+    must.that(got is Ok(text) and text == "1 day")
+}
+Mood := Sad | Fine | @record.Key("very happy") Happy
+Point := (x: int, y: int)
+kinds := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    for moment in [
+        date.Date(2027, 1, 1, 13, 45, 59, 123_456_000)
+        date.Date(1969, 7, 20, 20, 17, 40)
+        date.Date(1, 1, 1)
+        date.Date(9999, 12, 31, 23, 59, 59, 999_999_000)
+    ] {
+        round(db, "timestamptz", &moment)
+        round(db, "timestamp", &moment)
+    }
+    round(db, "date", &date.Date(2024, 2, 29))
+    reads(db, "timestamptz", &date.Date(2027, 3, 4, 5, 6, 7), "2027-03-04 05:06:07+00")
+    id := uuid.Uuid.parse("0190163d-8694-739b-aea5-966c26f8ad91").expect("a uuid")
+    round(db, "uuid", &id)
+    round(db, "text", &id)
+    db.run("drop type if exists mood; create type mood as enum ('Sad', 'Fine', 'very happy')")?
+    for mood in [Mood.Sad, Mood.Happy] { round(db, "mood", &mood) }
+    round(db, "mood[]", &[Mood.Happy, Mood.Sad])
+    round(db, "text", &Mood.Happy)
+    point: postgres.Json(Point) = db.one("select $1::jsonb", &postgres.Json(Point(1, 2)))?
+    must.that(point.value == Point(1, 2))
+    again: postgres.Json(List(Point)) = db.one("select $1::json", &postgres.Json([Point(3, 4)]))?
+    must.that(again.value == [Point(3, 4)])
+    document: json.Value = json.parse("\{\"a\":[1,null,\"b\"]\}").expect("JSON")
+    round(db, "jsonb", &document)
+    text: str = db.one("select $1::jsonb", &document)?
+    must.that(text.has("\"a\""))
+    Ok(())
+}
+arrays := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    round(db, "int4[]", &[1, 2, 3])
+    round(db, "int8[]", &List.repeat(int.min(), 0))
+    round(db, "int2[]", &[Some(1), None, Some(-1)])
+    round(db, "text[]", &["", "a,b", "\"q\"", "NULL", "\\"])
+    round(db, "text[]", &[Some("x"), None])
+    round(db, "bool[]", &[True, False])
+    round(db, "bytea[]", &[[u8(1), 2], []])
+    round(db, "uuid[]", &[uuid.nil])
+    round(db, "date[]", &[date.Date(2000, 1, 1)])
+    round(db, "numeric[]", &[big.Decimal.new(12_345, 2)])
+    round(db, "varchar[]", &["v"])
+    round(db, "jsonb[]", &[json.Value.Bool(True), json.Value.Null])
+    reads(db, "int4[]", &[1, 2], "\{1,2\}")
+    some: List(int) = db.all("select n from generate_series(1, 9) n where n = any($1)", &[2, 5])?
+    must.that(some == [2, 5])
+    grid: Result(List(int), postgres.Error) = db.one("select '\{\{1,2\},\{3,4\}\}'::int4[]")
+    must.that(grid is Err(why) and why.str().has("2 dimensions"))
+    Ok(())
+}
+User := (id: int, name: str, age: Option(int), nick: str = "none")
+rows := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table person(id int primary key, name text not null, age int)")?
+    must.that(
+        db.exec("insert into person values ($1, $2, $3), (2, 'bob', null)", &(1, "ada", 36))? == 2
+    )
+    users: List(User) = db.all("select * from person order by id")?
+    must.that(users == [User(1, "ada", Some(36)), User(2, "bob", None)])
+    pairs: List((int, str)) = db.all("select id, name from person where id = $1", &2)?
+    must.that(pairs == [(2, "bob")])
+    named: Option((name: str, id: int)) = db.get("select id, name from person where id = 1")?
+    must.that(named is Some(it) and it.name == "ada" and it.id == 1)
+    nobody: Option(User) = db.get("select * from person where id = 7")?
+    must.that(nobody is None)
+    values: List(postgres.Value) = db.all("select age from person order by id")?
+    must.that(values == [postgres.Value.Int(36), postgres.Value.Null])
+    mixed: List(postgres.Value) = db.one("select array['a', null]")?
+    must.that(mixed == [postgres.Value.Text("a"), postgres.Value.Null])
+    dynamic := postgres.Args([postgres.Value.Int(1), postgres.Value.Text("ada")])
+    must.that(db.exec("update person set name = $2 where id = $1", &dynamic)? == 1)
+
+    said := (got: Result(List(User), postgres.Error)) -> str {
+        got is { Ok(_) => "taken", Err(why) => why.str() }
+    }
+    must.that(said(db.all("select id from person")).has("no column for the field `name` of User"))
+    must.that(said(db.all("select *, 1 as more from person")).has(
+        "no field of User for the column `more`"
+    ))
+    wrong: Result(List((str, int)), postgres.Error) = db.all(
+        "select name, age from person order by id"
+    )
+    must.that(
+        wrong is Err(why) and why.str().has("column `age` is int4, and is read as int: it is NULL")
+    )
+    crossed: Result(str, postgres.Error) = db.one("select age from person where id = 1")
+    must.that(
+        crossed is Err(why) and why.str().has("column `age` is int4, and is read as str: cast it")
+    )
+    narrow: Result(u8, postgres.Error) = db.one("select 300 as n")
+    must.that(narrow is Err(why) and why.str().has("300 is out of range for u8"))
+    two: Result(str, postgres.Error) = db.one("select name from person")
+    must.that(two is Err(ManyRows(_)))
+    none: Result(str, postgres.Error) = db.one("select name from person where false")
+    must.that(none is Err(NoRow(_)))
+    must.that(db.exec("select 1") is Err(Column(_, _)))
+    given: Result(List(int), postgres.Error) = db.all("delete from person where false")
+    must.that(given is Err(Column(_, _)))
+    short: Result(int, postgres.Error) = db.exec("delete from person where id = $1")
+    must.that(short is Err(why) and why.str().has("1 parameters, and 0 values are given"))
+    typed: Result(int, postgres.Error) = db.exec("delete from person where id = $1", &True)
+    must.that(typed is Err(why) and why.str().has(
+        "parameter $1: the parameter is int4, and the value is a bool"
+    ))
+    must.that(db.exec("delete from person where id = $1", &3_000_000_000) is Err(Parameter(_, _)))
+    must.that(db.exec("select \x00") is Err(_))
+    // After all of that the connection is as good as before.
+    must.that(db.one("select count(*) from person")? == 2)
+    Ok(())
+}
+pub all := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    numbers(db)
+    texts(db)
+    kinds(db)?
+    arrays(db)?
+    rows(db)
+}

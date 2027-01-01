@@ -1,0 +1,169 @@
+pub(package, engine)
+
+use engine.bytes
+use engine.database
+use engine.errors
+use engine.handles
+use engine.linked
+use engine.sample
+use engine.value
+use std.c
+use std.strings
+
+// Functions of SQL that are written here. SQLite calls one of these three with an address, and
+// behind it stands the function.
+
+// UTF8.
+text_of := 1
+
+// The functions that a `Database` was given.
+pub(engine) scalar := (db: handles.Conn, name: &str, at: int) -> Result((), errors.Error) {
+    Some(word) := c.Text.from(name) else => return Err(errors.Refused(name.copy(), "a byte 0"))
+    code := int(linked.define_scalar(
+        db
+        word.pointer()
+        -1
+        i32(text_of)
+        at
+        called
+        0
+        0
+        0
+    ))
+    code != 0 => Err(errors.of(db, &""))
+    Ok(())
+}
+pub(engine) aggregate := (db: handles.Conn, name: &str, at: int) -> Result((), errors.Error) {
+    Some(word) := c.Text.from(name) else => return Err(errors.Refused(name.copy(), "a byte 0"))
+    code := int(linked.define_aggregate(
+        db
+        word.pointer()
+        -1
+        i32(text_of)
+        at
+        0
+        stepped
+        ended
+        0
+    ))
+    code != 0 => Err(errors.of(db, &""))
+    Ok(())
+}
+
+arguments := (count: i32, all: c.Pointer(handles.Cell)) -> List(value.Value) {
+    mut out: List(value.Value) = []
+    for i in 0..int(count) {
+        cell := all.at(i).read()
+        out.push!(linked.value_type(cell) is {
+            1 => value.Int(linked.value_int(cell))
+            2 => value.Real(linked.value_real(cell))
+            3 => {
+                from := linked.value_text(cell)
+                value.Text(bytes.read(from, int(linked.value_bytes(cell))))
+            }
+            4 => {
+                from := linked.value_blob(cell)
+                value.Blob(bytes.taken(from, int(linked.value_bytes(cell))))
+            }
+            _ => value.Null
+        })
+    }
+    out
+}
+// -1 makes SQLite copy what it is handed.
+copied := -1
+empty: List(u8) = [0]
+give := (context: handles.Context, result: &Result(value.Value, str)) {
+    result is {
+        Ok(made) => made is {
+            Null => linked.result_null(context)
+            Int(n) => linked.result_int(context, n)
+            Real(x) => {
+                if x != x {
+                    fail(context, "a NaN would be stored as NULL")
+                } else {
+                    linked.result_real(context, x)
+                }
+            }
+            Text(it) => {
+                from := { it.len() == 0 => bytes.items(&empty), bytes.of(&it) }
+                linked.result_text(context, from, u64(it.len()), copied, 1)
+            }
+            Blob(it) => {
+                if it.len() == 0 {
+                    _ = linked.result_zeros(context, 0)
+                } else {
+                    linked.result_blob(context, bytes.items(&it), u64(it.len()), copied)
+                }
+            }
+        }
+        Err(why) => fail(context, why)
+    }
+}
+fail := (context: handles.Context, why: &str) {
+    linked.result_error(context, bytes.of(why), i32(why.len()))
+}
+
+called := (context: handles.Context, count: i32, all: c.Pointer(handles.Cell)) {
+    at := linked.user_data(context)
+    run: &any database.Function = raw.point(at)
+    args := arguments(count, all)
+    result := run.call(&args)
+    give(context, &result)
+}
+// What SQLite keeps for one group, all 0 at first: a word that says whether the value behind it
+// was written.
+state := (context: handles.Context) -> int {
+    probe: List(value.Value) = []
+    linked.aggregate_memory(context, i32(8 + raw.size_of(&probe)))
+}
+// The value of a group moves out, and what is put back is the next one.
+taken := (at: int) -> value.Value {
+    there: &value.Value = raw.point(at + 8)
+    raw.read(there)
+}
+stepped := (context: handles.Context, count: i32, all: c.Pointer(handles.Cell)) {
+    at := linked.user_data(context)
+    run: &any database.Aggregate = raw.point(at)
+    memory := state(context)
+    if memory == 0 { return fail(context, "no memory for an aggregate") }
+    args := arguments(count, all)
+    held := { raw.word(memory) == 0 => run.start(), taken(memory) }
+    next := run.step(held, &args) is {
+        Ok(it) => it
+        Err(why) => {
+            fail(context, &why)
+            value.Null
+        }
+    }
+    raw.write(memory + 8, next)
+    raw.put(memory, 1)
+}
+// Called once for every group, also when a step failed.
+ended := (context: handles.Context) {
+    at := linked.user_data(context)
+    run: &any database.Aggregate = raw.point(at)
+    // Size 0 asks for what is there, which is nothing for a group without rows.
+    memory := linked.aggregate_memory(context, 0)
+    held := { memory == 0 or raw.word(memory) == 0 => run.start(), taken(memory) }
+    result := run.end(held)
+    give(context, &result)
+}
+
+test "SQL calls functions that are written here" {
+    mut db := sample.people()?
+    db.add_function!("times", sample.Double(2))?
+    db.add_function!("thrice", sample.Double(3))?
+    db.add_aggregate!("joined", sample.Joined("+"))?
+    doubled: (int, int) = db.one("select times(4), thrice(times(1))")?
+    doubled == (8, 6)
+    sample.said(db.exec("select times('a')")).starts_with("one number")
+    all: str = db.one("select joined(full_name) from person")?
+    all == "ada+bob"
+    none: Option(str) = db.one("select joined(full_name) from person where 0")?
+    none is None
+    sample.said(db.exec("select joined(age) from person")).starts_with("one text")
+    // What a file brings in a view does not call them.
+    db.run("create view v as select times(1)")?
+    sample.said(db.exec("select * from v")).has("unsafe use of times()")
+}

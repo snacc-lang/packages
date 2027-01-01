@@ -1,0 +1,132 @@
+pub(package, engine)
+
+use engine.errors
+use engine.limits
+use std.strings
+use std.time
+use std.urls
+
+// Where the server is, who we are, and what is asked of the connection.
+
+// `Verified`: TLS, with a certificate for the host that the roots of the client vouch for.
+// `Off`: nothing is encrypted, and nobody is checked.
+pub Tls := Verified | Off
+// Whether the proof of the password has to hold the server's certificate.
+pub Binding := Preferred | Required
+
+pub Options := (
+    user: str
+    host: str = "localhost"
+    port: int = 5432
+    // The directory of a Unix socket, such as `/run/postgresql`, in place of `host`.
+    socket: Option(str) = None
+    password: Option(str) = None
+    // The server takes the name of the user when there is none.
+    database: Option(str) = None
+    tls: Tls = .Verified
+    binding: Binding = .Preferred
+    // Whether the server may ask for the password as it is. Only over TLS or a Unix socket.
+    cleartext: bool = False
+    // How long each wait takes at most: for a connection, and for the next part of an answer.
+    timeout: Option(int) = Some(30 * time.second)
+    application: Option(str) = None
+    limits: limits.Limits = limits.Limits()
+) {
+    // Never the password.
+    pub str := (&self) -> str {
+        place := {
+            self.socket is Some(dir) => "the socket in {dir}"
+            "{self.host}:{self.port}"
+        }
+        "{self.user} at {place}"
+    }
+    // From `postgres://user:password@host:port/database?sslmode=disable`.
+    pub parse := (address: &str) -> Result(Options, errors.Error) {
+        url := urls.parse(address).map_err((why) { errors.Config("the address: {why}") })?
+        url.scheme() != "postgres" and url.scheme() != "postgresql" =>
+            Err(errors.Config("the address has to begin with postgres://"))
+        mut out := Options("")
+        if url.user() is Some(both) {
+            (name, secret) := both.cut(":") is {
+                Some((name, secret)) => (name, Some(secret))
+                None => (both.copy(), None)
+            }
+            out.user = plain(&name)?
+            if secret is Some(text) { out.password = Some(plain(&text)?) }
+        }
+        if url.host() is Some(host) and host != "" { out.host = host }
+        if url.port() is Some(port) { out.port = port }
+        path := url.path()
+        if path.len() > 1 { out.database = Some(plain(&path.slice(1, path.len()))?) }
+        if url.query() is Some(query) {
+            for pair in query.split("&") {
+                if pair == "" { continue }
+                Some((name, value)) := pair.cut("=") else =>
+                    return Err(errors.Config("`{pair}` in the address has no value"))
+                out.take!(&plain(&name)?, plain(&value)?)?
+            }
+        }
+        out.user == "" => Err(errors.Config("the address names no user"))
+        Ok(out)
+    }
+    take! := (&mut self, name: &str, value: str) -> Result((), errors.Error) {
+        name is {
+            "user" => self.user = value
+            "password" => self.password = Some(value)
+            "dbname" => self.database = Some(value)
+            "application_name" => self.application = Some(value)
+            "host" => {
+                if value.starts_with("/") { self.socket = Some(value) } else { self.host = value }
+            }
+            "connect_timeout" => {
+                Some(seconds) := int.parse(&value) else => return Err(bad(name, &value, "seconds"))
+                if seconds < 0 or seconds > 1_000_000 { return Err(bad(name, &value, "seconds")) }
+                self.timeout = { seconds == 0 => None, Some(seconds * time.second) }
+            }
+            "sslmode" => value is {
+                "verify-full" => self.tls = .Verified
+                "disable" => self.tls = .Off
+                "require" | "prefer" | "allow" | "verify-ca" => return Err(errors.Config(
+                    "sslmode={value} connects to a server that nobody has checked: use verify-full (give the client the roots that vouch for your server) or disable"
+                ))
+                _ => return Err(bad(name, &value, "verify-full or disable"))
+            }
+            "channel_binding" => value is {
+                "require" => self.binding = .Required
+                "prefer" => self.binding = .Preferred
+                _ => return Err(bad(name, &value, "require or prefer"))
+            }
+            _ => return Err(errors.Config(
+                "`{name}` in the address is not known: user, password, dbname, host, sslmode, channel_binding, connect_timeout, application_name"
+            ))
+        }
+        Ok(())
+    }
+}
+bad := (name: &str, value: &str, wanted: str) -> errors.Error {
+    errors.Config("{name}={value}: {wanted} is wanted")
+}
+plain := (text: &str) -> Result(str, errors.Error) {
+    urls.unescape(text).ok_or(errors.Config("the address has a `%` without two hex digits"))
+}
+
+test "an address says what the fields say" {
+    one := Options.parse("postgres://ann:p%40ss@db.example:6000/shop?sslmode=disable")?
+    one.user == "ann" and one.password == Some("p@ss") and one.host == "db.example"
+    one.port == 6000 and one.database == Some("shop") and one.tls is Off
+    two := Options.parse("postgresql://bob@/?host=/run/postgresql&connect_timeout=5")?
+    two.socket == Some("/run/postgresql") and two.timeout == Some(5 * time.second)
+    two.tls is Verified and two.port == 5432 and two.password == None
+    "{one}" == "ann at db.example:6000"
+}
+test "what an address may not say" {
+    said := (address: str) -> str {
+        Options.parse(&address) is { Ok(_) => "taken", Err(why) => why.str() }
+    }
+    said("http://a@b") == "the address has to begin with postgres://"
+    said("postgres://b") == "the address names no user"
+    said("postgres://a:hunter2@b?sslmode=require").has("nobody has checked")
+    not said("postgres://a:hunter2@b?sslmode=require").has("hunter2")
+    said("postgres://a@b?colour=red").has("`colour` in the address is not known")
+    said("postgres://a@b?connect_timeout=soon").has("seconds is wanted")
+}

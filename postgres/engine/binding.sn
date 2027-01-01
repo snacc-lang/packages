@@ -1,0 +1,84 @@
+pub(package, engine)
+
+use std.crypto.sha2
+use std.encoding.hex
+use std.lists
+
+// What `tls-server-end-point` binds, RFC 5929: the hash of the server's certificate, by the hash
+// of the signature on it. `std` does not say how a certificate is signed, so its DER is read here.
+
+// None for a signature that has no such hash, such as Ed25519.
+pub of := (certificate: &List(u8)) -> Option(List(u8)) {
+    // Certificate: the signed part, then the algorithm of the signature.
+    (from, to) := inside(certificate, 0, 0x30)?
+    (_, signed_end) := inside(certificate, from, 0x30)?
+    (algorithm, algorithm_end) := inside(certificate, signed_end, 0x30)?
+    algorithm_end > to => None
+    (oid, oid_end) := inside(certificate, algorithm, 0x06)?
+    name := hex.print(&certificate.slice(oid, oid_end))
+    // RSASSA-PSS names its hash in its parameters.
+    if name == "2a864886f70d01010a" {
+        (parameters, _) := inside(certificate, oid_end, 0x30)?
+        Some((tagged, _)) := inside(certificate, parameters, 0xA0) else => return Some(
+            sha2.sha256(certificate).bytes()
+        )
+        (hash, _) := inside(certificate, tagged, 0x30)?
+        (of, of_end) := inside(certificate, hash, 0x06)?
+        return hashed(certificate, &hex.print(&certificate.slice(of, of_end)))
+    }
+    hashed(certificate, &name)
+}
+hashed := (certificate: &List(u8), name: &str) -> Option(List(u8)) {
+    // RSA and ECDSA with SHA-256, and with SHA-1 and MD5, which the RFC replaces with SHA-256.
+    name == "2a864886f70d01010b"
+        or name == "2a8648ce3d040302"
+        or name == "2a864886f70d010105"
+        or name == "2a8648ce3d0401"
+        or name == "2a864886f70d010104"
+        or name == "608648016503040201"
+        or name == "2b0e03021a" => Some(sha2.sha256(certificate).bytes())
+    name == "2a864886f70d01010c" or name == "2a8648ce3d040303" or name == "608648016503040202" =>
+        Some(sha2.sha384(certificate).bytes())
+    name == "2a864886f70d01010d" or name == "2a8648ce3d040304" or name == "608648016503040203" =>
+        Some(sha2.sha512(certificate).bytes())
+    None
+}
+// Where the content of the value at `at` begins and ends, when it has this tag.
+inside := (bytes: &List(u8), at: int, tag: u8) -> Option((int, int)) {
+    at + 2 > bytes.len() or bytes[at] != tag => None
+    mut from := at + 2
+    mut size := int(bytes[at + 1])
+    if size >= 128 {
+        count := size - 128
+        if count == 0 or count > 3 or from + count > bytes.len() { return None }
+        size = 0
+        for i in from..from + count { size = size * 256 + int(bytes[i]) }
+        from += count
+    }
+    from + size > bytes.len() => None
+    Some((from, from + size))
+}
+
+// A certificate in outline: an empty signed part, the algorithm and an empty signature.
+outline := (algorithm: str) -> List(u8) {
+    oid := hex.parse(&algorithm).expect("hex")
+    mut body: List(u8) = [0x30, 0, 0x30, u8(oid.len() + 2), 0x06, u8(oid.len())]
+    body.extend!(&oid)
+    body.extend!(&[3, 1, 0])
+    mut out: List(u8) = [0x30, u8(body.len())]
+    out.extend!(&body)
+    out
+}
+test "the hash follows the signature" {
+    for (algorithm, size) in [
+        ("2a864886f70d01010b", 32)
+        ("2a864886f70d01010c", 48)
+        ("2a8648ce3d040304", 64)
+        ("2a864886f70d010105", 32)
+    ] {
+        of(&outline(algorithm)) is Some(hash) and hash.len() == size
+    }
+    of(&outline("2b6570")) is None
+    whole := outline("2a8648ce3d040302")
+    for end in 0..whole.len() - 3 { of(&whole.slice(0, end)) is None }
+}

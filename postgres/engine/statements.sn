@@ -1,0 +1,112 @@
+pub(package, engine)
+
+use engine.errors
+use engine.values.oids
+use engine.wire
+use std.crypto.tls
+
+// Statements of the extended protocol: parsed once, kept by their text, and run with their values
+// beside them.
+
+pub Column := (name: str, oid: u32)
+// What the server knows of a statement: its name there, what it takes and what it gives.
+pub Prepared := (name: str, params: List(u32), columns: List(Column), gives: bool)
+
+// The values of one run, encoded.
+pub Bound := (formats: List(u8) = [], body: List(u8) = [], count: int = 0)
+
+wire.Wire(S: tls.Transport) {
+    // The statement of this text, from the cache or from the server.
+    pub(engine) prepare! := (&mut self, sql: &str) -> Result(Prepared, errors.Error) {
+        self.cache.get!(sql) is Some(kept) => Ok(kept.copy())
+        for i in 0..sql.len() {
+            if sql[i] == 0 { return Err(errors.Parameter("the SQL has a byte 0 at {i}", "")) }
+        }
+        for name in replace(&mut self.closing, []) {
+            self.out.begin!('C')
+            self.out.byte!('S')
+            self.out.text!(&name)
+            self.out.end!()
+        }
+        self.serial += 1
+        name := "s{self.serial}"
+        self.parse!(&name, sql, &[])
+        self.out.begin!('D')
+        self.out.byte!('S')
+        self.out.text!(&name)
+        self.out.end!()
+        self.sync!()
+        self.flush!()?
+        mut params: List(u32) = []
+        mut columns: List(Column) = []
+        mut gives := False
+        while {
+            frame := self.next!()?
+            if frame.tag == '1' or frame.tag == '3' {
+                continue
+            } else if frame.tag == 't' {
+                mut all := self.body(&frame)
+                count := all.uint16!()?
+                for _ in 0..count { params.push!(all.uint32!()?) }
+            } else if frame.tag == 'T' {
+                gives = True
+                columns = self.described!(&frame)?
+            } else if frame.tag == 'Z' {
+                break
+            } else if frame.tag == 'E' {
+                error := self.failed!(&frame, sql)
+                _ = self.ready!(sql)
+                return Err(error)
+            } else if frame.tag != 'n' {
+                return Err(self.unexpected!(frame.tag))
+            }
+        }
+        out := Prepared(name, params, columns, gives)
+        if self.cache.set!(sql.copy(), out.copy()) is Some((_, gone)) {
+            self.closing.push!(gone.name.copy())
+        }
+        Ok(out)
+    }
+    // A `RowDescription`.
+    pub(engine) described! := (
+        &mut self
+        frame: &wire.Frame
+    ) -> Result(List(Column), errors.Error) {
+        mut all := self.body(frame)
+        count := all.count!(all.uint16!()?, 19)?
+        mut out: List(Column) = []
+        for _ in 0..count {
+            name := all.text!()?
+            _ = all.take!(6)?
+            oid := all.uint32!()?
+            _ = all.take!(8)?
+            out.push!(Column(name, oid))
+        }
+        Ok(out)
+    }
+    pub(engine) parse! := (&mut self, name: &str, sql: &str, params: &List(u32)) {
+        self.out.begin!('P')
+        self.out.text!(name)
+        self.out.text!(sql)
+        self.out.int16!(params.len())
+        for oid in params { self.out.int32!(int(oid)) }
+        self.out.end!()
+    }
+    // `Bind` and `Execute` of all its rows, into the unnamed portal.
+    pub(engine) run_one! := (&mut self, statement: &str, columns: &List(Column), values: &Bound) {
+        self.out.begin!('B')
+        self.out.byte!(0)
+        self.out.text!(statement)
+        self.out.int16!(values.formats.len())
+        for format in &values.formats { self.out.int16!(int(format)) }
+        self.out.int16!(values.count)
+        self.out.raw!(&values.body)
+        self.out.int16!(columns.len())
+        for one in columns { self.out.int16!({ oids.is_binary(one.oid) => 1, 0 }) }
+        self.out.end!()
+        self.out.begin!('E')
+        self.out.byte!(0)
+        self.out.int32!(0)
+        self.out.end!()
+    }
+}

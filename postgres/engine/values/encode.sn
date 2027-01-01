@@ -1,0 +1,294 @@
+pub(package, engine)
+
+use engine.values.literal
+use engine.values.moments
+use engine.values.numeric
+use engine.values.oids
+use engine.values.shape
+use engine.values.value
+use std.big
+use std.date
+use std.encoding.binary
+use std.encoding.hex
+use std.encoding.json
+use std.encoding.record
+use std.lists
+use std.strings
+use std.uuid
+
+// A value of the program as the parameter of the type that the server takes there. The result says
+// how the bytes are written: 1 in binary, 0 as text, and None for NULL.
+
+pub put(T) := (item: &T, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    if T is Option(I) {
+        item is Some(inner) => return put(inner, oid, out)
+        return Ok(None)
+    }
+    T is Rc(I) => put(item.value(), oid, out)
+    T is value.Value => dynamic(item, oid, out)
+    if T is bool {
+        if oid == oids.boolean {
+            out.push!({ item == True => 1, 0 })
+            return Ok(Some(1))
+        }
+        return written(oid, { item == True => "t", "f" }, T.name, out)
+    }
+    if T is Integer {
+        if int.from(item) is Some(small) { return integer(small, oid, T.name, out) }
+        return big_integer(&big.Int.from_u64(u64(item)), oid, out)
+    }
+    T is Float => float(f64(item), oid, T.name, out)
+    T is str => string(item, oid, out)
+    if T is List(u8) and oid == oids.bytea {
+        out.extend!(item)
+        return Ok(Some(1))
+    }
+    if T is List(I) {
+        if @{ mut nested := False, if I is Option(List(_)) { nested = True }, nested } {
+            @panic("an array of one dimension is the most that is written")
+        }
+        return array(item, oid, out)
+    }
+    T is date.Date => moment(item, oid, out)
+    if T is uuid.Uuid {
+        if oid == oids.uuid {
+            out.extend!(&item.bytes())
+            return Ok(Some(1))
+        }
+        return written(oid, item.str(), "Uuid", out)
+    }
+    T is big.Int => big_integer(item, oid, out)
+    T is big.Decimal => decimal(item, oid, out)
+    T is json.Value => document(item, oid, out)
+    T is value.Json(I) => document(&item.value, oid, out)
+    @(T.attr() is Some(record.Text(_))) => written(oid, item.str(), T.name, out)
+    if @{
+        form: shape.Shape(T) = shape.Shape.of()
+        form.bare
+    } {
+        for v in @T.variants {
+            if v.has(item) { return written(oid, @record.name(v.attr(), v.name), T.name, out) }
+        }
+        panic("{T.name} has no variant for its own value")
+    } else {
+        @panic("{T.name} is no value of a parameter: a record goes as `postgres.Json`")
+    }
+}
+
+// A value that travels as text, which the server reads as it would in a query. Types that travel
+// in binary do not take one.
+written := (oid: u32, text: str, what: str, out: &mut List(u8)) -> Result(Option(u8), str) {
+    oids.is_binary(oid) => Err(mismatch(oid, what))
+    out.push_str!(&text)
+    Ok(Some(0))
+}
+mismatch := (oid: u32, what: str) -> str {
+    "the parameter is {oids.name(oid)}, and the value is a {what}"
+}
+// Text is the form in which a value stands in a query, so any type but bytes takes one.
+string := (text: &str, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    oid == oids.bytea => Err("the parameter is bytea: give its bytes as a List(u8)")
+    out.push_str!(text)
+    Ok(Some(0))
+}
+integer := (n: int, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8), str) {
+    range := "{n} is out of range for {oids.name(oid)}"
+    if oid == oids.int2 {
+        Some(small) := i16.from(n) else => return Err(range)
+        binary.push(out, small, binary.Big)
+    } else if oid == oids.int4 {
+        Some(small) := i32.from(n) else => return Err(range)
+        binary.push(out, small, binary.Big)
+    } else if oid == oids.int8 {
+        binary.push(out, n, binary.Big)
+    } else if oid == oids.float8 or oid == oids.float4 {
+        // The whole numbers that a float holds without loss.
+        most := { oid == oids.float4 => 16_777_216, 9_007_199_254_740_992 }
+        n > most or n < -most => return Err("{n} loses digits as {oids.name(oid)}")
+        return float(f64(n), oid, what, out)
+    } else if oid == oids.numeric {
+        return decimal(&big.Decimal.new(n), oid, out)
+    } else {
+        return written(oid, n.str(), what, out)
+    }
+    Ok(Some(1))
+}
+float := (x: f64, oid: u32, what: str, out: &mut List(u8)) -> Result(Option(u8), str) {
+    if oid == oids.float8 {
+        binary.push(out, x.bits(), binary.Big)
+    } else if oid == oids.float4 {
+        small := f32(x)
+        x.is_finite() and not f64(small).is_finite() => return Err("{x} is too large for float4")
+        binary.push(out, u32.truncate(small.bits()), binary.Big)
+    } else if oid == oids.numeric {
+        // The server reads a float written out, `NaN` and `inf` too.
+        out.push_str!(&x.str())
+        return Ok(Some(0))
+    } else {
+        return written(oid, x.str(), what, out)
+    }
+    Ok(Some(1))
+}
+moment := (at: &date.Date, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    far := "{at} is further off than {oids.name(oid)} holds"
+    if oid == oids.timestamp or oid == oids.timestamptz {
+        Some(count) := moments.micros(at) else => return Err(far)
+        binary.push(out, count, binary.Big)
+    } else if oid == oids.date {
+        not moments.is_midnight(at) => return Err("the parameter is a date, and {at} has a time")
+        Some(count) := moments.days(at) else => return Err(far)
+        Some(small) := i32.from(count) else => return Err(far)
+        binary.push(out, small, binary.Big)
+    } else {
+        return written(oid, at.str(), "Date", out)
+    }
+    Ok(Some(1))
+}
+big_integer := (n: &big.Int, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    decimal(&big.Decimal.from(n), oid, out)
+}
+decimal := (n: &big.Decimal, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    if oid == oids.numeric {
+        numeric.write(n, out)?
+        return Ok(Some(1))
+    }
+    if oid == oids.int2 or oid == oids.int4 or oid == oids.int8 {
+        whole := n.trimmed()
+        Some(small) := {
+            whole.scale() == 0 => whole.units().int()
+            None
+        } else => return Err("{n} is out of range for {oids.name(oid)}")
+        return integer(small, oid, "Decimal", out)
+    }
+    written(oid, n.str(), "Decimal", out)
+}
+document(T) := (item: &T, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    text := json.print(item).map_err((why) { "no JSON of it: {why}" })?
+    written(oid, text, "JSON document", out)
+}
+dynamic := (item: &value.Value, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    item is {
+        Null => Ok(None)
+        Bool(b) => put(&b, oid, out)
+        Int(n) => put(&n, oid, out)
+        Float(x) => put(&x, oid, out)
+        Text(s) => string(s, oid, out)
+        Bytes(b) => put(b, oid, out)
+        Numeric(n) => decimal(n, oid, out)
+        Time(t) => moment(t, oid, out)
+        Uuid(u) => put(u, oid, out)
+        Document(d) => document(d, oid, out)
+        Array(items) => array(items, oid, out)
+    }
+}
+// An array of one dimension, in binary where the type of its items is known, and else as text,
+// where every item has to be text too.
+array(T) := (items: &List(T), oid: u32, out: &mut List(u8)) -> Result(Option(u8), str) {
+    element := oids.element(oid)
+    // An array that is no known one, such as one of an enum, or no array at all.
+    if element is None {
+        oids.is_binary(oid) => return Err(mismatch(oid, "list"))
+        mut text := "\{".bytes()
+        for item in items {
+            mut one: List(u8) = []
+            put(item, oids.unknown, &mut one)? is {
+                Some(_) => literal.push(&mut text, &Some(str.from(&one)))
+                None => literal.push(&mut text, &None)
+            }
+        }
+        text.push!('}')
+        out.extend!(&text)
+        return Ok(Some(0))
+    }
+    Some(of) := element else => return Err(mismatch(oid, "list"))
+    mut body: List(u8) = []
+    mut nulls := False
+    for (i, item) in items.enumerate() {
+        start := body.len()
+        binary.push(&mut body, i32(0), binary.Big)
+        // `jsonb` has the number of its form in front.
+        if of == oids.jsonb { body.push!(1) }
+        format := put(item, of, &mut body).map_err((why) { "item {i}: {why}" })?
+        if format is None {
+            nulls = True
+            body.truncate!(start)
+            binary.push(&mut body, i32(-1), binary.Big)
+        } else {
+            format == Some(0) and oids.is_binary(of) =>
+                return Err("item {i}: it has no binary form of {oids.name(of)}")
+            binary.put(&mut body, start, u32(body.len() - start - 4), binary.Big)
+        }
+    }
+    dims: i32 = { items.len() == 0 => 0, 1 }
+    binary.push(out, dims, binary.Big)
+    binary.push(out, i32({ nulls => 1, 0 }), binary.Big)
+    binary.push(out, of, binary.Big)
+    if dims == 1 {
+        binary.push(out, i32(items.len()), binary.Big)
+        binary.push(out, i32(1), binary.Big)
+        out.extend!(&body)
+    }
+    Ok(Some(1))
+}
+
+// How a value is written for a type: the format and the bytes in hex, or why not.
+made(T) := (item: &T, oid: u32) -> str {
+    mut out: List(u8) = []
+    put(item, oid, &mut out) is {
+        Ok(Some(format)) => "{format} {hex.print(&out)}"
+        Ok(None) => "NULL"
+        Err(why) => why
+    }
+}
+Color := Red | @record.Key("sea green") Green
+test "what each type of the server takes" {
+    made(&True, oids.boolean) == "1 01"
+    made(&True, oids.text) == "0 74"
+    made(&7, oids.int2) == "1 0007"
+    made(&-7, oids.int4) == "1 fffffff9"
+    made(&7, oids.int8) == "1 0000000000000007"
+    made(&7, oids.float8) == "1 401c000000000000"
+    made(&7, oids.numeric) == "1 00010000000000000007"
+    made(&7, oids.text) == "0 37"
+    made(&2.5, oids.float4) == "1 40200000"
+    made(&2.5, oids.numeric) == "0 322e35"
+    made(&"a", oids.int4) == "0 61"
+    bytes: List(u8) = [1, 2]
+    made(&bytes, oids.bytea) == "1 0102"
+    made(&date.Date(2000, 1, 2), oids.date) == "1 00000001"
+    made(&date.Date(2000, 1, 1, second = 1), oids.timestamptz) == "1 00000000000f4240"
+    made(&uuid.nil, oids.uuid) == "1 00000000000000000000000000000000"
+    made(&big.Decimal.new(3), oids.int4) == "1 00000003"
+    made(&value.Json([1]), oids.jsonb) == "0 5b315d"
+    made(&Color.Green, oids.unknown) == "0 73656120677265656e"
+    none: Option(int) = None
+    made(&none, oids.int4) == "NULL"
+    made(&Rc(1), oids.int2) == "1 0001"
+    made(&value.Value.Null, oids.int4) == "NULL"
+    made(&value.Value.Bool(False), oids.boolean) == "1 00"
+}
+test "arrays, in binary and as text" {
+    // One dimension, with NULL, of int2, 2 items from 1.
+    made(&[Some(1), None], 1005) == "1 0000000100000001000000150000000200000001000000020001ffffffff"
+    empty: List(str) = []
+    made(&empty, 1009) == "1 000000000000000000000019"
+    made(&[value.Json(1)], 3807) == "1 000000010000000000000eda0000000100000001000000020131"
+    // An array that is not known, such as of an enum, goes as its text.
+    made(&[Color.Red, Color.Green], 99_999) == "0 7b22526564222c2273656120677265656e227d"
+    made(&[value.Value.Array([value.Value.Int(1)])], 1007).starts_with("item 0:")
+}
+test "what does not fit is said" {
+    made(&40_000, oids.int2) == "40000 is out of range for int2"
+    made(&3_000_000_000, oids.int4).has("out of range")
+    made(&9_007_199_254_740_993, oids.float8).has("loses digits")
+    made(&1e39, oids.float4).has("too large")
+    made(&1.5, oids.int4) == "the parameter is int4, and the value is a f64"
+    made(&True, oids.int4) == "the parameter is int4, and the value is a bool"
+    made(&"a", oids.bytea).has("List(u8)")
+    made(&date.Date(2000, 1, 1, 1), oids.date).has("has a time")
+    made(&date.Date(900_000, 1, 1), oids.timestamptz).has("further off")
+    made(&big.Decimal.new(15, 1), oids.int8).has("out of range")
+    made(&[1], oids.int4) == "the parameter is int4, and the value is a list"
+    made(&["x"], 1007) == "item 0: it has no binary form of int4"
+    made(&u64.max(), oids.int8).has("out of range")
+}

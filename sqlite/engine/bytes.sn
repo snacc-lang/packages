@@ -1,0 +1,15 @@
+pub(package, engine)
+
+// Between values of the language and the addresses that C takes and gives.
+
+// Where the bytes of a string stand. Good while the string is.
+pub(engine) of := (text: &str) -> int { raw.word(raw.address(text)) }
+// Where the items of a list stand. Good while the list is and does not grow.
+pub(engine) items(T) := (all: &List(T)) -> int { raw.word(raw.address(all)) }
+// A copy of what C has at an address.
+pub(engine) taken := (at: int, len: int) -> List(u8) {
+    out := List.repeat(u8(0), len)
+    if len > 0 { raw.copy(at, items(&out), len) }
+    out
+}
+pub(engine) read := (at: int, len: int) -> str { str.from(&taken(at, len)) }

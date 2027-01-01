@@ -1,0 +1,246 @@
+pub(package, engine)
+
+use engine.errors
+use engine.execution
+use engine.frames
+use engine.limits
+use engine.replay
+use engine.report
+use engine.simple
+use engine.startup
+use engine.statements
+use std.big
+use std.crypto.tls
+use std.deque
+use std.encoding.binary
+use std.io
+use std.lists
+use std.lru
+use std.maps
+
+// One conversation with a server: the messages as they come and go, and what is true of the
+// session. What a server says on its own, a notice or a notification, is taken on the way.
+
+// What a `notify` sent to a channel that this session listens to.
+pub Notification := (channel: str, payload: str, sender: int)
+
+// A message in `inbox`, which holds until the next one is read.
+pub Frame := (tag: u8, from: int, to: int)
+
+pub Wire(S: tls.Transport) := (
+    below: S
+    limits: limits.Limits
+    cache: lru.Cache(str, statements.Prepared)
+    inbox: List(u8) = []
+    at: int = 0
+    out: frames.Out = frames.Out()
+    // 'I' idle, 'T' in a transaction, 'E' in one that failed.
+    status: u8 = 'I'
+    // How many times the server still has to say that it is ready.
+    awaiting: int = 0
+    broken: Option(str) = None
+    notices: List(report.Report) = []
+    notes: deque.Deque(Notification) = deque.Deque.new()
+    // Notifications that were dropped because nobody took them.
+    lost: int = 0
+    settings: maps.Map(str, str) = maps.Map.new()
+    // Statements that the server can forget, sent with the next one that is prepared.
+    closing: List(str) = []
+    serial: int = 0
+    // The savepoints and the transaction of `begin`, the outermost first.
+    open: List(str) = []
+) {
+    // Marks the connection as of no use.
+    pub spoil! := (&mut self, why: &str) {
+        if self.broken is None { self.broken = Some(why.copy()) }
+    }
+    // The server said what it may not, and from here on nothing can be told apart.
+    pub refuse! := (&mut self, why: str) -> errors.Error {
+        self.spoil!(&why)
+        errors.Protocol(why)
+    }
+    pub unexpected! := (&mut self, tag: u8) -> errors.Error {
+        what := { tag >= 32 and tag < 127 => str.from(&[tag]), tag.str() }
+        self.refuse!("a message `{what}` where none may come")
+    }
+
+    // Sends what is in `out`.
+    pub flush! := (&mut self) -> Result((), errors.Error) {
+        self.broken is Some(why) => {
+            self.out = frames.Out()
+            Err(errors.Broken(why))
+        }
+        sent := self.below.write(&self.out.bytes)
+        self.out = frames.Out()
+        sent is Err(error) => {
+            self.spoil!(&error.str())
+            Err(errors.Io(error.copy()))
+        }
+        Ok(())
+    }
+    // Ends a group of messages of the extended protocol.
+    pub sync! := (&mut self) {
+        self.out.empty!('S')
+        self.awaiting += 1
+    }
+
+    // Until `count` bytes that were not read are there. One that takes too long leaves what came.
+    need! := (&mut self, count: int) -> Result((), errors.Error) {
+        while self.inbox.len() - self.at < count {
+            self.broken is Some(why) => return Err(errors.Broken(why))
+            if self.at == self.inbox.len() {
+                // A large message leaves no large buffer behind.
+                if self.inbox.len() > 1_048_576 { self.inbox = [] }
+                self.inbox.truncate!(0)
+                self.at = 0
+            } else if self.at > 65_536 {
+                self.inbox = self.inbox.slice(self.at, self.inbox.len())
+                self.at = 0
+            }
+            self.below.read(65_536) is {
+                Ok(got) => {
+                    if got.len() == 0 {
+                        why := "the server closed the connection"
+                        self.spoil!(&why)
+                        return Err(errors.Broken(why))
+                    }
+                    self.inbox.extend!(&got)
+                }
+                Err(error) => {
+                    if error.kind != io.TimedOut { self.spoil!(&error.str()) }
+                    return Err(errors.Io(error.copy()))
+                }
+            }
+        }
+        Ok(())
+    }
+    // The next message, or `None` for one that was taken here.
+    pub step! := (&mut self) -> Result(Option(Frame), errors.Error) {
+        self.need!(5)?
+        tag := self.inbox[self.at]
+        claimed: u32 = binary.read(&self.inbox, self.at + 1, binary.Big)
+        size := int(claimed) - 4
+        size < 0 or size > self.limits.message => Err(self.refuse!(
+            "a message of {claimed} bytes, and {self.limits.message} are the most"
+        ))
+        self.need!(5 + size)?
+        from := self.at + 5
+        self.at = from + size
+        frame := Frame(tag, from, from + size)
+        tag == 'N' => {
+            said := self.report!(&frame, &"")?
+            if self.notices.len() < self.limits.notices { self.notices.push!(said) }
+            Ok(None)
+        }
+        tag == 'A' => {
+            self.notified!(&frame)?
+            Ok(None)
+        }
+        tag == 'S' => {
+            self.setting!(&frame)?
+            Ok(None)
+        }
+        if tag == 'Z' {
+            size != 1 or self.awaiting == 0 => return Err(self.unexpected!(tag))
+            self.status = self.inbox[from]
+            self.awaiting -= 1
+        }
+        Ok(Some(frame))
+    }
+    // The next message that is an answer.
+    pub next! := (&mut self) -> Result(Frame, errors.Error) {
+        while {
+            if self.step!()? is Some(frame) { return Ok(frame) }
+        }
+    }
+    pub body := (&self, frame: &Frame) -> frames.Cursor {
+        frames.Cursor(&self.inbox, frame.from, frame.to)
+    }
+
+    // The fields of an error or a notice.
+    pub report! := (&mut self, frame: &Frame, sql: &str) -> Result(report.Report, errors.Error) {
+        mut out := report.Report(sql = sql.copy())
+        mut all := self.body(frame)
+        while {
+            letter := all.byte!()?
+            letter == 0 => break
+            out.set!(letter, all.text!()?)
+        }
+        Ok(out)
+    }
+    // The error that an `ErrorResponse` is. After a fatal one the server is gone.
+    pub failed! := (&mut self, frame: &Frame, sql: &str) -> errors.Error {
+        self.report!(frame, sql) is {
+            Ok(said) => {
+                if said.is_fatal() { self.spoil!(&said.message) }
+                errors.Server(said)
+            }
+            Err(error) => error
+        }
+    }
+    notified! := (&mut self, frame: &Frame) -> Result((), errors.Error) {
+        mut all := self.body(frame)
+        sender := all.int32!()?
+        channel := all.text!()?
+        payload := all.text!()?
+        if self.notes.len() >= self.limits.notifications {
+            _ = self.notes.pop_front!()
+            self.lost += 1
+        }
+        self.notes.push!(Notification(channel, payload, sender))
+        Ok(())
+    }
+    setting! := (&mut self, frame: &Frame) -> Result((), errors.Error) {
+        mut all := self.body(frame)
+        name := all.text!()?
+        value := all.text!()?
+        // Every text is read as UTF-8.
+        name == "client_encoding" and value != "UTF8" => Err(self.refuse!(
+            "client_encoding was changed, and only UTF8 is read"
+        ))
+        if self.settings.len() < 100 or self.settings.has(&name) { self.settings.set!(name, value) }
+        Ok(())
+    }
+
+    // What failed where nobody could be told, such as in rows that were dropped.
+    pub unheard! := (&mut self, error: &errors.Error) {
+        if error is Server(said) and self.notices.len() < self.limits.notices {
+            self.notices.push!(said)
+        }
+    }
+    // Reads until the server is ready, and gives the first error that it said on the way.
+    pub ready! := (&mut self, sql: &str) -> Result((), errors.Error) {
+        mut first: Option(errors.Error) = None
+        while self.awaiting > 0 {
+            frame := self.next!() is {
+                Ok(frame) => frame
+                // A server that ends the connection says why before it does.
+                Err(error) => {
+                    Some(said) := replace(&mut first, None) else => return Err(error)
+                    return Err(said)
+                }
+            }
+            if frame.tag == 'E' and first is None { first = Some(self.failed!(&frame, sql)) }
+        }
+        replace(&mut first, None) is Some(error) => Err(error)
+        Ok(())
+    }
+}
+
+test "a session of a real server, cut into any pieces" {
+    mut all := replay.bytes_of(&replay.greeting)
+    all.extend!(&replay.bytes_of(&replay.prepared_answer))
+    all.extend!(&replay.bytes_of(&replay.run_answer))
+    all.extend!(&replay.bytes_of(&replay.refusal))
+    for chunk in [1, 7, 4096] {
+        mut server := replay.wired(&all, chunk)
+        key := server.begin_session!(&replay.login())?
+        key.process == 954_737 and key.secret.len() == 4
+        server.settings.get("server_encoding") == Some("UTF8")
+        rows: List(replay.Row) = server.all!(&replay.sql, &7)?
+        owed := big.Decimal.parse("12.50").expect("a number")
+        rows == [replay.Row(7, "ada", [Some(1), None], owed)]
+        server.status == 'I' and server.awaiting == 0
+        server.simple!(&"selec") is Err(why) and why.code() == "42601" and server.broken is None
+    }
+}

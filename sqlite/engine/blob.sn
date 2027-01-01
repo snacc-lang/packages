@@ -1,0 +1,112 @@
+pub(package, engine)
+
+use engine.bytes
+use engine.database
+use engine.errors
+use engine.handles
+use engine.linked
+use engine.opening
+use engine.value
+use std.c
+use std.strings
+
+// A blob of one row, read and written in pieces without ever having all of it in memory.
+
+// An open blob.
+pub Blob := priv (db: &database.Database, piece: handles.Piece, open: bool) {
+    // How many bytes it has. Writing cannot change that: make room with `Zeros`.
+    pub len := (&self) -> int { int(linked.blob_bytes(self.piece)) }
+    // `count` bytes from byte `at` on.
+    pub read := (&self, at: int, count: int) -> Result(List(u8), errors.Error) {
+        self.inside(at, count)?
+        out := List.repeat(u8(0), count)
+        self.db.locked((db) {
+            code := int(linked.blob_read(self.piece, bytes.items(&out), i32(count), i32(at)))
+            code != 0 => Err(errors.of(db, &""))
+            Ok(())
+        })?
+        Ok(out)
+    }
+    // Writes over what is there from byte `at` on.
+    pub write := (&self, at: int, data: &List(u8)) -> Result((), errors.Error) {
+        self.inside(at, data.len())?
+        self.db.locked((db) {
+            from := bytes.items(data)
+            code := int(linked.blob_write(self.piece, from, i32(data.len()), i32(at)))
+            code != 0 => Err(errors.of(db, &""))
+            Ok(())
+        })
+    }
+    // The same column of another row, which is cheaper than to open it.
+    pub move_to := (&self, row: int) -> Result((), errors.Error) {
+        self.db.locked((db) {
+            int(linked.blob_reopen(self.piece, row)) != 0 => Err(errors.of(db, &""))
+            Ok(())
+        })
+    }
+    // Ends it. Outside of a transaction this is where what was written is committed.
+    pub close! := (&mut self) -> Result((), errors.Error) {
+        not self.open => Ok(())
+        self.open = False
+        self.db.locked((db) {
+            int(linked.blob_close(self.piece)) != 0 => Err(errors.of(db, &""))
+            Ok(())
+        })
+    }
+    // Whoever wants to know that a write was committed calls `close!`.
+    pub drop! := (&mut self) { _ = self.close!() }
+    inside := (&self, at: int, count: int) -> Result((), errors.Error) {
+        size := self.len()
+        self.open and at >= 0 and count >= 0 and at <= size - count => Ok(())
+        why := "{count} bytes at {at} are not inside a blob of {size}"
+        Err(errors.Parameter(why, ""))
+    }
+}
+pub(engine) new := (
+    db: &database.Database
+    table: &str
+    column: &str
+    row: int
+    write: bool
+) -> Result(Blob, errors.Error) {
+    main := "main"
+    (Some(schema), Some(sheet), Some(field)) := (
+        c.Text.from(&main)
+        c.Text.from(table)
+        c.Text.from(column)
+    ) else => return Err(errors.Parameter("a name with a byte 0", ""))
+    piece := db.locked((conn) {
+        out: c.Memory(handles.Piece) = c.Memory.new()
+        code := linked.blob_open(
+            conn
+            schema.pointer()
+            sheet.pointer()
+            field.pointer()
+            row
+            { write => i32(1), i32(0) }
+            out.pointer()
+        )
+        code != 0 => Err(errors.of(conn, &""))
+        Ok(out.get())
+    })?
+    Ok(Blob(db, piece, True))
+}
+
+test "a blob is read and written in pieces" {
+    db := opening.memory()?
+    db.run("create table f(id integer primary key, data blob)")?
+    _ = db.exec("insert into f values(1, ?), (2, ?)", (value.Zeros(8), value.Zeros(2)))?
+    mut one := db.blob("f", "data", 1, write = True)?
+    one.len() == 8
+    one.write(2, &"abc".bytes())?
+    one.read(1, 5)? == [0, 'a', 'b', 'c', 0]
+    one.write(6, &"abc".bytes()) is Err(Parameter(..))
+    one.read(-1, 2) is Err(_) and one.read(0, 9) is Err(_)
+    one.move_to(2)?
+    one.len() == 2
+    one.close!()?
+    one.read(0, 1) is Err(_)
+    kept: List(u8) = db.one("select data from f where id = 1")?
+    kept == [0, 0, 'a', 'b', 'c', 0, 0, 0]
+    db.blob("f", "data", 9) is Err(why) and why.str().has("no such rowid")
+}

@@ -1,0 +1,115 @@
+pub(package, engine)
+
+use engine.statements
+use engine.values.decode
+use engine.values.oids
+use engine.values.shape
+use std.encoding.record
+use std.lists
+use std.strings
+
+// A row as a type of the program: a single value, a tuple by the places of the columns, or a record
+// by their names.
+
+// For each field of `R` the column that it is read from, or -1 for one that has none and needs
+// none. Worked out once for the rows of one statement.
+pub Plan(R) := (columns: List(int))
+
+pub plan(R) := (columns: &List(statements.Column)) -> Result(Plan(R), str) {
+    count := columns.len()
+    if @{ form: shape.Shape(R) = shape.Shape.of(), form.single } {
+        count != 1 => return Err("{R.name} is read from one column, and the statement has {count}")
+        return Ok(Plan([0]))
+    }
+    mut out: List(int) = []
+    for v in @R.variants {
+        mut number := 0
+        mut by_name := False
+        for f in @v.fields {
+            if @(f.name == "") {
+                out.push!(number)
+            } else {
+                by_name = True
+                name := @record.name(f.attr(), f.name)
+                mut found := -1
+                for (i, one) in columns.enumerate() {
+                    if one.name.lower() != name.lower() { continue }
+                    if found >= 0 {
+                        return Err(
+                            "two columns are called `{name}`: give one another name with `as`"
+                        )
+                    }
+                    found = i
+                }
+                if found < 0 and record.default(f.default()) is None {
+                    names: List(str) = columns.map((one) { one.name })
+                    return Err(
+                        "no column for the field `{name}` of {R.name}; the columns are {names.join(", ")}"
+                    )
+                }
+                out.push!(found)
+            }
+            number += 1
+        }
+        if not by_name {
+            if count != number {
+                return Err("{R.name} has {number} parts, and the statement has {count} columns")
+            }
+        } else if not @(R.attr() is Some(record.Ignored)) {
+            for (i, one) in columns.enumerate() {
+                if not out.has(&i) {
+                    return Err("no field of {R.name} for the column `{one.name}`")
+                }
+            }
+        }
+    }
+    Ok(Plan(out))
+}
+
+// The values of a `DataRow`, as places in `bytes`; NULL begins below 0.
+pub Cells := List((int, int))
+
+column(T) := (
+    bytes: &List(u8)
+    cells: &Cells
+    columns: &List(statements.Column)
+    at: int
+) -> Result(T, str) {
+    (from, to) := cells[at]
+    one := &columns[at]
+    cell := decode.Cell(bytes, from, to, one.oid, oids.is_binary(one.oid))
+    cell.get().map_err((why) {
+        said := "column `{one.name}` is {oids.name(one.oid)}, and is read as {T.name}"
+        why == "" => said
+        "{said}: {why}"
+    })
+}
+
+Plan(R) {
+    pub read := (
+        &self
+        bytes: &List(u8)
+        cells: &Cells
+        columns: &List(statements.Column)
+    ) -> Result(R, str) {
+        @{
+            form: shape.Shape(R) = shape.Shape.of()
+            form.single
+        } => column(bytes, cells, columns, 0)
+        for v in @R.variants {
+            mut number := 0
+            return Ok(v.new(for f in @v.fields {
+                at := self.columns[number]
+                number += 1
+                {
+                    at < 0 => record.default(f.default()) is {
+                        Some(it) => it
+                        None => panic("the plan has no column for {R.name}")
+                    }
+                    column(bytes, cells, columns, at)?
+                }
+            }))
+        }
+        panic("{R.name} has no variant")
+    }
+}

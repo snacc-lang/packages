@@ -1,0 +1,6 @@
+// has no parameter for the field `old`
+use sqlite
+
+wrong: sqlite.Query((age: int, old: int), int) = sqlite.query("select :age")
+
+main := (sys: System) { sys.stdout.print(wrong.sql()) }

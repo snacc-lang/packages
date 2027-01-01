@@ -1,0 +1,122 @@
+use entities
+use errors
+use markup
+use name
+use std.strings
+
+// A start tag as written becomes one with namespaces: first what the DTD says about its
+// attributes, then the declarations, and then the namespace of every name.
+
+// Applies what the DTD declares, which `expand` has to allow.
+pub completed := (
+    opening: &mut markup.Opening
+    declarations: &mut entities.Declarations
+    most: int
+    at: int
+) -> Result((), errors.Bad) {
+    declarations.lists.len() == 0 => Ok(())
+    Some(found) := declarations.lists.get(&opening.name) else => return Ok(())
+    all := found.copy()
+    for one in &all {
+        mut there := False
+        for written in &mut opening.attributes {
+            if written.name != one.name { continue }
+            there = True
+            if not one.words { continue }
+            joined := entities.single_spaced(&written.value)
+            if joined != written.value {
+                if declarations.spend!(1, "changes the spaces of an attribute") is Err(problem) {
+                    return Err(errors.Bad(written.at, problem))
+                }
+                written.value = joined
+            }
+        }
+        if there { continue }
+        Some(default) := &one.default else => continue
+        cost := one.name.len() + default.len() + 1
+        if declarations.spend!(cost, "gives an attribute by default") is Err(problem) {
+            return Err(errors.Bad(at, problem))
+        }
+        if opening.attributes.len() == most {
+            return Err(errors.Bad(at, errors.Problem.TooMany("attributes", most)))
+        }
+        colon := one.name.find(":")
+        opening.attributes.push!(markup.Written(one.name.copy(), colon, default.copy(), at))
+    }
+    Ok(())
+}
+
+// Takes the namespace declarations of a tag into `scope`, and resolves every name. `most` bounds
+// the declarations that are in force at once.
+pub named := (
+    opening: &markup.Opening
+    scope: &mut name.Scope
+    most: int
+    at: int
+    spot: name.Spot
+) -> Result(name.Tag, errors.Bad) {
+    mut declares: List(name.Declaration) = []
+    count := opening.attributes.len()
+    for i in 0..count {
+        one := &opening.attributes[i]
+        for j in 0..i {
+            if opening.attributes[j].name == one.name {
+                return Err(errors.Bad(one.at, errors.Problem.Duplicate(one.name.copy())))
+            }
+        }
+        Some(prefix) := declares_prefix(one) else => continue
+        if name.undeclarable(&prefix, &one.value) is Some(why) {
+            return Err(errors.Bad(one.at, errors.Problem.Broken(why)))
+        }
+        if scope.all.len() == most {
+            return Err(errors.Bad(one.at, errors.Problem.TooMany("namespace declarations", most)))
+        }
+        declaration := name.Declaration(prefix, one.value.copy())
+        scope.all.push!(declaration.copy())
+        declares.push!(declaration)
+    }
+    element := resolved(scope, &opening.name, opening.colon, at, True)?
+    mut attributes: List(name.Attribute) = []
+    for one in &opening.attributes {
+        if declares_prefix(&one) is Some(_) { continue }
+        called := resolved(scope, &one.name, one.colon, one.at, False)?
+        // Two prefixes can stand for one namespace.
+        if called.prefix != "" {
+            for other in &attributes {
+                if other.name.matches(&called.local, &called.ns) {
+                    return Err(errors.Bad(one.at, errors.Problem.Duplicate(one.name.copy())))
+                }
+            }
+        }
+        attributes.push!(name.Attribute(called, one.value.copy()))
+    }
+    Ok(name.Tag(element, attributes, declares, spot))
+}
+
+resolved := (
+    scope: &name.Scope
+    written: &str
+    colon: Option(int)
+    at: int
+    element: bool
+) -> Result(name.Name, errors.Bad) {
+    Some(split) := colon else => {
+        ns := { element => scope.find("").or(""), "" }
+        return Ok(name.Name(written.copy(), ns))
+    }
+    prefix := written.slice(0, split)
+    local := written.slice(split + 1, written.len())
+    element and prefix == "xmlns" =>
+        Err(errors.Bad(at, errors.Problem.Broken("no element has the prefix `xmlns`")))
+    Some(ns) := scope.find(&prefix) else =>
+        return Err(errors.Bad(at, errors.Problem.Unbound(prefix)))
+    Ok(name.Name(local, ns, prefix))
+}
+
+// The prefix that an attribute declares, if it is a declaration of a namespace.
+declares_prefix := (one: &markup.Written) -> Option(str) {
+    one.name == "xmlns" => Some("")
+    one.colon == Some(5) and one.name.starts_with("xmlns:") =>
+        Some(one.name.slice(6, one.name.len()))
+    None
+}

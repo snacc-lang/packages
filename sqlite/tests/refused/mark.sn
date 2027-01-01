@@ -1,0 +1,6 @@
+// is a `?`, and (age: int) gives values by name
+use sqlite
+
+wrong: sqlite.Query((age: int), int) = sqlite.query("select ?")
+
+main := (sys: System) { sys.stdout.print(wrong.sql()) }

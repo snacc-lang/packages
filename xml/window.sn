@@ -1,0 +1,271 @@
+use chars
+use errors
+use std.bytes
+use std.numbers
+use std.strings
+
+// The bytes of a document as UTF-8 with `\n` line ends, every one of them checked: what is read of
+// them needs no second look. Only a window of them is held.
+
+Form := Unknown | Utf8 | Utf16(big: bool, marked: bool)
+
+// `pub(reader)` in spirit: only the reader moves through it.
+pub Window := (
+    held: List(u8) = []
+    // The next byte that nothing was made of, and how many bytes were let go in front of `held`.
+    at: int = 0
+    gone: int = 0
+    // Bytes that came and could not be decoded yet.
+    pending: List(u8) = []
+    form: Form = Unknown
+    // No more bytes come.
+    ended: bool = False
+    // What is wrong behind the last byte of `held`. It is said when somebody needs more.
+    bad: Option(errors.Problem) = None
+    // The line and column of `held[0]`, and of the byte that was counted to last.
+    line: int = 1
+    column: int = 1
+    counted: (at: int, line: int, column: int) = (at = 0, line = 1, column = 1)
+    // A `\r` was the last byte decoded, so that a `\n` behind it is dropped.
+    returned: bool = False
+) {
+    // Whether the bytes are UTF-16, and whether a mark said so. `None` for UTF-8.
+    pub wide := (&self) -> Option((big: bool, marked: bool)) {
+        self.form is Utf16(big, marked) => Some((big = big, marked = marked))
+        None
+    }
+    // Takes more bytes of the document; none of them say that it ends.
+    pub push! := (&mut self, piece: &List(u8)) {
+        if piece.len() == 0 { self.ended = True }
+        if self.bad is Some(_) { return }
+        if self.form == Unknown {
+            self.pending.extend!(piece)
+            if self.pending.len() < 4 and not self.ended { return }
+            start := self.sniff!()
+            mut first: List(u8) = []
+            first.extend_slice!(&self.pending, start, self.pending.len())
+            self.pending = []
+            self.decode!(&first)
+        } else if self.pending.len() > 0 {
+            mut both := replace(&mut self.pending, [])
+            both.extend!(piece)
+            self.decode!(&both)
+        } else {
+            self.decode!(piece)
+        }
+        if self.ended and self.pending.len() > 0 and self.bad is None {
+            self.bad = Some({
+                self.form is Utf8 => errors.Problem.BadUtf8
+                errors.Problem.BadUtf16
+            })
+        }
+    }
+    // The encoding by the first bytes, and how many of them are a mark.
+    sniff! := (&mut self) -> int {
+        first := &self.pending
+        size := first.len()
+        if size >= 3 and first[0] == 0xEF and first[1] == 0xBB and first[2] == 0xBF {
+            self.form = Utf8
+            return 3
+        }
+        if size >= 2 and first[0] == 0xFE and first[1] == 0xFF {
+            self.form = Utf16(True, True)
+            return 2
+        }
+        if size >= 2 and first[0] == 0xFF and first[1] == 0xFE {
+            self.form = Utf16(False, True)
+            return 2
+        }
+        // Without a mark only a declaration can say UTF-16, and it begins `<?`.
+        if size >= 4 and first[0] == 0 and first[1] == '<' and first[2] == 0 and first[3] == '?' {
+            self.form = Utf16(True, False)
+        } else if size >= 4
+                and first[0] == '<'
+                and first[1] == 0
+                and first[2] == '?'
+                and first[3] == 0 {
+            self.form = Utf16(False, False)
+        } else {
+            self.form = Utf8
+        }
+        0
+    }
+    decode! := (&mut self, piece: &List(u8)) {
+        self.form is Utf16(big, _) => {
+            self.widened!(piece, big)
+            return
+        }
+        self.narrow!(piece)
+    }
+    // UTF-16 into UTF-8, and then the same checks as for that.
+    widened! := (&mut self, piece: &List(u8), big: bool) {
+        mut out: List(u8) = []
+        mut at := 0
+        mut broken := False
+        while at + 2 <= piece.len() {
+            mut code := unit(piece, at, big)
+            mut size := 2
+            if code >= 0xDC00 and code <= 0xDFFF {
+                broken = True
+                break
+            }
+            if code >= 0xD800 and code <= 0xDBFF {
+                if at + 4 > piece.len() { break }
+                low := unit(piece, at + 2, big)
+                if low < 0xDC00 or low > 0xDFFF {
+                    broken = True
+                    break
+                }
+                code = 0x10000 + (code - 0xD800) * 1024 + low - 0xDC00
+                size = 4
+            }
+            if not out.push_rune!(code) { panic("a code point of UTF-16 is one of Unicode") }
+            at += size
+        }
+        left: List(u8) = []
+        mut rest := left
+        rest.extend_slice!(piece, at, piece.len())
+        self.narrow!(&out)
+        self.pending = rest
+        if broken and self.bad is None { self.bad = Some(errors.Problem.BadUtf16) }
+    }
+    // Checks UTF-8 and the characters, and makes `\r\n` and `\r` into `\n`.
+    narrow! := (&mut self, piece: &List(u8)) {
+        size := piece.len()
+        self.held.reserve!(size)
+        mut from := 0
+        mut at := 0
+        if self.returned and size > 0 {
+            if piece[0] == '\n' { from = 1, at = 1 }
+            self.returned = False
+        }
+        while at < size {
+            at = special(piece, at)
+            if at >= size { break }
+            c := piece[at]
+            if c == '\r' {
+                self.held.extend_slice!(piece, from, at)
+                self.held.push!('\n')
+                at += 1
+                if at == size { self.returned = True } else if piece[at] == '\n' { at += 1 }
+                from = at
+                continue
+            }
+            if c < 0x20 {
+                self.held.extend_slice!(piece, from, at)
+                self.bad = Some(errors.Problem.Forbidden(int(c)))
+                return
+            }
+            need := { c >= 0xF0 => 4, c >= 0xE0 => 3, 2 }
+            if c < 0xC2 or c >= 0xF5 {
+                self.held.extend_slice!(piece, from, at)
+                self.bad = Some(errors.Problem.BadUtf8)
+                return
+            }
+            mut code := int({ need == 4 => c - 0xF0, need == 3 => c - 0xE0, c - 0xC0 })
+            mut got := 1
+            while got < need and at + got < size {
+                next := piece[at + got]
+                if next < 0x80 or next >= 0xC0 { break }
+                code = code * 64 + next - 0x80
+                got += 1
+            }
+            if got < need {
+                self.held.extend_slice!(piece, from, at)
+                // Cut by the end of this piece: the rest may follow.
+                if at + got == size {
+                    self.pending = []
+                    self.pending.extend_slice!(piece, at, size)
+                } else {
+                    self.bad = Some(errors.Problem.BadUtf8)
+                }
+                return
+            }
+            short := (need == 3 and code < 0x800) or (need == 4 and code < 0x10000)
+            if short or code > 0x10FFFF or (code >= 0xD800 and code <= 0xDFFF) {
+                self.held.extend_slice!(piece, from, at)
+                self.bad = Some(errors.Problem.BadUtf8)
+                return
+            }
+            if not chars.is_char(code) {
+                self.held.extend_slice!(piece, from, at)
+                self.bad = Some(errors.Problem.Forbidden(code))
+                return
+            }
+            at += need
+        }
+        self.held.extend_slice!(piece, from, size)
+    }
+
+    // Lets go of what is behind `at`, once it is much.
+    pub compact! := (&mut self) {
+        if self.at < 64 * 1024 or self.at * 2 < self.held.len() { return }
+        (line, column) := self.position!(self.at)
+        self.line = line
+        self.column = column
+        mut kept: List(u8) = []
+        kept.extend_slice!(&self.held, self.at, self.held.len())
+        self.held = kept
+        self.gone += self.at
+        self.at = 0
+        self.counted = (at = 0, line = line, column = column)
+    }
+    // The line and column of the byte at `to`, counted on from the last one that was asked for.
+    pub position! := (&mut self, to: int) -> (int, int) {
+        if to < self.counted.at { self.counted = (at = 0, line = self.line, column = self.column) }
+        mut line := self.counted.line
+        mut column := self.counted.column
+        from := self.counted.at
+        mut start := from
+        lines := bytes.count(&self.held, "\n", from, to)
+        if lines > 0 {
+            line += lines
+            column = 1
+            Some(last) := bytes.find_last(&self.held, "\n", from, to) else =>
+                panic("a line that was counted is there")
+            start = last + 1
+        }
+        for i in start..to { if self.held[i] < 0x80 or self.held[i] >= 0xC0 { column += 1 } }
+        self.counted = (at = to, line = line, column = column)
+        (line, column)
+    }
+    // The error for a fault at a byte of what is held, with its line.
+    pub error! := (&mut self, at: int, problem: errors.Problem, path: str = "") -> errors.Error {
+        to := numbers.min(at, self.held.len())
+        (line, column) := self.position!(to)
+        mut start := to
+        while start > 0 and self.held[start - 1] != '\n' and to - start < 60 { start -= 1 }
+        while start < to and self.held[start] >= 0x80 and self.held[start] < 0xC0 { start += 1 }
+        mut stop := to
+        while stop < self.held.len() and self.held[stop] != '\n' and stop - to < 40 { stop += 1 }
+        while stop < self.held.len() and self.held[stop] >= 0x80 and self.held[stop] < 0xC0 {
+            stop += 1
+        }
+        before := chars.cut(&self.held, start, to)
+        excerpt := chars.shown(&chars.cut(&self.held, start, stop), most = 200)
+        errors.Error(line, column, path, problem, excerpt, chars.shown(&before, 200).count_chars())
+    }
+}
+
+unit := (src: &List(u8), at: int, big: bool) -> int {
+    big => int(src[at]) * 256 + src[at + 1]
+    int(src[at + 1]) * 256 + src[at]
+}
+// The first byte from `from` on that is not plain ASCII: a control, a `\r`, or one of UTF-8.
+special := (src: &List(u8), from: int) -> int {
+    mut at := from
+    while at + 32 <= src.len() {
+        block: Simd(u8, 32) = Simd.load(src, at)
+        low := (block -% Simd.splat(0x20)).lt(Simd.splat(0x60)).not()
+        plain := block.eq(Simd.splat('\n')).or(block.eq(Simd.splat('\t')))
+        found := low.and(plain.not()).bits()
+        if found != 0 { return at + numbers.trailing_zeros(found) }
+        at += 32
+    }
+    while at < src.len() {
+        c := src[at]
+        if (c < 0x20 and c != '\n' and c != '\t') or c >= 0x80 { return at }
+        at += 1
+    }
+    at
+}

@@ -1,0 +1,107 @@
+use name
+
+// A document as a tree.
+
+// What stands in an element, or beside the root.
+pub Node :=
+    Element(Element) |
+    Text(str) |
+    Comment(str) |
+    Instruction(target: str, data: str) |
+    // `<!DOCTYPE ...>` as it was written.
+    Doctype(str)
+
+// A whole document: the root, and what stands in front of it and behind.
+pub Document := (root: Element, before: List(Node) = [], after: List(Node) = [])
+
+pub Element := (
+    name: name.Name
+    attributes: List(name.Attribute) = []
+    // The namespaces that its tag declares. What a name needs beyond them is declared when it is
+    // printed.
+    declares: List(name.Declaration) = []
+    nodes: List(Node) = []
+    at: name.Spot = name.Spot()
+)
+
+Element {
+    // An empty element.
+    pub new := (local: &str, ns: str = "", prefix: str = "") -> Element {
+        Element(name.Name(local.copy(), ns.copy(), prefix.copy()))
+    }
+    pub from := (tag: name.Tag) -> Element {
+        name.Tag(called, attributes, declares, at) := tag
+        Element(called, attributes, declares, [], at)
+    }
+
+    // The value of an attribute. Without `ns` it is one that has no namespace.
+    pub attr := (&self, local: &str, ns: str = "") -> Option(str) {
+        for one in &self.attributes {
+            if one.name.matches(local, ns) { return Some(one.value.copy()) }
+        }
+        None
+    }
+    // The first element of this name in it. Without `ns` it is one that has no namespace.
+    pub child := (&self, local: &str, ns: str = "") -> Option(&Element) {
+        for node in &self.nodes {
+            node is {
+                Element(child) and child.name.matches(local, ns) => return Some(&child)
+                _ => ()
+            }
+        }
+        None
+    }
+    // All elements of this name in it, in order.
+    pub children := (&self, local: &str, ns: str = "") -> List(&Element) {
+        mut out: List(&Element) = []
+        for node in &self.nodes {
+            node is {
+                Element(child) and child.name.matches(local, ns) => out.push!(&child)
+                _ => ()
+            }
+        }
+        out
+    }
+    // All elements in it, whatever their names.
+    pub elements := (&self) -> List(&Element) {
+        mut out: List(&Element) = []
+        for node in &self.nodes {
+            node is {
+                Element(child) => out.push!(&child)
+                _ => ()
+            }
+        }
+        out
+    }
+    // All text in it, also in the elements below, in order.
+    pub text := (&self) -> str {
+        mut out: List(u8) = []
+        self.gather(&mut out)
+        str.from(&out)
+    }
+    gather := (&self, out: &mut List(u8)) {
+        for node in &self.nodes {
+            node is {
+                Element(child) => child.gather(out)
+                Text(text) => out.push_str!(&text)
+                _ => ()
+            }
+        }
+    }
+
+    // Gives an attribute this value, whether it was there or not.
+    pub set! := (&mut self, local: &str, value: &str, ns: str = "", prefix: str = "") {
+        for one in &mut self.attributes {
+            if one.name.matches(local, ns) {
+                one.value = value.copy()
+                return
+            }
+        }
+        called := name.Name(local.copy(), ns.copy(), prefix.copy())
+        self.attributes.push!(name.Attribute(called, value.copy()))
+    }
+    // Puts an element at the end.
+    pub add! := (&mut self, child: Element) { self.nodes.push!(Node.Element(child)) }
+    // Puts text at the end.
+    pub say! := (&mut self, text: &str) { self.nodes.push!(Node.Text(text.copy())) }
+}

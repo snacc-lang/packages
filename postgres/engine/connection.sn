@@ -1,0 +1,240 @@
+pub(package, engine)
+
+use engine.client
+use engine.copy
+use engine.errors
+use engine.execution
+use engine.link
+use engine.options
+use engine.pipeline
+use engine.report
+use engine.rows
+use engine.simple
+use engine.startup
+use engine.statement
+use engine.statements
+use engine.transaction
+use engine.wire
+use std.io
+use std.strings
+use std.tasks
+
+// One session with a server. Its calls take `&self`, so that transactions, rows and statements can
+// stand beside it; one call at a time has the wire, and another one meanwhile is `Busy`.
+
+// The wire, unless somebody has it, and the savepoints whose transaction was dropped meanwhile.
+pub Slot := (wire: Option(wire.Wire(link.Link)), owed: List(str) = [])
+
+pub Connection := (
+    priv client: &client.Client
+    priv to: options.Options
+    priv key: startup.Key
+    priv slot: tasks.Shared(Slot)
+) {
+    // Says goodbye, unless the wire is somewhere else.
+    pub drop! := (&mut self) {
+        Some(found) := self.take() else => return
+        mut wire := { found }
+        if wire.broken is None {
+            wire.out.empty!('X')
+            _ = wire.flush!()
+        }
+    }
+
+    // Runs a statement that gives no rows, and says how many it changed.
+    pub exec(P) := (&self, sql: &str, params: &P = &()) -> Result(int, errors.Error) {
+        self.with(sql, (wire) { wire.exec!(sql, params) })
+    }
+    // All rows, each as an `R`.
+    pub all(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(List(R2), errors.Error) {
+        self.with(sql, (wire) { wire.all!(sql, params) })
+    }
+    // The row, or `None` when there is none. More than one is an error.
+    pub get(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(Option(R2), errors.Error) {
+        mut found: List(R2) = self.all(sql, params)?
+        found.len() > 1 => Err(errors.ManyRows(sql.copy()))
+        Ok(found.pop!())
+    }
+    // The only row, which has to be there.
+    pub one(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(R2, errors.Error) {
+        got: Option(R2) = self.get(sql, params)?
+        { got } is {
+            Some(it) => Ok(it)
+            None => Err(errors.NoRow(sql.copy()))
+        }
+    }
+    // The rows one by one, as they come. Until they are read or dropped the connection is busy.
+    pub rows(R2, P) := (
+        &self
+        sql: str
+        params: P = ()
+    ) -> Result(rows.Rows(R2), errors.Error) {
+        rows.open(self, sql, params)
+    }
+    // All statements of a script, with no values. Outside of a transaction they are one.
+    pub run := (&self, script: &str) -> Result((), errors.Error) {
+        self.with(script, (wire) { wire.simple!(script) })
+    }
+    // A statement that is prepared now, so that what is wrong with it is known now.
+    pub prepare := (&self, sql: str) -> Result(statement.Statement, errors.Error) {
+        _ = self.with(&sql, (wire) { wire.prepare!(&sql) })?
+        Ok(statement.new(self, sql))
+    }
+    // A transaction, or a savepoint inside of one. Dropped without `commit!`, it is rolled back.
+    pub begin := (
+        &self
+        isolation: transaction.Isolation = .Default
+        write: bool = True
+    ) -> Result(transaction.Transaction, errors.Error) {
+        transaction.new(self, isolation, write)
+    }
+    // Statements that are sent together and answered together.
+    pub pipeline := (&self) -> pipeline.Pipeline { pipeline.new(self) }
+    // Runs a `copy .. from stdin` and sends it all that `from` gives. How many rows it made.
+    pub copy_in := (&self, sql: &str, from: &io.Reader) -> Result(int, errors.Error) {
+        self.with(sql, (wire) { wire.copy_in!(sql, from) })
+    }
+    // Runs a `copy .. to stdout` and writes it all to `to`. How many rows there were.
+    pub copy_out := (&self, sql: &str, to: &io.Writer) -> Result(int, errors.Error) {
+        self.with(sql, (wire) { wire.copy_out!(sql, to) })
+    }
+
+    // From now on `notification` gets what is sent to this channel.
+    pub listen := (&self, channel: &str) -> Result((), errors.Error) {
+        self.run(&"listen {quoted(channel)?}")
+    }
+    pub unlisten := (&self, channel: &str) -> Result((), errors.Error) {
+        self.run(&"unlisten {quoted(channel)?}")
+    }
+    // Sends to a channel, once the transaction around it commits.
+    pub notify := (&self, channel: &str, payload: str = "") -> Result((), errors.Error) {
+        sent: Option(str) = self.get("select pg_notify($1, $2)", &(channel.copy(), payload.copy()))?
+        _ = sent
+        Ok(())
+    }
+    // The next notification, or `None` when none comes within `wait` nanoseconds. Without a wait
+    // it is waited for as long as it takes, or until the task is stopped.
+    pub notification := (
+        &self
+        wait: Option(int) = None
+    ) -> Result(Option(wire.Notification), errors.Error) {
+        mut held := self.checkout()?
+        out := held.notified_within!(wait)
+        self.give(held)
+        out
+    }
+
+    // Tells the server to stop what this connection runs, over a connection of its own. Another
+    // task calls it while this one waits. The statement then fails with code 57014.
+    pub cancel := (&self) -> Result((), errors.Error) {
+        (below, _) := self.client.dial(&self.to)?
+        mut out: List(u8) = []
+        size := 12 + self.key.secret.len()
+        // `CancelRequest`: its length, 80877102, the process and its key.
+        for number in [size, 80_877_102, self.key.process] {
+            for shift in [24, 16, 8, 0] { out.push!(u8.truncate(bits.shr(number, shift))) }
+        }
+        out.extend!(&self.key.secret)
+        below.write(&out).map_err((why) { errors.Io(why) })?
+        // The server closes when it has seen it. What it says otherwise does not matter.
+        _ = below.read(1)
+        Ok(())
+    }
+    // Asks the server for a sign of life.
+    pub ping := (&self) -> Result((), errors.Error) {
+        self.with("", (wire) { wire.ping!() })
+    }
+    // False once the connection is of no use.
+    pub is_open := (&self) -> bool {
+        self.slot.change((slot) {
+            slot.wire is {
+                Some(wire) => wire.broken is None
+                None => True
+            }
+        })
+    }
+    // A parameter that the server told of, such as `server_version` or `TimeZone`.
+    pub setting := (&self, name: &str) -> Result(Option(str), errors.Error) {
+        self.with("", (wire) { Ok(wire.settings.get(name).map((it) { it.copy() })) })
+    }
+    // The warnings and notices that came since the last call.
+    pub notices := (&self) -> Result(List(report.Report), errors.Error) {
+        self.with("", (wire) { Ok(replace(&mut wire.notices, [])) })
+    }
+    // Where it goes, and never a password or a key.
+    pub str := (&self) -> str { "a PostgreSQL connection of {self.to}" }
+
+    pub(engine) take := (&self) -> Option(wire.Wire(link.Link)) {
+        self.slot.change((slot) { replace(&mut slot.wire, None) })
+    }
+    pub(engine) secret := (&self) -> startup.Key { self.key.copy() }
+    pub(engine) checkout := (&self) -> Result(wire.Wire(link.Link), errors.Error) {
+        Some(found) := self.take() else => return Err(errors.Busy)
+        out := { found }
+        if out.broken is Some(why) {
+            error := errors.Broken(why)
+            self.give(out)
+            return Err(error)
+        }
+        Ok(out)
+    }
+    // Puts the wire back, after what is owed.
+    pub(engine) give := (&self, wire: wire.Wire(link.Link)) {
+        mut held := wire
+        for name in self.slot.change((slot) { replace(&mut slot.owed, []) }) {
+            // The connection is of no use when this fails, and the server rolls back then.
+            if held.finish!(&name, False) is Err(why) { held.spoil!(&why.str()) }
+        }
+        self.slot.change_with(held, (slot, back) { slot.wire = Some(back) })
+    }
+    // A savepoint to roll back when the wire is there again; now, when it is.
+    pub(engine) owe := (&self, name: &str) {
+        self.slot.change((slot) { slot.owed.push!(name.copy()) })
+        if self.take() is Some(found) { self.give({ found }) }
+    }
+    // After a call that failed or took too long: the server is told to stop, and what it still
+    // says is read, so that the next call begins at a clean place.
+    pub(engine) settle(T) := (
+        &self
+        wire: &mut wire.Wire(link.Link)
+        sql: &str
+        out: Result(T, errors.Error)
+    ) -> Result(T, errors.Error) {
+        slow := out is Err(Io(error)) and error.kind == io.TimedOut and wire.awaiting > 0
+        // A cancel that does not arrive shows in the read that follows.
+        if slow { _ = self.cancel() }
+        if wire.awaiting > 0 and wire.broken is None {
+            _ = wire.ready!(sql)
+            if wire.awaiting > 0 { wire.spoil!(&"the server did not finish what it was asked") }
+        }
+        slow => Err(errors.Timeout(sql.copy()))
+        out
+    }
+    // Runs `work` with the wire.
+    pub(engine) with(T) := (
+        &self
+        sql: &str
+        work: (&mut wire.Wire(link.Link)) -> Result(T, errors.Error)
+    ) -> Result(T, errors.Error) {
+        mut held := self.checkout()?
+        out := work(&mut held)
+        settled := self.settle(&mut held, sql, out)
+        self.give(held)
+        settled
+    }
+}
+
+// A name as SQL takes it whole.
+quoted := (name: &str) -> Result(str, errors.Error) {
+    name == "" or name.has(&"\x00") => Err(errors.Parameter("a name is empty or has a byte 0", ""))
+    Ok("\"{name.replace("\"", "\"\"")}\"")
+}
+
+pub(engine) new := (
+    client: &client.Client
+    to: options.Options
+    key: startup.Key
+    wire: wire.Wire(link.Link)
+) -> Connection {
+    Connection(client, to, key, client.tasks.shared(Slot(Some(wire))))
+}

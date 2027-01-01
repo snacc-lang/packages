@@ -1,0 +1,81 @@
+use errors
+use events
+use name
+use printer
+use records.write
+use std.io
+use tree
+use walk
+
+// A value into a printer, and a document that is written as it is made.
+
+// A `Document`, an `Element`, one `Event`, a `Tag` that starts an element, or a record as the
+// element that its type names.
+pub put(T) := (to: &mut printer.Printer, value: &T) -> Result((), errors.PrintError) {
+    T is tree.Document => walk.document(to, value)
+    T is tree.Element => walk.element(to, value)
+    T is events.Event => value is {
+        Start(tag) => to.start!(&tag)
+        End(called) => ended(to, &called)
+        Text(text) => to.text!(&text)
+        Comment(text) => to.comment!(&text)
+        Instruction(target, data) => to.instruction!(&target, &data)
+        Doctype(text) => to.doctype!(&text)
+    }
+    write.root(value, to)
+}
+ended := (to: &mut printer.Printer, called: &name.Name) -> Result((), errors.PrintError) {
+    to.open.len() > 0 and to.open[to.open.len() - 1].written != called.str() =>
+        Err(errors.PrintError("", "`</{called}>` does not close the open element"))
+    to.end!()
+}
+
+// What a writer to a stream can fail with.
+pub WriteError := Unwritable(errors.PrintError) | Io(io.Error) {
+    pub str := (&self) -> str {
+        self is { Unwritable(why) => why.str(), Io(error) => error.str() }
+    }
+}
+
+// Writes a document piece by piece, and holds little of it. `finish!` ends it.
+pub Writer(W: io.Writer) := priv (to: &W, printer: printer.Printer)
+
+pub of(W: io.Writer) := (to: &W, indent: int) -> Writer(W) {
+    Writer(to, printer.Printer(printer.Style(indent = indent)))
+}
+
+Writer(W: io.Writer) {
+    // Starts an element that stays open until `end!`.
+    pub start! := (&mut self, tag: &name.Tag) -> Result((), WriteError) {
+        got := self.printer.start!(tag)
+        self.sent!(got)
+    }
+    // Writes what `xml.print` would, in the element that is open.
+    pub write!(T) := (&mut self, value: &T) -> Result((), WriteError) {
+        got := put(&mut self.printer, value)
+        self.sent!(got)
+    }
+    pub text! := (&mut self, text: &str) -> Result((), WriteError) {
+        got := self.printer.text!(text)
+        self.sent!(got)
+    }
+    pub end! := (&mut self) -> Result((), WriteError) {
+        got := self.printer.end!()
+        self.sent!(got)
+    }
+    // Checks that the document is whole and writes what is left of it.
+    pub finish! := (&mut self) -> Result((), WriteError) {
+        self.printer.finish().map_err(WriteError.Unwritable)?
+        self.flush!()
+    }
+    sent! := (&mut self, got: Result((), errors.PrintError)) -> Result((), WriteError) {
+        got is Err(why) => Err(WriteError.Unwritable(why))
+        self.printer.out.len() >= 64 * 1024 => self.flush!()
+        Ok(())
+    }
+    flush! := (&mut self) -> Result((), WriteError) {
+        done := self.to.write(&self.printer.out).map_err(WriteError.Io)
+        self.printer.out.truncate!(0)
+        done
+    }
+}

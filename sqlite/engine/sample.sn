@@ -1,0 +1,49 @@
+pub(package, engine)
+
+use engine.database
+use engine.errors
+use engine.opening
+use engine.value
+use std.encoding.record
+
+// The database that the tests of this package ask.
+
+pub(engine) Person := (
+    id: int
+    @record.Key("full_name") name: str
+    age: Option(int)
+    note: str = "none"
+)
+
+pub(engine) people := () -> Result(database.Database, errors.Error) {
+    db := opening.memory()?
+    db.run("create table person(id integer primary key, full_name text not null unique, age); insert into person(full_name, age) values('ada', 36), ('bob', null);")?
+    Ok(db)
+}
+
+// What an error says, or nothing.
+pub(engine) said(T) := (got: Result(T, errors.Error)) -> str {
+    got is { Err(why) => why.str(), Ok(_) => "" }
+}
+// A function and an aggregate of SQL.
+pub(engine) Double := (by: int) {
+    pub(engine) call := (&self, args: &List(value.Value)) -> Result(value.Value, str) {
+        args.len() == 1 and args[0] is value.Int(n) => Ok(value.Int(n * self.by))
+        Err("one number")
+    }
+}
+
+// The words of a group, with this between them.
+pub(engine) Joined := (between: str) {
+    pub(engine) start := (&self) -> value.Value { value.Null }
+    pub(engine) step := (
+        &self
+        held: value.Value
+        args: &List(value.Value)
+    ) -> Result(value.Value, str) {
+        Some(value.Text(word)) := args.get(0) else => return Err("one text")
+        held is value.Text(all) => Ok(value.Text("{all}{self.between}{word}"))
+        Ok(value.Text(word.copy()))
+    }
+    pub(engine) end := (&self, held: value.Value) -> Result(value.Value, str) { Ok(held) }
+}

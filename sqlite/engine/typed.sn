@@ -1,0 +1,94 @@
+pub(package, engine)
+
+use engine.database
+use engine.errors
+use engine.placeholders
+use engine.shape
+use engine.statement
+use std.encoding.record
+use std.lists
+
+// A statement that is written once, with the types of its parameters and of its rows. Its
+// parameters are compared with `P` where it is made, which for a constant is while compiling.
+
+// SQL with the types of what goes in and comes out.
+pub Query(P, R) := priv (text: str) {
+    check := (&self) {
+        if P is List(_) { return }
+        sql := &self.text
+        found := placeholders.of(sql)
+        if @{
+            form: shape.Shape(P) = shape.Shape.of()
+            form.single
+        } {
+            return counted(&found, 1, sql)
+        }
+        for v in @P.variants {
+            if @{
+                form: shape.Shape(P) = shape.Shape.of()
+                form.named
+            } {
+                mut used: List(str) = []
+                for (i, one) in found.enumerate() {
+                    Some(name) := one else => panic(
+                        "parameter {i + 1} of `{sql}` is a `?`, and {P.name} gives values by name"
+                    )
+                    mut known := False
+                    for f in @v.fields {
+                        if @record.name(f.attr(), f.name) == name { known = True }
+                    }
+                    if not known {
+                        panic("{P.name} has no field for the parameter `{name}` of `{sql}`")
+                    }
+                    used.push!(name.copy())
+                }
+                for f in @v.fields {
+                    name := @record.name(f.attr(), f.name)
+                    if not used.has(&name) {
+                        panic("`{sql}` has no parameter for the field `{name}` of {P.name}")
+                    }
+                }
+            } else {
+                counted(&found, v.fields.len(), sql)
+            }
+        }
+    }
+
+    // The text of the statement.
+    pub sql := (&self) -> str { self.text }
+    // Runs it, and says how many rows it changed.
+    pub exec := (&self, db: &database.Database, params: &P) -> Result(int, errors.Error) {
+        db.exec(self.text, params)
+    }
+    // These are as those of `Database`.
+    pub all := (&self, db: &database.Database, params: &P) -> Result(List(R), errors.Error) {
+        db.all(self.text, params)
+    }
+    // At most one row.
+    pub get := (&self, db: &database.Database, params: &P) -> Result(Option(R), errors.Error) {
+        db.get(self.text, params)
+    }
+    // The one row.
+    pub one := (&self, db: &database.Database, params: &P) -> Result(R, errors.Error) {
+        db.one(self.text, params)
+    }
+    // Row by row.
+    pub rows := (
+        &self
+        db: &database.Database
+        params: &P
+    ) -> Result(statement.Rows(R), errors.Error) {
+        db.rows(self.text, params)
+    }
+}
+// Panics when the parameters of `sql` are not those of `P`.
+pub query(P, R) := (sql: str) -> Query(P, R) {
+    out: Query(P, R) = Query(sql)
+    out.check()
+    out
+}
+counted := (found: &List(Option(str)), given: int, sql: &str) {
+    if found.len() != given {
+        panic("`{sql}` has parameters for {found.len()} values, and the type gives {given}")
+    }
+}

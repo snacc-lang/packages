@@ -1,0 +1,25 @@
+pub(package, engine)
+
+use std.big
+use std.date
+use std.encoding.json
+use std.uuid
+
+// A value of whatever type, for where the type of a column is not known to the program.
+
+// Anything a column holds. A type that none of these fits is `Text`, as the server writes it.
+pub Value :=
+    Null |
+    Bool(bool) |
+    Int(int) |
+    Float(f64) |
+    Text(str) |
+    Bytes(List(u8)) |
+    Numeric(big.Decimal) |
+    Time(date.Date) |
+    Uuid(uuid.Uuid) |
+    Document(json.Value) |
+    Array(List(Value))
+
+// A value that a column of `json` or `jsonb` holds as JSON.
+pub Json(T) := (value: T)

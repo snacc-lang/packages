@@ -1,0 +1,173 @@
+pub(package, engine)
+
+use engine.errors
+use engine.scram
+use engine.wire
+use std.crypto.tls
+use std.strings
+
+// From the first message to the first time that the server is ready: who we are, and the proof.
+
+pub Login := (
+    user: str
+    database: Option(str)
+    application: Option(str)
+    password: Option(str)
+    // Whether the channel is known to end at the server: a checked certificate, or a Unix socket.
+    trusted: bool
+    cleartext: bool
+    // The hash of the server's certificate, when the connection is TLS and it has one.
+    certificate: Option(List(u8))
+    secure: bool
+    bound: bool
+    nonce: str
+)
+
+// The process of the session and the key that cancels what it runs.
+pub Key := (process: int = 0, secret: List(u8) = [])
+
+authentication := 'R'
+
+wire.Wire(S: tls.Transport) {
+    pub(engine) begin_session! := (&mut self, login: &Login) -> Result(Key, errors.Error) {
+        self.greet!(login)?
+        self.prove!(login)?
+        mut key := Key()
+        // A server says a few dozen things here.
+        for _ in 0..1_000 {
+            frame := self.next!()?
+            if frame.tag == 'Z' { return Ok(key) }
+            if frame.tag == 'E' { return Err(self.failed!(&frame, &"")) }
+            if frame.tag == 'K' {
+                mut all := self.body(&frame)
+                key.process = all.int32!()?
+                key.secret = all.rest!()
+                if key.secret.len() > 256 { return Err(self.refuse!("a key of over 256 bytes")) }
+            } else {
+                return Err(self.unexpected!(frame.tag))
+            }
+        }
+        Err(self.refuse!("it never gets ready"))
+    }
+    greet! := (&mut self, login: &Login) -> Result((), errors.Error) {
+        mut given := [("user", login.user), ("client_encoding", "UTF8")]
+        if login.database is Some(name) { given.push!(("database", name)) }
+        if login.application is Some(name) { given.push!(("application_name", name)) }
+        self.out.open!()
+        // Version 3.0.
+        self.out.int32!(196_608)
+        for (name, value) in &given {
+            if value.has(&"\x00") { return Err(errors.Config("{name} has a byte 0")) }
+            self.out.text!(&name)
+            self.out.text!(&value)
+        }
+        self.out.byte!(0)
+        self.out.end!()
+        self.awaiting = 1
+        self.flush!()
+    }
+    // The next message of the authentication: its number and what stands behind it.
+    asked! := (&mut self) -> Result((int, List(u8)), errors.Error) {
+        frame := self.next!()?
+        frame.tag == 'E' => Err(self.failed!(&frame, &""))
+        frame.tag == 'v' => Err(self.refuse!("it does not speak version 3.0 as it is"))
+        frame.tag != authentication => Err(self.unexpected!(frame.tag))
+        mut all := self.body(&frame)
+        code := all.int32!()?
+        Ok((code, all.rest!()))
+    }
+    prove! := (&mut self, login: &Login) -> Result((), errors.Error) {
+        (code, rest) := self.asked!()?
+        if code == 0 {
+            // A server that asks nothing has proved nothing.
+            if login.password is Some(_) and not login.trusted {
+                return Err(errors.Auth(
+                    "the server asked for no proof of the password, and on a connection without TLS anybody could do that: leave the password out to accept it"
+                ))
+            }
+            return self.unbound(login)
+        }
+        Some(password) := &login.password else => return Err(errors.Auth(
+            "the server asks for a password, and the options have none"
+        ))
+        if code == 10 {
+            self.scram!(login, password, &rest)?
+        } else if code == 3 {
+            self.unbound(login)?
+            if not login.cleartext {
+                return Err(errors.Auth(
+                    "the server asks for the password as it is: set `cleartext = True` if it may have it, or have it use scram-sha-256"
+                ))
+            }
+            if not login.trusted {
+                return Err(errors.Auth(
+                    "the password would be sent as it is over a connection that nothing protects"
+                ))
+            }
+            if password.has(&"\x00") { return Err(errors.Config("the password has a byte 0")) }
+            self.out.begin!('p')
+            self.out.text!(password)
+            self.out.end!()
+            self.flush!()?
+        } else if code == 5 {
+            return Err(errors.Auth(
+                "the server asks for MD5, which is broken: set the password anew with password_encryption = scram-sha-256"
+            ))
+        } else {
+            return Err(errors.Auth("the server asks for a method that is not known ({code})"))
+        }
+        (last, _) := self.asked!()?
+        last != 0 => Err(self.refuse!("the authentication goes on when it is done"))
+        Ok(())
+    }
+    unbound := (&self, login: &Login) -> Result((), errors.Error) {
+        login.bound => Err(errors.Auth(
+            "channel binding is required, and the server did not use SCRAM with it"
+        ))
+        Ok(())
+    }
+    scram! := (
+        &mut self
+        login: &Login
+        password: &str
+        offered: &List(u8)
+    ) -> Result((), errors.Error) {
+        mut names: List(str) = []
+        mut from := 0
+        for i in 0..offered.len() {
+            if offered[i] != 0 { continue }
+            if i > from { names.push!(str.from_slice(offered, from, i)) }
+            from = i + 1
+        }
+        plus := names.has(&"SCRAM-SHA-256-PLUS")
+        binding: scram.Binding = {
+            plus and login.certificate is Some(_) =>
+                scram.Binding.Certificate(login.certificate.copy().or([]))
+            login.secure and not plus => scram.Binding.NotOffered
+            scram.Binding.Without
+        }
+        login.bound and not (binding is Certificate(_)) => Err(errors.Auth(
+            "channel binding is required, and this connection has none: it needs TLS, a certificate that is not Ed25519, and a server that offers SCRAM-SHA-256-PLUS"
+        ))
+        mut exchange := scram.Scram(binding, login.nonce.copy(), "")
+        mechanism := exchange.mechanism()
+        not names.has(&mechanism) =>
+            Err(errors.Auth("the server offers none of the methods that are known: {names}"))
+        first := exchange.start!()
+        self.out.begin!('p')
+        self.out.text!(&mechanism)
+        self.out.sized!(&first)
+        self.out.end!()
+        self.flush!()?
+        (code, answer) := self.asked!()?
+        code != 11 => Err(self.refuse!("SCRAM was begun and not continued"))
+        proof := exchange.prove!(password, &answer, self.limits.rounds)?
+        self.out.begin!('p')
+        self.out.raw!(&proof)
+        self.out.end!()
+        self.flush!()?
+        (done, last) := self.asked!()?
+        done != 12 => Err(self.refuse!("SCRAM ended without the server's proof"))
+        exchange.check(&last)
+    }
+}

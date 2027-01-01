@@ -1,0 +1,63 @@
+use chars
+use errors
+use name
+use printer
+use tree
+
+// A tree, into a printer.
+
+pub document := (to: &mut printer.Printer, of: &tree.Document) -> Result((), errors.PrintError) {
+    for node in &of.before { beside(to, &node)? }
+    element(to, &of.root)?
+    for node in &of.after { beside(to, &node)? }
+    Ok(())
+}
+// What can stand beside the root.
+beside := (to: &mut printer.Printer, node: &tree.Node) -> Result((), errors.PrintError) {
+    node is {
+        Comment(text) => to.comment!(&text)
+        Instruction(target, data) => to.instruction!(&target, &data)
+        Doctype(text) => to.doctype!(&text)
+        Element(_) => Err(errors.PrintError("", "a document has one root element"))
+        Text(_) => Err(errors.PrintError("", "text stands only in an element"))
+    }
+}
+pub element := (to: &mut printer.Printer, of: &tree.Element) -> Result((), errors.PrintError) {
+    mut elements := False
+    mut texts := False
+    for node in &of.nodes {
+        node is {
+            Element(_) => elements = True
+            Text(text) => if not is_blank(&text) { texts = True }
+            _ => ()
+        }
+    }
+    // Laid out anew: spaces between elements are the old layout.
+    relaid := to.style.indent > 0 and elements and not texts
+    if to.style.indent > 0 and not elements {
+        for node in &of.nodes {
+            node is {
+                Text(_) => texts = True
+                _ => ()
+            }
+        }
+    }
+    tag := name.Tag(of.name.copy(), of.attributes.copy(), of.declares.copy())
+    to.start!(&tag, mixed = texts)?
+    for node in &of.nodes {
+        node is {
+            Element(child) => element(to, &child)?
+            Text(text) => if not relaid { to.text!(&text)? }
+            Comment(text) => to.comment!(&text)?
+            Instruction(target, data) => to.instruction!(&target, &data)?
+            Doctype(_) => return Err(
+                errors.PrintError("", "a DOCTYPE stands in front of the root element")
+            )
+        }
+    }
+    to.end!()
+}
+is_blank := (text: &str) -> bool {
+    for i in 0..text.len() { if not chars.is_space(text[i]) { return False } }
+    True
+}

@@ -1,0 +1,75 @@
+pub(package, engine)
+
+// The types of PostgreSQL that have a fixed number, and how each is named.
+
+pub boolean: u32 = 16
+pub bytea: u32 = 17
+pub name_type: u32 = 19
+pub int8: u32 = 20
+pub int2: u32 = 21
+pub int4: u32 = 23
+pub text: u32 = 25
+pub json: u32 = 114
+pub float4: u32 = 700
+pub float8: u32 = 701
+pub unknown: u32 = 705
+pub bpchar: u32 = 1042
+pub varchar: u32 = 1043
+pub date: u32 = 1082
+pub timestamp: u32 = 1114
+pub timestamptz: u32 = 1184
+pub numeric: u32 = 1700
+pub uuid: u32 = 2950
+pub jsonb: u32 = 3802
+
+// Each with the number of its arrays.
+Kind := (oid: u32, array: u32, name: str, binary: bool)
+kinds: List(Kind) = [
+    Kind(boolean, 1000, "bool", True)
+    Kind(bytea, 1001, "bytea", True)
+    Kind(name_type, 1003, "name", False)
+    Kind(int8, 1016, "int8", True)
+    Kind(int2, 1005, "int2", True)
+    Kind(int4, 1007, "int4", True)
+    Kind(text, 1009, "text", False)
+    Kind(json, 199, "json", False)
+    Kind(float4, 1021, "float4", True)
+    Kind(float8, 1022, "float8", True)
+    Kind(bpchar, 1014, "bpchar", False)
+    Kind(varchar, 1015, "varchar", False)
+    Kind(date, 1182, "date", True)
+    Kind(timestamp, 1115, "timestamp", True)
+    Kind(timestamptz, 1185, "timestamptz", True)
+    Kind(numeric, 1231, "numeric", True)
+    Kind(uuid, 2951, "uuid", True)
+    Kind(jsonb, 3807, "jsonb", False)
+]
+
+// Whether its values travel in binary. Those of text and of types that are not known travel as
+// text, which for a text is the same. Arrays of the known ones are binary.
+pub is_binary := (oid: u32) -> bool {
+    for one in &kinds {
+        if one.oid == oid { return one.binary }
+        if one.array == oid { return True }
+    }
+    False
+}
+// What an array of this number holds.
+pub element := (oid: u32) -> Option(u32) {
+    for one in &kinds { if one.array == oid { return Some(one.oid) } }
+    None
+}
+pub name := (oid: u32) -> str {
+    for one in &kinds {
+        if one.oid == oid { return one.name }
+        if one.array == oid { return "{one.name}[]" }
+    }
+    "the type with oid {oid}"
+}
+
+test "arrays have their elements" {
+    element(1007) == Some(int4)
+    element(int4) == None
+    name(1009) == "text[]"
+    is_binary(1009) and not is_binary(text) and is_binary(int4) and not is_binary(600)
+}

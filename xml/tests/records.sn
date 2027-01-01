@@ -1,0 +1,110 @@
+use std.(
+    date
+    strings
+    testing
+)
+use xml
+
+// Records: what maps to what, and what is refused.
+
+Color := Red | Green | @xml.Key("sky-blue") Blue
+Point := (@xml.Place.Attr x: int, @xml.Place.Attr y: int = 0)
+All := (
+    @xml.Place.Attr on: bool
+    @xml.Place.Attr color: Color
+    @xml.Place.Attr day: Option(date.Date)
+    ratio: f64
+    big: u64
+    names: List(str)
+    at: Option(Point)
+    @xml.Key("raw-part") part: Option(xml.Element)
+)
+
+why(T) := (got: Result(T, xml.Error)) -> str {
+    got is { Ok(_) => "it was read", Err(error) => "{error.path}: {error.problem}" }
+}
+one := (text: &str) -> str {
+    got: Result(All, xml.Error) = xml.parse(text.copy())
+    why(got)
+}
+
+test "every kind of value" {
+    text :=
+        "<All on=\"1\" color=\"sky-blue\" day=\"2027-01-01\"><ratio> -INF </ratio><big>18446744073709551615</big><names>a</names><names/><at x=\"-3\"/><raw-part a=\"b\"><c/></raw-part></All>"
+    all: All = xml.parse(text)?
+    all.on and all.color == Color.Blue and all.ratio < 0.0 and all.big == u64.max()
+    all.names == ["a", ""]
+    all.at == Some(Point(-3, 0))
+    all.part is Some(part) and part.child("c") is Some(_)
+    back: All = xml.parse(xml.print(&all)?)?
+    back == all
+}
+test "what is wrong" {
+    rest := "<ratio>1</ratio><big>1</big></All>"
+    one("<All color=\"Red\">{rest}") == "All: missing attribute `on`"
+    one("<All on=\"yes\" color=\"Red\">{rest}") == "All.@on: expected true or false, found `yes`"
+    one("<All on=\"0\" color=\"red\">{rest}")
+        == "All.@color: expected one of Red, Green, sky-blue, found `red`"
+    one("<All on=\"0\" color=\"Red\" x=\"\">{rest}") == "All: unexpected attribute `x`"
+    head := "<All on=\"0\" color=\"Red\">"
+    one("{head}<x/>{rest}") == "All: unexpected element `<x>`"
+    one("{head}x{rest}") == "All: unexpected text `x`"
+    one("{head}<ratio>1</ratio>{rest}") == "All: `<ratio>` stands twice"
+    one("{head}<ratio>1</ratio><big>-1</big></All>") == "All.big: -1 out of range for u64"
+    one("{head}<ratio>inf</ratio><big>1</big></All>") == "All.ratio: expected a number, found `inf`"
+    one("{head}<ratio a=\"\">1</ratio><big>1</big></All>").has("a record with `Content`")
+    one("{head}<at x=\"1\" y=\"z\"/>{rest}") == "All.at.@y: expected an integer, found `z`"
+    one("<Other/>") == ": expected `<All>`, found `<Other>`"
+}
+
+@xml.Ignored
+Loose := (title: str)
+test "what is left alone when the type says so" {
+    got: Loose = xml.parse("<Loose a=\"b\">c<d/><title lang=\"en\">e</title></Loose>")?
+    got.title == "e"
+}
+
+@xml.Ns("urn:s")
+Envelope := (@xml.Ns("urn:b") body: Body)
+Body := (@xml.Place.Choice parts: List(Part))
+Part := Ask(id: int) | Tell(str)
+test "namespaces and choices" {
+    text :=
+        "<s:Envelope xmlns:s=\"urn:s\" xmlns=\"urn:b\"><body><Ask><id>1</id></Ask><Tell>x</Tell></body></s:Envelope>"
+    envelope: Envelope = xml.parse(text)?
+    envelope.body.parts == [Ask(1), Tell("x")]
+    back: Envelope = xml.parse(xml.print(&envelope)?)?
+    back == envelope
+    wrong: Result(Envelope, xml.Error) = xml.parse("<Envelope xmlns=\"urn:s\"><body/></Envelope>")
+    why(wrong)
+        == "Envelope: missing element `<body>` of the namespace `urn:b`: the one here is of `urn:s`"
+    // A root that is one of several.
+    part: Part = xml.parse("<Tell>hi</Tell>")?
+    part == Part.Tell("hi")
+    xml.print(&Part.Ask(2))? == "<Ask><id>2</id></Ask>"
+}
+
+test "one record after the other from a stream" {
+    source := testing.input(
+        "<points><skip><a/></skip><Point x=\"1\"/><Point x=\"2\" y=\"3\"/></points>"
+        chunk = 5
+    )
+    mut events := xml.reader(&source)
+    mut seen: List(Point) = []
+    while events.next!() is Some(got) {
+        got? is {
+            Start(tag) and tag.name.local == "skip" => events.skip!()?
+            Start(tag) and tag.name.local == "Point" => {
+                point: Point = events.read!(tag)?
+                seen.push!(point)
+            }
+            _ => ()
+        }
+    }
+    seen == [Point(1), Point(2, 3)]
+    tree: xml.Element = xml.parse("<Point x=\"4\"/>")?
+    xml.from(&tree) == Ok(Point(4))
+    built := xml.Element.new("Point")
+    wrong: Result(Point, xml.Error) = xml.from(&built)
+    wrong is Err(error) and error.str() == "missing attribute `x`"
+}

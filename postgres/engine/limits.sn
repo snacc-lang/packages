@@ -1,0 +1,17 @@
+pub(package, engine)
+
+// How much of a server is taken at most.
+
+pub Limits := (
+    // Bytes of one message, which holds one row.
+    message: int = 64 * 1_048_576
+    // Bytes of the rows that one `all` collects. `rows` reads any number.
+    result: int = 1_073_741_824
+    // Notifications and notices that wait for somebody to take them.
+    notifications: int = 10_000
+    notices: int = 100
+    // Statements that are kept prepared.
+    statements: int = 256
+    // The most rounds of SCRAM that are worked through, and the fewest that are taken.
+    rounds: (least: int, most: int) = (least = 4_096, most = 1_000_000)
+)

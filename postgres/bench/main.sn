@@ -1,0 +1,94 @@
+use postgres
+use std.crypto.x509
+use std.fs
+use std.testing
+use std.time
+
+// The same work as `pgx.go`, on the same server. `run.sh` runs both.
+
+took := (clock: &time.SystemClock, since: int) -> int {
+    (clock.steady() - since) / time.millisecond
+}
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    port := int.parse(&args[0]).expect("a port")
+    dir := sys.fs.dir(&args[1])?
+    roots := x509.Roots.from(&fs.read_str(&dir, "ca.pem")?).expect("a root")
+    client := postgres.Client(&sys.net, &sys.tasks, &sys.random, &sys.clock, roots = Some(&roots))
+    mut to := postgres.Options(
+        "ann"
+        port = port
+        password = Some("correct horse")
+        database = Some("shop")
+    )
+    if args[2] == "plain" { to.tls = .Off }
+
+    mut at := sys.clock.steady()
+    for _ in 0..20 { _ = client.open(to.copy())? }
+    sys.stdout.print("connect x20 {took(&sys.clock, at)}")
+    db := client.open(to)?
+    db.run("drop table if exists bench; create table bench(id int8, name text, score float8)")?
+
+    at = sys.clock.steady()
+    for i in 0..10_000 { _ = db.exec("insert into bench values ($1, $2, $3)", &(i, "name", 1.5))? }
+    sys.stdout.print("insert x10k {took(&sys.clock, at)}")
+
+    at = sys.clock.steady()
+    mut pipe := db.pipeline()
+    for i in 0..100_000 {
+        pipe.add!("insert into bench values ($1, $2, $3)", &(i, "name", 1.5))?
+    }
+    _ = pipe.run!()?
+    sys.stdout.print("pipelined-insert x100k {took(&sys.clock, at)}")
+
+    at = sys.clock.steady()
+    for i in 0..10_000 {
+        got: int = db.one("select $1::int8 + 1", &i)?
+        if got != i + 1 { panic("wrong") }
+    }
+    sys.stdout.print("query x10k {took(&sys.clock, at)}")
+
+    at = sys.clock.steady()
+    for _ in 0..10 {
+        for i in 0..10_000 { pipe.add!("select $1::int8 + 1", &i)? }
+        mut results := pipe.send!()?
+        for i in 0..10_000 {
+            got: int = results.one!()?
+            if got != i + 1 { panic("wrong") }
+        }
+    }
+    sys.stdout.print("pipelined-query x100k {took(&sys.clock, at)}")
+
+    select :=
+        "select g::int8, 'a name of some length', g * 0.5::float8 from generate_series(1, 1000000) g"
+    at = sys.clock.steady()
+    for _ in 0..3 {
+        rows: List((int, str, f64)) = db.all(select)?
+        if rows.len() != 1_000_000 { panic("wrong") }
+    }
+    sys.stdout.print("select-all 3x1M {took(&sys.clock, at)}")
+
+    at = sys.clock.steady()
+    for _ in 0..3 {
+        mut sum := 0
+        rows: postgres.Rows((int, str, f64)) = db.rows(select)?
+        for row in rows {
+            (id, _, _) := row?
+            sum += id
+        }
+        if sum != 500_000_500_000 { panic("wrong") }
+    }
+    sys.stdout.print("select-stream 3x1M {took(&sys.clock, at)}")
+
+    mut lines: List(u8) = []
+    for i in 0..1_000_000 {
+        lines.push_int!(i)
+        lines.push_str!(&"\tname\t1.5\n")
+    }
+    text := str.from(&lines)
+    at = sys.clock.steady()
+    _ = db.copy_in("copy bench from stdin", &testing.input(text))?
+    sys.stdout.print("copy-in 1M {took(&sys.clock, at)}")
+    Ok(())
+}

@@ -1,0 +1,108 @@
+pub(package, engine)
+
+use engine.database
+use engine.errors
+use engine.sample
+
+// Transactions that end when they are dropped. Each is a savepoint of its own name, so one that
+// is dropped late can never end another's.
+
+// When the lock for writing is taken: at the first read or write, or at once.
+pub Mode := Deferred | Immediate | Exclusive
+// `Released` is what is left when the savepoint is done and `commit` of the whole failed.
+State := Open | Released | Over
+
+// An open transaction or savepoint.
+pub Transaction := priv (
+    db: &database.Database
+    name: str
+    outer: bool
+    state: State
+) {
+    // Keeps what was done. In a savepoint the transaction around it still decides.
+    pub commit! := (&mut self) -> Result((), errors.Error) {
+        self.state is Over => Err(over())
+        if self.state is Open {
+            self.db.run("release {self.name}")?
+            self.state = Released
+        }
+        if self.outer { self.db.run("commit")? }
+        self.state = Over
+        Ok(())
+    }
+    // Undoes what was done.
+    pub rollback! := (&mut self) -> Result((), errors.Error) {
+        self.state is Over => Err(over())
+        if self.state is Open {
+            self.db.run("rollback to {self.name}")?
+            self.db.run("release {self.name}")?
+        }
+        if self.outer and not self.db.is_autocommit() { self.db.run("rollback")? }
+        self.state = Over
+        Ok(())
+    }
+    // An error here means that SQLite rolled back by itself already, as it does when the disk is
+    // full, or that the transaction around this one is over.
+    pub drop! := (&mut self) { if not (self.state is Over) { _ = self.rollback!() } }
+}
+over := () -> errors.Error { errors.Parameter("this transaction is over already", "") }
+pub(engine) new := (
+    db: &database.Database
+    mode: Mode
+) -> Result(Transaction, errors.Error) {
+    outer := db.is_autocommit()
+    if outer {
+        db.run(mode is {
+            Deferred => "begin deferred"
+            Immediate => "begin immediate"
+            Exclusive => "begin exclusive"
+        })?
+    }
+    name := "sp{db.serial()}"
+    db.run("savepoint {name}")?
+    Ok(Transaction(db, name, outer, Open))
+}
+
+test "a transaction ends with its block" {
+    db := sample.people()?
+    {
+        _tx := db.begin()?
+        _ = add(&db, "c")?
+        if count(&db)? != 3 or db.is_autocommit() { panic("not inside") }
+    }
+    count(&db)? == 2 and db.is_autocommit()
+    {
+        mut tx := db.begin()?
+        _ = add(&db, "c")?
+        {
+            _inner := db.begin()?
+            _ = add(&db, "d")?
+        }
+        if count(&db)? != 3 { panic("the savepoint was not undone") }
+        tx.commit!()?
+        if tx.commit!() is Ok(_) { panic("committed twice") }
+    }
+    count(&db)? == 3 and db.is_autocommit()
+}
+test "one that is over does not touch a later one" {
+    db := sample.people()?
+    // The outer one ends before the inner one.
+    mut outer := db.begin()?
+    mut inner := db.begin()?
+    _ = add(&db, "e")?
+    outer.rollback!()?
+    later := db.begin(.Deferred)?
+    _ = add(&db, "f")?
+    inner.commit!() is Err(_)
+    _ = inner
+    _ = outer
+    count(&db)? == 3 and not db.is_autocommit()
+    _ = later
+    count(&db)? == 2
+}
+count := (db: &database.Database) -> Result(int, errors.Error) {
+    db.one("select count(*) from person")
+}
+add := (db: &database.Database, name: str) -> Result(int, errors.Error) {
+    db.exec("insert into person(full_name) values(?)", name)
+}

@@ -1,0 +1,348 @@
+use chars
+use dtd
+use entities
+use errors
+use name
+use std.sort
+use std.strings
+
+// XML from its parts. What comes out reads back as what went in, or it is an error: names are
+// checked, text is escaped, and every prefix is declared where it is used.
+
+Opened := (
+    written: str
+    declared: int
+    // It holds text, so nothing is laid out in it.
+    mixed: bool
+    // It holds elements or comments, each on a line of its own when laid out.
+    nested: bool = False
+)
+
+// How it is written: laid out with so many spaces a level, or in the canonical form.
+pub Style := (indent: int = 0, canonical: bool = False, comments: bool = True)
+
+pub Printer := (
+    style: Style = Style()
+    out: List(u8) = []
+    open: List(Opened) = []
+    scope: name.Scope = name.Scope()
+    // A start tag still lacks its `>`, so that an empty element can be `<a/>`.
+    unclosed: bool = False
+    rooted: bool = False
+    // Something stands at the top already, and whether anything was ever written.
+    begun: bool = False
+) {
+    path := (&self) -> str {
+        mut out: List(u8) = []
+        for one in &self.open {
+            if out.len() > 0 { out.push!('.') }
+            out.push_str!(&one.written)
+        }
+        str.from(&out)
+    }
+    wrong := (&self, why: str) -> errors.PrintError { errors.PrintError(self.path(), why) }
+
+    // Ends the start tag that is open.
+    close_tag! := (&mut self) {
+        if self.unclosed {
+            self.out.push!('>')
+            self.unclosed = False
+        }
+    }
+    break! := (&mut self, level: int) {
+        self.out.push!('\n')
+        for _ in 0..level * self.style.indent { self.out.push!(' ') }
+    }
+    // What stands in front of an element, a comment or an instruction.
+    item! := (&mut self) {
+        self.close_tag!()
+        level := self.open.len()
+        if level > 0 {
+            self.open[level - 1].nested = True
+            if self.style.indent > 0 and not self.open[level - 1].mixed { self.break!(level) }
+        } else if self.begun and (self.style.indent > 0 or self.style.canonical) {
+            // The canonical form parts what stands beside the root by new lines.
+            self.out.push!('\n')
+        }
+        self.begun = True
+    }
+
+    // `mixed`: the element holds text, so that no layout may be added in it.
+    pub start! := (
+        &mut self
+        tag: &name.Tag
+        mixed: bool = False
+    ) -> Result((), errors.PrintError) {
+        self.rooted and self.open.len() == 0 => Err(self.wrong("a document has one root element"))
+        self.item!()
+        self.rooted = True
+        mark := self.scope.all.len()
+        declared := self.declarations!(tag, mark)?
+        written := tag.name.str()
+        self.out.push!('<')
+        self.out.push_str!(&written)
+        // Opened before the attributes, so that a fault in one of them says where.
+        inside := self.open.len() > 0 and self.open[self.open.len() - 1].mixed
+        self.open.push!(Opened(written, mark, mixed or inside))
+        self.attributes!(tag, mark, declared)?
+        self.unclosed = True
+        Ok(())
+    }
+    // The declarations of a tag, and the one that its own name needs.
+    declarations! := (
+        &mut self
+        tag: &name.Tag
+        mark: int
+    ) -> Result(List(name.Declaration), errors.PrintError) {
+        mut declared: List(name.Declaration) = []
+        for one in &tag.declares {
+            if one.prefix != "" and not chars.is_local(&one.prefix) {
+                return Err(self.wrong("`{chars.shown(&one.prefix)}` is no prefix"))
+            }
+            if name.undeclarable(&one.prefix, &one.ns) is Some(why) { return Err(self.wrong(why)) }
+            for other in &declared {
+                if other.prefix == one.prefix {
+                    return Err(self.wrong("the prefix `{one.prefix}` is declared twice"))
+                }
+            }
+            self.valid(&one.ns)?
+            declared.push!(one.copy())
+        }
+        for one in &declared { self.scope.all.push!(one.copy()) }
+        self.checked(&tag.name)?
+        tag.name.prefix == "xmlns" => Err(self.wrong("no element has the prefix `xmlns`"))
+        self.bind!(&tag.name.prefix, &tag.name.ns, mark, &mut declared)?
+        Ok(declared)
+    }
+    // Makes `prefix` stand for `ns` in this tag.
+    bind! := (
+        &mut self
+        prefix: &str
+        ns: &str
+        mark: int
+        declared: &mut List(name.Declaration)
+    ) -> Result((), errors.PrintError) {
+        self.scope.find(prefix) is Some(bound) and bound == ns => Ok(())
+        name.undeclarable(prefix, ns) is Some(why) => Err(self.wrong(why))
+        for i in mark..self.scope.all.len() {
+            if self.scope.all[i].prefix == prefix {
+                return Err(self.wrong("the prefix `{prefix}` would need two namespaces in one tag"))
+            }
+        }
+        declaration := name.Declaration(prefix.copy(), ns.copy())
+        self.scope.all.push!(declaration.copy())
+        declared.push!(declaration)
+        Ok(())
+    }
+    // A prefix that stands for `ns` here, or a new one.
+    prefix_of! := (
+        &mut self
+        ns: &str
+        mark: int
+        declared: &mut List(name.Declaration)
+    ) -> Result(str, errors.PrintError) {
+        ns == name.xml_space => Ok("xml")
+        for one in &self.scope.all {
+            if one.prefix != ""
+                    and one.ns == ns
+                    and self.scope.find(&one.prefix) is Some(bound)
+                    and bound == ns {
+                return Ok(one.prefix.copy())
+            }
+        }
+        mut number := 1
+        while self.scope.find("ns{number}") is Some(_) { number += 1 }
+        prefix := "ns{number}"
+        self.bind!(&prefix, ns, mark, declared)?
+        Ok(prefix)
+    }
+    attributes! := (
+        &mut self
+        tag: &name.Tag
+        mark: int
+        given: List(name.Declaration)
+    ) -> Result((), errors.PrintError) {
+        mut declared := given
+        mut names: List(name.Name) = []
+        for one in &tag.attributes {
+            self.checked(&one.name)?
+            mut called := one.name.copy()
+            if called.ns == "" {
+                if called.prefix != "" {
+                    return Err(self.wrong("the prefix `{called.prefix}` has no namespace"))
+                }
+                if called.local == "xmlns" {
+                    return Err(self.wrong("a namespace is declared in `declares`"))
+                }
+            } else if called.prefix == "" {
+                called.prefix = self.prefix_of!(&called.ns, mark, &mut declared)?
+            } else {
+                if called.prefix == "xmlns" {
+                    return Err(self.wrong("a namespace is declared in `declares`"))
+                }
+                self.bind!(&called.prefix, &called.ns, mark, &mut declared)?
+            }
+            for other in &names {
+                if other.matches(&called.local, &called.ns) {
+                    return Err(self.wrong("the attribute `{called}` stands twice"))
+                }
+            }
+            names.push!(called)
+        }
+        mut values: List((place: int, called: name.Name)) = []
+        for i in 0..names.len() { values.push!((place = i, called = names[i].copy())) }
+        if self.style.canonical {
+            // By prefix, and without what is in force already or goes without saying.
+            mut kept: List(name.Declaration) = []
+            for one in &declared {
+                if self.scope.find(&one.prefix, below = mark) is Some(bound) and bound == one.ns {
+                    continue
+                }
+                kept.push!(one.copy())
+            }
+            declared = kept.sorted_on((one) { one.prefix.copy() })
+            // By namespace and then by name; what has no namespace comes first.
+            values = values.sorted_on((one) { (one.called.ns.copy(), one.called.local.copy()) })
+        }
+        for one in &declared {
+            self.out.push_str!({ one.prefix == "" => " xmlns", " xmlns:" })
+            self.out.push_str!(&one.prefix)
+            self.out.push_str!("=\"")
+            self.value!(&one.ns)
+            self.out.push!('"')
+        }
+        for pair in &values {
+            value := &tag.attributes[pair.place].value
+            self.valid(value)?
+            self.out.push!(' ')
+            self.out.push_str!(&pair.called.str())
+            self.out.push_str!("=\"")
+            self.value!(value)
+            self.out.push!('"')
+        }
+        Ok(())
+    }
+    checked := (&self, called: &name.Name) -> Result((), errors.PrintError) {
+        not chars.is_local(&called.local) =>
+            Err(self.wrong("`{chars.shown(&called.local)}` is no name of XML"))
+        called.prefix != "" and not chars.is_local(&called.prefix) =>
+            Err(self.wrong("`{chars.shown(&called.prefix)}` is no prefix"))
+        self.valid(&called.ns)
+    }
+    // Whether a text holds only what a document can.
+    valid := (&self, text: &str) -> Result((), errors.PrintError) {
+        not text.is_utf8() => Err(self.wrong("this text is no UTF-8"))
+        for i in 0..text.len() {
+            c := text[i]
+            if c < 0x20 and c != '\t' and c != '\n' and c != '\r' {
+                return Err(self.wrong("the character U+{c} (decimal) has no place in XML"))
+            }
+            // U+FFFE and U+FFFF.
+            if c == 0xEF and text[i + 1] == 0xBF and text[i + 2] >= 0xBE {
+                return Err(self.wrong("the characters U+FFFE and U+FFFF have no place in XML"))
+            }
+        }
+        Ok(())
+    }
+    value! := (&mut self, text: &str) {
+        for i in 0..text.len() {
+            c := text[i]
+            c is {
+                '&' => self.out.push_str!("&amp;")
+                '<' => self.out.push_str!("&lt;")
+                '"' => self.out.push_str!("&quot;")
+                '\t' => self.out.push_str!("&#x9;")
+                '\n' => self.out.push_str!("&#xA;")
+                '\r' => self.out.push_str!("&#xD;")
+                _ => self.out.push!(c)
+            }
+        }
+    }
+
+    pub text! := (&mut self, text: &str) -> Result((), errors.PrintError) {
+        text.len() == 0 => Ok(())
+        self.open.len() == 0 => Err(self.wrong("text stands only in an element"))
+        self.valid(text)?
+        self.close_tag!()
+        self.open[self.open.len() - 1].mixed = True
+        mut from := 0
+        for i in 0..text.len() {
+            c := text[i]
+            if c != '&' and c != '<' and c != '>' and c != '\r' { continue }
+            self.out.push_slice!(text, from, i)
+            from = i + 1
+            self.out.push_str!(c is {
+                '&' => "&amp;"
+                '<' => "&lt;"
+                '>' => "&gt;"
+                _ => "&#xD;"
+            })
+        }
+        self.out.push_slice!(text, from, text.len())
+        Ok(())
+    }
+    pub end! := (&mut self) -> Result((), errors.PrintError) {
+        Some(done) := self.open.pop!() else => return Err(self.wrong("no element is open"))
+        self.scope.all.truncate!(done.declared)
+        if self.unclosed and not self.style.canonical {
+            self.unclosed = False
+            self.out.push_str!("/>")
+            return Ok(())
+        }
+        self.close_tag!()
+        if self.style.indent > 0 and done.nested and not done.mixed {
+            self.break!(self.open.len())
+        }
+        self.out.push_str!("</")
+        self.out.push_str!(&done.written)
+        self.out.push!('>')
+        Ok(())
+    }
+    pub comment! := (&mut self, text: &str) -> Result((), errors.PrintError) {
+        self.valid(text)?
+        text.has("--") or text.ends_with("-") or text.has("\r") =>
+            Err(self.wrong("a comment holds no `--` or `\\r`, and does not end in `-`"))
+        not self.style.comments => Ok(())
+        self.item!()
+        self.out.push_str!("<!--")
+        self.out.push_str!(text)
+        self.out.push_str!("-->")
+        Ok(())
+    }
+    pub instruction! := (&mut self, target: &str, data: &str) -> Result((), errors.PrintError) {
+        self.valid(data)?
+        not chars.is_local(target) or target.lower() == "xml" =>
+            Err(self.wrong("`{chars.shown(target)}` is no target of an instruction"))
+        data.has("?>") or data.has("\r") or (data.len() > 0 and chars.is_space(data[0])) => Err(
+            self.wrong("the data of an instruction holds no `?>` or `\\r` and starts no space")
+        )
+        self.item!()
+        self.out.push_str!("<?")
+        self.out.push_str!(target)
+        if data.len() > 0 { self.out.push!(' ') }
+        self.out.push_str!(data)
+        self.out.push_str!("?>")
+        Ok(())
+    }
+    // `<!DOCTYPE ...>` as it is, once it is read as one. The canonical form has none.
+    pub doctype! := (&mut self, text: &str) -> Result((), errors.PrintError) {
+        self.valid(text)?
+        self.rooted => Err(self.wrong("a DOCTYPE stands in front of the root element"))
+        bytes := text.bytes()
+        mut declarations := entities.Declarations(left = int.max())
+        not text.starts_with("<!DOCTYPE")
+            or text.has("\r")
+            or dtd.read(&bytes, 0, bytes.len(), &mut declarations) is Err(_) =>
+                Err(self.wrong("this is no DOCTYPE"))
+        self.style.canonical => Ok(())
+        self.item!()
+        self.out.push_str!(text)
+        Ok(())
+    }
+    // Whether the document is complete.
+    pub finish := (&self) -> Result((), errors.PrintError) {
+        self.open.len() > 0 => Err(self.wrong("an element is not closed"))
+        not self.rooted => Err(self.wrong("a document has a root element"))
+        Ok(())
+    }
+}

@@ -1,0 +1,86 @@
+use std.bytes
+
+// Where a piece of markup ends, without a look at what is in it. Each gives the end behind the
+// closing sign, or `None` when the bytes end first. `from` is where the look goes on.
+
+// The first `stop` at `from` or later, and what is behind it.
+pub behind := (src: &List(u8), from: int, stop: &str) -> Option(int) {
+    at := bytes.find(src, stop, from)?
+    Some(at + stop.len())
+}
+
+// A tag ends at a `>` outside of quotes, and at a `<`, which no tag holds: that is left for the
+// parser to refuse. `quote` is the one that is open.
+pub tag := (src: &List(u8), from: int, quote: &mut u8) -> Option(int) {
+    mut at := from
+    size := src.len()
+    while at < size {
+        if quote != 0 {
+            // Inside of quotes only two bytes matter.
+            while at < size and src[at] != quote and src[at] != '<' { at += 1 }
+            if at == size { break }
+            if src[at] == '<' { return Some(at) }
+            quote = 0
+            at += 1
+            continue
+        }
+        c := src[at]
+        if c == '>' { return Some(at + 1) }
+        if c == '<' { return Some(at) }
+        if c == '"' or c == '\'' { quote = c }
+        at += 1
+    }
+    None
+}
+
+// What a `<!DOCTYPE` is in the middle of.
+pub Nest := (
+    depth: int = 0
+    quote: u8 = 0
+    // The end of the comment or instruction that is open.
+    inside: Inside = Markup
+)
+pub Inside := Markup | Comment | Instruction
+
+// A `<!DOCTYPE ... >`, whose internal subset can hold `>` in many places. Gives the end, or where
+// to go on once there are more bytes.
+pub doctype := (src: &List(u8), from: int, nest: &mut Nest) -> (found: bool, at: int) {
+    mut at := from
+    size := src.len()
+    // A few bytes are left for the next look, so that `<!--` is not missed where it is cut.
+    while at < size {
+        c := src[at]
+        if nest.inside == Comment {
+            if c == '-' {
+                if at + 3 > size { break }
+                if src[at + 1] == '-' and src[at + 2] == '>' { nest.inside = Markup, at += 2 }
+            }
+        } else if nest.inside == Instruction {
+            if c == '?' {
+                if at + 2 > size { break }
+                if src[at + 1] == '>' { nest.inside = Markup, at += 1 }
+            }
+        } else if nest.quote != 0 {
+            if c == nest.quote { nest.quote = 0 }
+        } else if c == '"' or c == '\'' {
+            nest.quote = c
+        } else if c == '[' {
+            nest.depth += 1
+        } else if c == ']' {
+            nest.depth -= 1
+        } else if c == '>' and nest.depth <= 0 {
+            return (found = True, at = at + 1)
+        } else if c == '<' {
+            if at + 4 > size { break }
+            if src[at + 1] == '!' and src[at + 2] == '-' and src[at + 3] == '-' {
+                nest.inside = Comment
+                at += 3
+            } else if src[at + 1] == '?' {
+                nest.inside = Instruction
+                at += 1
+            }
+        }
+        at += 1
+    }
+    (found = False, at = at)
+}

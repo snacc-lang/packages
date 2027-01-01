@@ -1,0 +1,205 @@
+use std.(
+    fs
+    sort
+    strings
+)
+use xml
+
+// Runs the W3C XML conformance suite. `README.md` says where it is from and how to run this.
+
+// The catalogs of the suite, each with the directory that its paths start at.
+catalogs := [
+    "xmltest/xmltest.xml"
+    "sun/sun-valid.xml"
+    "sun/sun-invalid.xml"
+    "sun/sun-not-wf.xml"
+    "sun/sun-error.xml"
+    "japanese/japanese.xml"
+    "oasis/oasis.xml"
+    "ibm/ibm_oasis_invalid.xml"
+    "ibm/ibm_oasis_not-wf.xml"
+    "ibm/ibm_oasis_valid.xml"
+    "eduni/errata-2e/errata2e.xml"
+    "eduni/namespaces/1.0/rmt-ns10.xml"
+    "eduni/errata-3e/errata3e.xml"
+    "eduni/namespaces/errata-1e/errata1e.xml"
+    "eduni/errata-4e/errata4e.xml"
+    "eduni/misc/ht-bh.xml"
+]
+
+Count := (run: int = 0, agreed: int = 0)
+Totals := (
+    valid: Count = Count()
+    invalid: Count = Count()
+    broken: Count = Count()
+    equal: Count = Count()
+)
+
+main := (sys: System) -> Result {
+    Some(path) := sys.args().get(0) else => return Err("usage: suite DIRECTORY-OF-xmlconf")
+    root := sys.fs.dir(path)?
+    mut totals := Totals()
+    mut either := 0
+    mut skipped := 0
+    limits := xml.Limits(expand = 64 * 1024 * 1024, depth = 10_000)
+    for catalog in &catalogs {
+        text := fs.read_str(&root, catalog)?
+        (base, _) := catalog.cut_last("/").expect("a directory")
+        // Some catalogs are pieces of a document without a root.
+        body := {
+            text.cut("?>") is Some((first, rest)) and first.starts_with("<?xml") => rest
+            text
+        }
+        all: xml.Element = xml.parse("<all>{without_doctype(body)}</all>", limits).map_err((error) {
+            "{catalog}: {error}"
+        })?
+        mut tests: List(xml.Element) = []
+        collect(&all, &mut tests)
+        for one in &tests {
+            id := one.attr("ID").expect("an id")
+            kind := one.attr("TYPE").expect("a type")
+            if not applies(one) {
+                skipped += 1
+                continue
+            }
+            file := "{base}/{one.attr("URI").expect("a file")}"
+            source := fs.read_str(&root, &file)?
+            got: Result(xml.Document, xml.Error) = xml.parse(source, limits)
+            if kind == "error" {
+                either += 1
+                continue
+            }
+            // Which rules of namespaces a test wants broken without calling it an error.
+            plain := one.attr("NAMESPACE") == Some("no")
+            entities := one.attr("ENTITIES").or("none")
+            wanted := kind != "not-wf"
+            accepted := got is Ok(_)
+            agreed := accepted == wanted
+            if kind == "valid" {
+                totals.valid = Count(totals.valid.run + 1, totals.valid.agreed + { agreed => 1, 0 })
+            } else if kind == "invalid" {
+                totals.invalid = Count(
+                    totals.invalid.run + 1
+                    totals.invalid.agreed + { agreed => 1, 0 }
+                )
+            } else {
+                totals.broken = Count(
+                    totals.broken.run + 1
+                    totals.broken.agreed + { agreed => 1, 0 }
+                )
+            }
+            if not agreed {
+                said := got is { Ok(_) => "accepted", Err(error) => error.problem.str() }
+                sys.stdout.print(
+                    "DIFF {kind} {id} entities={entities} namespaces={not plain} {file}: {said}"
+                )
+            }
+            Some(expected) := one.attr("OUTPUT") else => continue
+            { got } is {
+                Ok(document) => {
+                    // Outputs that list the notations of the DTD do so in front: that part is left
+                    // out, since notations are read and not kept.
+                    given := fs.read_str(&root, "{base}/{expected}")?
+                    want := {
+                        given.cut("]>\n") is Some((head, tail)) and head.starts_with("<!DOCTYPE") =>
+                            tail
+                        given
+                    }
+                    have := clark(&document)
+                    same := want == have
+                    totals.equal = Count(
+                        totals.equal.run + 1
+                        totals.equal.agreed + { same => 1, 0 }
+                    )
+                    if not same {
+                        sys.stdout.print("OUTPUT {id} entities={entities} {file}")
+                    }
+                }
+                Err(_) => ()
+            }
+        }
+    }
+    sys.stdout.print("valid accepted    {totals.valid.agreed}/{totals.valid.run}")
+    sys.stdout.print("invalid accepted  {totals.invalid.agreed}/{totals.invalid.run}")
+    sys.stdout.print("not-wf refused    {totals.broken.agreed}/{totals.broken.run}")
+    sys.stdout.print("output equal      {totals.equal.agreed}/{totals.equal.run}")
+    sys.stdout.print("optional errors   {either}, not counted")
+    sys.stdout.print("for XML 1.1 or an edition before the fifth: {skipped}, not run")
+    Ok(())
+}
+
+// A catalog can declare a DOCTYPE of its own, which cannot stand inside of another element.
+without_doctype := (text: str) -> str {
+    Some((before, rest)) := text.cut("<!DOCTYPE") else => return text
+    (_, after) := rest.cut("]>").expect("closed")
+    "{before}{after}"
+}
+collect := (of: &xml.Element, out: &mut List(xml.Element)) {
+    for one in of.elements() {
+        if one.name.local == "TEST" { out.push!(one.copy()) } else { collect(one, out) }
+    }
+}
+// Whether a test is about XML 1.0 in its fifth edition and namespaces 1.0.
+applies := (one: &xml.Element) -> bool {
+    recommendation := one.attr("RECOMMENDATION").or("XML1.0")
+    recommendation.starts_with("XML1.1") or recommendation.starts_with("NS1.1") => False
+    one.attr("VERSION") == Some("1.1") => False
+    one.attr("EDITION") is Some(editions) => editions.split(" ").has("5")
+    True
+}
+
+// The canonical form of James Clark, which the outputs of the suite are written in. Notations of a
+// DTD, which some of them have, are not kept.
+clark := (document: &xml.Document) -> str {
+    mut out: List(u8) = []
+    for node in &document.before { beside(&mut out, node) }
+    element(&mut out, &document.root)
+    for node in &document.after { beside(&mut out, node) }
+    str.from(&out)
+}
+beside := (out: &mut List(u8), node: &xml.Node) {
+    node is {
+        Instruction(target, data) => out.push_str!("<?{target} {data}?>")
+        _ => ()
+    }
+}
+element := (out: &mut List(u8), of: &xml.Element) {
+    out.push!('<')
+    out.push_str!(&of.name.str())
+    mut all: List((name: str, value: str)) = []
+    for one in &of.declares {
+        name := { one.prefix == "" => "xmlns", "xmlns:{one.prefix}" }
+        all.push!((name = name, value = one.ns.copy()))
+    }
+    for one in &of.attributes { all.push!((name = one.name.str(), value = one.value.copy())) }
+    for one in &all.sorted_on((one) { one.name.copy() }) {
+        out.push_str!(" {one.name}=\"")
+        escaped(out, &one.value)
+        out.push!('"')
+    }
+    out.push!('>')
+    for node in &of.nodes {
+        node is {
+            Element(child) => element(out, &child)
+            Text(text) => escaped(out, &text)
+            Instruction(target, data) => out.push_str!("<?{target} {data}?>")
+            _ => ()
+        }
+    }
+    out.push_str!("</{of.name}>")
+}
+escaped := (out: &mut List(u8), text: &str) {
+    for i in 0..text.len() {
+        c := text[i]
+        c is {
+            '&' => out.push_str!("&amp;")
+            '<' => out.push_str!("&lt;")
+            '>' => out.push_str!("&gt;")
+            '"' => out.push_str!("&quot;")
+            '\t' => out.push_str!("&#9;")
+            '\n' => out.push_str!("&#10;")
+            '\r' => out.push_str!("&#13;")
+            _ => out.push!(c)
+        }
+    }
+}

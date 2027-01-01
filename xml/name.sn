@@ -1,0 +1,69 @@
+use std.numbers
+
+// Names with their namespaces, and what a start tag holds.
+
+// The namespace of the prefix `xml`, as in `xml:lang`.
+pub xml_space := "http://www.w3.org/XML/1998/namespace"
+// That of `xmlns` itself, which nothing can be bound to.
+pub xmlns_space := "http://www.w3.org/2000/xmlns/"
+
+// A name: what stands behind the `:`, the namespace, and the prefix it was written with. `ns` is
+// `""` where there is none.
+pub Name := (local: str, ns: str = "", prefix: str = "") {
+    // Whether it is this name. The prefix means nothing.
+    pub matches := (&self, local: &str, ns: str = "") -> bool {
+        self.local == local and self.ns == ns
+    }
+    // As it is written: `prefix:local`.
+    pub str := (&self) -> str {
+        self.prefix == "" => self.local.copy()
+        "{self.prefix}:{self.local}"
+    }
+}
+
+// An attribute that declares no namespace.
+pub Attribute := (name: Name, value: str)
+// `xmlns="..."`, with an empty prefix, or `xmlns:prefix="..."`.
+pub Declaration := (prefix: str, ns: str)
+
+// Where something was read: a line and a column from 1, or 0 for what was not read. It says nothing
+// about what a thing is, so all of them are equal.
+pub Spot := (line: int = 0, column: int = 0) {
+    pub == := (&self, other: &Self) -> bool { True }
+    pub hash := (&self) -> int { 0 }
+}
+
+// A start tag: the name, the attributes and the namespaces that it declares.
+pub Tag := (
+    name: Name
+    attributes: List(Attribute) = []
+    declares: List(Declaration) = []
+    at: Spot = Spot()
+)
+
+// The declarations that are in force, the inner ones last.
+pub Scope := (all: List(Declaration) = []) {
+    // The namespace of a prefix, or `None` where nothing declares it. The empty prefix names no
+    // namespace until it is declared.
+    // `below`: only the declarations that were made before that many.
+    pub find := (&self, prefix: &str, below: int = int.max()) -> Option(str) {
+        mut at := numbers.min(below, self.all.len())
+        while at > 0 {
+            at -= 1
+            if self.all[at].prefix == prefix { return Some(self.all[at].ns.copy()) }
+        }
+        prefix == "" => Some("")
+        prefix == "xml" => Some(xml_space)
+        None
+    }
+}
+
+// Why a prefix cannot be declared for a namespace, or `None`.
+pub undeclarable := (prefix: &str, ns: &str) -> Option(str) {
+    prefix == "xmlns" => Some("the prefix `xmlns` cannot be declared")
+    prefix == "xml" and ns != xml_space => Some("the prefix `xml` has one namespace of its own")
+    prefix != "xml" and ns == xml_space => Some("only the prefix `xml` has this namespace")
+    ns == xmlns_space => Some("nothing can have the namespace of `xmlns`")
+    prefix != "" and ns == "" => Some("a prefix cannot be given no namespace")
+    None
+}

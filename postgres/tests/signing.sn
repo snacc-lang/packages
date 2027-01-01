@@ -1,0 +1,90 @@
+use must
+use postgres
+use std.strings
+
+// Who gets in, how, and who does not.
+
+// What a connection says when it fails, or "in".
+said := (client: &postgres.Client, to: postgres.Options) -> str {
+    client.open(to) is {
+        Ok(_) => "in"
+        Err(why) => why.str()
+    }
+}
+
+pub all := (
+    client: &postgres.Client
+    stranger: &postgres.Client
+    ann: &postgres.Options
+    work: &str
+) -> Result((), postgres.Error) {
+    who := (db: &postgres.Connection) -> Result((str, bool), postgres.Error) {
+        db.one("select current_user::text, coalesce((select ssl from pg_stat_ssl where pid = pg_backend_pid()), false)")
+    }
+    db := client.open(ann.copy())?
+    must.that(who(&db)? == ("ann", True))
+
+    mut bound := ann.copy()
+    bound.binding = .Required
+    must.that(said(client, bound) == "in")
+
+    mut open := ann.copy()
+    open.tls = .Off
+    plain := client.open(open.copy())?
+    must.that(who(&plain)? == ("ann", False))
+
+    mut local := ann.copy()
+    local.socket = Some(work.copy())
+    through := client.open(local.copy())?
+    must.that(who(&through)? == ("ann", False))
+    local.binding = .Required
+    must.that(said(client, local).has("channel binding is required"))
+
+    address := "postgres://ann:correct%20horse@localhost:{ann.port}/shop?channel_binding=require"
+    must.that(client.connect(address) is Ok(_))
+
+    mut wrong := ann.copy()
+    wrong.password = Some("correct house")
+    client.open(wrong) is {
+        Err(why) => must.that(why.code() == "28P01")
+        Ok(_) => panic("a wrong password got in")
+    }
+    must.that(said(stranger, ann.copy()).has("certificate"))
+    mut numbered := ann.copy()
+    numbered.host = "127.0.0.1"
+    must.that(said(client, numbered).has("certificate"))
+
+    open.password = None
+    must.that(said(client, open).has("asks for a password"))
+
+    mut trudy := ann.copy()
+    trudy.user = "trudy"
+    must.that(said(client, trudy.copy()) == "in")
+    trudy.tls = .Off
+    must.that(said(client, trudy.copy()).has("asked for no proof"))
+    trudy.password = None
+    must.that(said(client, trudy) == "in")
+
+    mut carl := ann.copy()
+    carl.user = "carl"
+    must.that(said(client, carl.copy()).has("set `cleartext = True`"))
+    carl.cleartext = True
+    must.that(said(client, carl.copy()) == "in")
+    carl.tls = .Off
+    must.that(said(client, carl).has("over a connection that nothing protects"))
+
+    mut mona := ann.copy()
+    mona.user = "mona"
+    must.that(said(client, mona).has("MD5"))
+
+    mut nowhere := ann.copy()
+    nowhere.database = Some("no such")
+    client.open(nowhere) is {
+        Err(why) => must.that(why.code() == "3D000")
+        Ok(_) => panic("a database that is not there")
+    }
+    mut closed := ann.copy()
+    closed.port = 1
+    must.that(said(client, closed) != "in")
+    Ok(())
+}

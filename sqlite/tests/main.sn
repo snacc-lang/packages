@@ -1,0 +1,31 @@
+use border
+use sharing
+use std.process
+
+// What needs files, so no `test` can do it: `snacc run --guard tests` from the directory of the
+// package. It works in a directory of its own below where it is started, and fails when what it
+// sees differs.
+
+// Windows makes no links for an ordinary user.
+linked := () -> str {
+    process.system == "windows" => ""
+    "`link.db` is a link: a database and its journals are plain files; `near.db` is a link: a database and its journals are plain files; path escapes the directory; opened; `b.db-journal` is a link: a database and its journals are plain files; `b.db-wal` is a link: a database and its journals are plain files; `b.db-shm` is a link: a database and its journals are plain files; "
+}
+main := (sys: System) -> Result {
+    temp := sys.fs.temp_dir(".")?
+    dir := temp.dir()
+    names :=
+        "path escapes the directory; that is no name of a file; that is no name of a file; that is no name of a file; a byte 0; no such file; no such file; {linked()}True; True; outside: False"
+    for (what, seen, wanted) in [
+        ("kept", border.kept(dir)?, "2 rows, a.db")
+        ("names", border.names(dir)?, names)
+        ("journals", border.journals(dir)?, "True; opened")
+        ("options", border.options(dir)?, "wal True True; wal; 1; 8; 26")
+        ("locks", sharing.locks(dir)?, "busy True; 0; 1")
+        ("tasks", sharing.tasked(&sys.tasks, dir)?, "400 400")
+    ] {
+        sys.stdout.print("{what}: {seen}")
+        if seen != wanted { panic("{what}: wanted {wanted}") }
+    }
+    Ok(())
+}

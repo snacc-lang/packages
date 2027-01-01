@@ -1,0 +1,133 @@
+use chars
+use errors
+use std.maps
+use std.strings
+
+// References, and what a document declares for them and for its attributes.
+
+pub Entity := Text(str) | External | Unparsed
+
+// An attribute that the DTD says something about: whether its value is a list of words, whose
+// spaces count once, and what it is where a tag leaves it out.
+pub Declared := (name: str, words: bool, default: Option(str))
+
+// What a document declares, and how much of that may still be applied.
+pub Declarations := (
+    // How many bytes the DTD may add to the document.
+    left: int = 0
+    // How many attributes one element can be given declarations for.
+    most: int = 256
+    entities: maps.Map(str, Entity) = maps.Map.new()
+    // The attributes of each element, by its name as written.
+    lists: maps.Map(str, List(Declared)) = maps.Map.new()
+) {
+    // Takes what the DTD adds from what it may add.
+    pub spend! := (&mut self, count: int, what: str) -> Result((), errors.Problem) {
+        count > self.left => Err(errors.Problem.Unapplied(what))
+        self.left -= count
+        Ok(())
+    }
+    // Appends what `&name;` stands for, in the content or, with `quoted`, in an attribute.
+    pub put! := (
+        &mut self
+        out: &mut List(u8)
+        name: &str
+        quoted: bool
+        deep: int = 0
+    ) -> Result((), errors.Problem) {
+        standard(name) is Some(c) => {
+            out.push!(c)
+            Ok(())
+        }
+        Some(entity) := self.entities.get(name) else => Err(errors.Problem.Entity(name.copy()))
+        text := entity is {
+            Text(text) => text
+            External => return Err(errors.Problem.External(name.copy()))
+            Unparsed =>
+                return Err(errors.Problem.Broken("an unparsed entity cannot be referred to"))
+        }
+        // An entity that holds itself would go on until nothing is left.
+        deep == 16 => Err(errors.Problem.TooDeep(16))
+        self.spend!(text.len() + 1, "declares an entity that the document uses")?
+        bytes := text.bytes()
+        mut at := 0
+        while at < bytes.len() {
+            c := bytes[at]
+            if c == '<' {
+                if quoted { return Err(errors.Problem.Broken("`<` in the value of an attribute")) }
+                return Err(errors.Problem.Markup(name.copy()))
+            }
+            if c != '&' {
+                out.push!({ quoted and chars.is_space(c) => ' ', c })
+                at += 1
+                continue
+            }
+            Ok((found, after)) := reference(&bytes, at, bytes.len()) else =>
+                return Err(errors.Problem.Broken("an entity holds a `&` that begins no reference"))
+            found is {
+                Code(code) => push_code(out, code)
+                Named(inner) => self.put!(out, &inner, quoted, deep + 1)?
+            }
+            at = after
+        }
+        Ok(())
+    }
+}
+
+standard := (name: &str) -> Option(u8) {
+    name == "lt" => Some('<')
+    name == "gt" => Some('>')
+    name == "amp" => Some('&')
+    name == "apos" => Some('\'')
+    name == "quot" => Some('"')
+    None
+}
+
+// The value of a list of words: one space between them, and none around.
+pub single_spaced := (value: &str) -> str {
+    mut kept: List(str) = []
+    for word in value.split(" ") { if word != "" { kept.push!(word) } }
+    kept.join(" ")
+}
+
+pub push_code := (out: &mut List(u8), code: int) {
+    if not out.push_rune!(code) { panic("a character of XML is a code point") }
+}
+
+pub Reference := Code(int) | Named(str)
+
+// The reference whose `&` stands at `at`, and what is behind its `;`.
+pub reference := (src: &List(u8), at: int, end: int) -> Result((Reference, int), errors.Bad) {
+    mut to := at + 1
+    if to < end and src[to] == '#' {
+        to += 1
+        hex := to < end and src[to] == 'x'
+        if hex { to += 1 }
+        mut code := 0
+        first := to
+        while to < end {
+            digit := hex_digit(src[to])
+            if digit < 0 or (not hex and digit > 9) { break }
+            if code <= 0x10FFFF { code = code * { hex => 16, 10 } + digit }
+            to += 1
+        }
+        if to == first or to >= end or src[to] != ';' {
+            return Err(
+                errors.Bad(at, errors.Problem.Broken("a character reference is `&#1;` or `&#x1;`"))
+            )
+        }
+        if not chars.is_char(code) { return Err(errors.Bad(at, errors.Problem.Forbidden(code))) }
+        return Ok((Reference.Code(code), to + 1))
+    }
+    stop := chars.name_end(src, to, end)
+    stop == to or stop >= end or src[stop] != ';' =>
+        Err(errors.Bad(at, errors.Problem.Broken("`&` begins a reference: write `&amp;`")))
+    Ok((Reference.Named(chars.cut(src, to, stop)), stop + 1))
+}
+
+hex_digit := (c: u8) -> int {
+    c >= '0' and c <= '9' => int(c - '0')
+    c >= 'a' and c <= 'f' => c - 'a' + 10
+    c >= 'A' and c <= 'F' => c - 'A' + 10
+    -1
+}

@@ -1,0 +1,277 @@
+pub(package, engine)
+
+use engine.bind
+use engine.bytes
+use engine.database
+use engine.errors
+use engine.handles
+use engine.linked
+use engine.row
+use engine.sample
+use std.c
+use std.strings
+
+// A prepared statement: its values go in, its rows come out, and it can be used again.
+
+// What happens to the statement of SQLite when this is dropped. One that was lent to `Rows` stays
+// with the `Statement` that it came from.
+pub(engine) Release := Kept | Lent(&Statement)
+
+// PERSISTENT: it will be around for a while.
+persistent: u32 = 1
+// SQLITE_ROW and SQLITE_DONE.
+ready := 100
+finished := 101
+
+// A statement that is prepared. When it is dropped it is kept for the same SQL.
+pub Statement := priv (
+    db: &database.Database
+    stmt: handles.Stmt
+    sql: str
+    release: Release
+) {
+    pub drop! := (&mut self) {
+        _ = linked.reset(self.stmt)
+        _ = linked.clear(self.stmt)
+        self.release is {
+            Kept => self.db.give(self.stmt, linked.sql(self.stmt).address)
+            Lent(_) => ()
+        }
+    }
+    // A statement that is being read by `rows` cannot be started again.
+    start(P) := (&self, params: &P) -> Result((), errors.Error) {
+        if linked.stmt_busy(self.stmt) != 0 {
+            why := "this statement is still being read: drop its rows first"
+            return Err(errors.Parameter(why, self.sql.copy()))
+        }
+        _ = linked.clear(self.stmt)
+        self.db.locked((_) { bind.all(self.stmt, params, self.sql) })
+    }
+    // Whether there is a row now. At the end and after an error the statement is ready again.
+    step := (&self) -> Result(bool, errors.Error) {
+        self.db.locked((db) {
+            code := int(linked.step(self.stmt))
+            code == ready => Ok(True)
+            out: Result(bool, errors.Error) = {
+                code == finished => Ok(False)
+                Err(errors.of(db, self.sql))
+            }
+            _ = linked.reset(self.stmt)
+            out
+        })
+    }
+    finish := (&self) { _ = linked.reset(self.stmt) }
+
+    // Runs it to the end and says how many rows it changed. One that gives rows is refused.
+    pub exec(P) := (&self, params: &P = &()) -> Result(int, errors.Error) {
+        self.start(params)?
+        db := self.db.connection()
+        before := linked.total_changes(db)
+        if self.step()? {
+            self.finish()
+            why := "the statement gives rows: ask for them with `all`, `get` or `rows`"
+            return Err(errors.Column(why, self.sql.copy()))
+        }
+        { linked.total_changes(db) == before => Ok(0), Ok(linked.changes(db)) }
+    }
+    // All rows, each as an `R`.
+    pub all(R, P) := (&self, params: &P = &()) -> Result(List(R), errors.Error) {
+        self.start(params)?
+        mut out: List(R) = []
+        mut more := self.step()?
+        plan: row.Plan(R) = self.planned()?
+        while more {
+            one: R = self.read(&plan)?
+            out.push!(one)
+            more = self.step()?
+        }
+        Ok(out)
+    }
+    // The row, or `None` when there is none.
+    pub get(R, P) := (&self, params: &P = &()) -> Result(Option(R), errors.Error) {
+        self.start(params)?
+        more := self.step()?
+        plan: row.Plan(R) = self.planned()?
+        not more => Ok(None)
+        one: R = self.read(&plan)?
+        // Reading on to the end is also what commits an `insert .. returning`.
+        if self.step()? {
+            self.finish()
+            return Err(errors.ManyRows(self.sql.copy()))
+        }
+        Ok(Some(one))
+    }
+    // The only row, which has to be there.
+    pub one(R, P) := (&self, params: &P = &()) -> Result(R, errors.Error) {
+        got: Option(R) = self.get(params)?
+        { got } is {
+            Some(it) => Ok(it)
+            None => Err(errors.NoRow(self.sql.copy()))
+        }
+    }
+    planned(R) := (&self) -> Result(row.Plan(R), errors.Error) {
+        out: Result(row.Plan(R), errors.Error) = row.plan(self.stmt, self.sql)
+        if out is Err(_) { self.finish() }
+        out
+    }
+    read(R) := (&self, plan: &row.Plan(R)) -> Result(R, errors.Error) {
+        out: Result(R, errors.Error) = row.whole(self.stmt, plan, self.sql)
+        if out is Err(_) { self.finish() }
+        out
+    }
+    // The rows one by one. The statement is borrowed until they are dropped.
+    pub rows(R, P) := (&self, params: &P = &()) -> Result(Rows(R), errors.Error) {
+        self.start(params)?
+        Statement(self.db, self.stmt, self.sql.copy(), Lent(self)).opened()
+    }
+    pub(engine) into_rows(R, P) := (self, params: &P) -> Result(Rows(R), errors.Error) {
+        self.start(params)?
+        self.opened()
+    }
+    // Goes to the first row at once: a statement is only busy from there on, and what is wrong with
+    // it is said by the call that started it.
+    opened(R) := (self) -> Result(Rows(R), errors.Error) {
+        found := self.step()?
+        plan: row.Plan(R) = self.planned()?
+        Ok(Rows(self, plan, found, not found))
+    }
+}
+
+// The rows of a statement that runs. After an error there are no more.
+pub Rows(R) := priv (from: Statement, plan: row.Plan(R), waiting: bool, over: bool) {
+    // The next row, or why there is none; `None` at the end.
+    pub next! := (&mut self) -> Option(Result(R, errors.Error)) {
+        self.over => None
+        if not self.waiting {
+            more := self.from.step()
+            more is Err(why) => {
+                self.over = True
+                return Some(Err(why))
+            }
+            Ok(found) := more else => return None
+            if not found {
+                self.over = True
+                return None
+            }
+        }
+        self.waiting = False
+        out: Result(R, errors.Error) = self.from.read(&self.plan)
+        if out is Err(_) { self.over = True }
+        Some(out)
+    }
+}
+
+// The same SQL many times over: each statement of a script, one after the other.
+pub(engine) script := (db: &database.Database, sql: &str) -> Result((), errors.Error) {
+    refuse_zero(sql)?
+    mut at := 0
+    while at < sql.len() {
+        (stmt, next) := prepared(db, sql, at, 0)?
+        at = next
+        if stmt.at == 0 { continue }
+        out: Result((), errors.Error) = db.locked((conn) {
+            mut code := ready
+            while code == ready { code = int(linked.step(stmt)) }
+            code == finished => Ok(())
+            Err(errors.of(conn, sql))
+        })
+        _ = linked.finalize(stmt)
+        out?
+    }
+    Ok(())
+}
+// SQLite stops at a 0, and what stands behind it would be left out without a word.
+refuse_zero := (sql: &str) -> Result((), errors.Error) {
+    for i in 0..sql.len() {
+        if sql[i] == 0 { return Err(errors.Parameter("the SQL has a byte 0 at {i}", "")) }
+    }
+    Ok(())
+}
+// The statement that begins at byte `at`, and where the next one does. No statement is where only
+// blanks and comments are left.
+prepared := (
+    db: &database.Database
+    sql: &str
+    at: int
+    flags: u32
+) -> Result((handles.Stmt, int), errors.Error) {
+    db.locked((conn) {
+        out: c.Memory(handles.Stmt) = c.Memory.new()
+        tail: c.Memory(int) = c.Memory.new()
+        from := bytes.of(sql)
+        code := linked.prepare(
+            conn
+            from + at
+            i32(sql.len() - at)
+            flags
+            out.pointer()
+            tail.pointer()
+        )
+        code != 0 => {
+            found := errors.of(conn, sql)
+            found is Sql(extended, message, text, place) => Err(errors.Sql(
+                extended
+                message
+                text
+                place.map((it) { it + at })
+            ))
+            Err(found)
+        }
+        Ok((out.get(), tail.get() - from))
+    })
+}
+pub(engine) new := (db: &database.Database, sql: str) -> Result(Statement, errors.Error) {
+    refuse_zero(sql)?
+    db.take(sql) is Some(kept) => Ok(Statement(db, kept, sql, Kept))
+    (stmt, next) := prepared(db, sql, 0, persistent)?
+    stmt.at == 0 => Err(errors.Parameter("there is no statement in the SQL", sql))
+    mut at := next
+    while at < sql.len() {
+        more := prepared(db, sql, at, 0)
+        more is Ok((other, end)) and other.at == 0 => {
+            at = end
+            continue
+        }
+        if more is Ok((other, _)) { _ = linked.finalize(other) }
+        _ = linked.finalize(stmt)
+        why := "more than one statement: `run` takes a script, and everything else takes one"
+        return Err(errors.Parameter(why, sql))
+    }
+    Ok(Statement(db, stmt, sql, Kept))
+}
+
+test "a statement is kept, and read row by row" {
+    db := sample.people()?
+    before := db.statements()
+    for i in 0..100 { _ = db.exec("update person set age = ? where id = 1", i)? }
+    db.statements() == before + 1
+    for i in 0..100 { got: int = db.one("select {i}")?, got == i }
+    db.statements() <= 32
+    find := db.prepare("select full_name from person where id >= ? order by id")?
+    first: List(str) = find.all(1)?
+    first == ["ada", "bob"]
+    if first.len() == 2 {
+        from := 2
+        rows: Rows(str) = find.rows(from)?
+        // Before the first row is read as well.
+        again: Result(List(str), errors.Error) = find.all(1)
+        sample.said(again).starts_with("this statement is still being read")
+        mut seen: List(str) = []
+        for one in rows { seen.push!(one?) }
+        seen == ["bob"]
+    }
+    find.all(2)? == ["bob"]
+    // The same SQL while it is read gets a statement of its own.
+    // Named: until `R` is known the result counts as borrowing every argument, a temporary too.
+    none := ()
+    outer: Rows(int) = db.rows("select id from person order by id", none)?
+    mut all: List(int) = []
+    for id in outer {
+        inner: List(int) = db.all("select id from person order by id")?
+        inner == [1, 2]
+        all.push!(id?)
+    }
+    all == [1, 2]
+    added: List(int) = db.all("insert into person(full_name) values('c'), ('d') returning id")?
+    added == [3, 4] and db.last_id() == 4 and db.is_autocommit()
+}

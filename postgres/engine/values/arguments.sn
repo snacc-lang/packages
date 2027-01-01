@@ -1,0 +1,68 @@
+pub(package, engine)
+
+use engine.statements
+use engine.values.encode
+use engine.values.shape
+use engine.values.value
+use std.encoding.binary
+
+// The values of a statement, by their places: `$1` is the first. One value, or a tuple of them.
+
+// Values of whatever types, as many as there are when the program runs.
+pub Args := (values: List(value.Value))
+
+one(T) := (
+    item: &T
+    types: &List(u32)
+    out: &mut statements.Bound
+) -> Result((), str) {
+    place := out.count
+    place >= types.len() => {
+        out.count += 1
+        Ok(())
+    }
+    start := out.body.len()
+    binary.push(&mut out.body, i32(0), binary.Big)
+    format := encode.put(item, types[place], &mut out.body).map_err((why) {
+        "parameter ${place + 1}: {why}"
+    })?
+    if format is Some(how) {
+        out.formats.push!(how)
+        binary.put(&mut out.body, start, u32(out.body.len() - start - 4), binary.Big)
+    } else {
+        out.formats.push!(1)
+        binary.put(&mut out.body, start, u32.max(), binary.Big)
+    }
+    out.count += 1
+    Ok(())
+}
+
+// `params` as the server takes them, whose types it says. Nothing is sent when one does not fit.
+pub bind(P) := (params: &P, types: &List(u32)) -> Result(statements.Bound, str) {
+    mut out := statements.Bound()
+    if P is Args {
+        for item in &params.values { one(item, types, &mut out)? }
+    } else {
+        if @{
+            form: shape.Shape(P) = shape.Shape.of()
+            form.single
+        } {
+            one(params, types, &mut out)?
+        } else {
+            for v in @P.variants {
+                if @(v.name != "") {
+                    @panic("{P.name} is a record: give its fields as a tuple, or as postgres.Json")
+                }
+                for f in @v.fields {
+                    if @(f.name != "") { @panic("give a tuple without names: they are by place") }
+                    one(&params.@f, types, &mut out)?
+                }
+            }
+        }
+    }
+    out.count != types.len() => {
+        given := { out.count == 1 => "1 value is", "{out.count} values are" }
+        Err("the statement has {types.len()} parameters, and {given} given")
+    }
+    Ok(out)
+}

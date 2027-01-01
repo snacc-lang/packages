@@ -1,0 +1,225 @@
+pub(package, engine)
+
+use engine.values.literal
+use engine.values.moments
+use engine.values.numeric
+use engine.values.oids
+use engine.values.shape
+use engine.values.value
+use std.big
+use std.date
+use std.encoding.binary
+use std.encoding.json
+use std.encoding.record
+use std.lists
+use std.uuid
+
+// A value of a row as a type of the program. The error says why not, and is "" where the two types
+// do not go together at all.
+
+// Bytes of a value, from `from` to `to`, and none for NULL, which has `from` below 0.
+pub Cell := (bytes: &List(u8), from: int, to: int, oid: u32, binary: bool) {
+    pub len := (&self) -> int { self.to - self.from }
+    pub text := (&self) -> str { str.from_slice(self.bytes, self.from, self.to) }
+    copied := (&self) -> List(u8) { self.bytes.slice(self.from, self.to) }
+    // Whether the bytes are the text of the value.
+    is_text := (&self) -> bool { not self.binary or not oids.is_binary(self.oid) }
+}
+
+Cell {
+    pub get(T) := (&self) -> Result(T, str) {
+        if T is Option(Option(_)) { @panic("there is only one NULL, so one Option") }
+        if T is Option(I) {
+            self.from < 0 => return Ok(None)
+            return Ok(Some(self.get()?))
+        }
+        T is value.Value => self.dynamic()
+        self.from < 0 => Err("it is NULL: use Option({T.name})")
+        T is Rc(I) => Ok(Rc(self.get()?))
+        if T is bool {
+            self.oid != oids.boolean => return Err("")
+            self.len() != 1 => return Err("it is not one byte")
+            return Ok(self.bytes[self.from] != 0)
+        }
+        if T is Integer {
+            if self.oid == oids.numeric {
+                whole := numeric.read(&self.copied())?.trimmed()
+                whole.scale() != 0 => return Err("{whole} is no whole number")
+                units := whole.units()
+                if units.int() is Some(small) {
+                    if T.from(small) is Some(out) { return Ok(out) }
+                } else if units.sign() > 0 and units.bit_len() <= 64 {
+                    bytes := units.bytes()
+                    if T.from(binary.read_uint(&bytes, 0, bytes.len(), binary.Big)) is Some(out) {
+                        return Ok(out)
+                    }
+                }
+                return Err("{whole} is out of range for {T.name}")
+            }
+            n := self.signed()?
+            if T.from(n) is Some(out) { return Ok(out) }
+            return Err("{n} is out of range for {T.name}")
+        }
+        if T is Float {
+            if self.oid == oids.float4 and self.len() == 4 {
+                bits := read_u32(self.bytes, self.from)
+                return Ok(T(f32.from_bits(bits)))
+            }
+            if self.oid == oids.float8 and self.len() == 8 {
+                if T is f32 { return Err("a float8 loses digits as f32: use f64") }
+                return Ok(T(f64.from_bits(read_u64(self.bytes, self.from))))
+            }
+            return Err("")
+        }
+        if T is str {
+            not self.is_text() => return Err("cast it with `::text` in the query")
+            return Ok(self.text())
+        }
+        T is List(u8) and self.oid == oids.bytea => Ok(self.copied())
+        T is List(I) => self.items()
+        T is date.Date => self.moment()
+        if T is uuid.Uuid {
+            if self.oid == oids.uuid {
+                Some(id) := uuid.from(&self.copied()) else => return Err("it is not 16 bytes")
+                return Ok(id)
+            }
+            not self.is_text() => return Err("")
+            return uuid.parse(&self.text()).map_err((why) { why.str() })
+        }
+        if T is big.Int {
+            n := self.decimal()?.trimmed()
+            n.scale() != 0 => return Err("{n} is no whole number")
+            return Ok(n.units())
+        }
+        T is big.Decimal => self.decimal()
+        T is json.Value => self.document()
+        T is value.Json(I) => Ok(value.Json(self.document()?))
+        if @(T.attr() is Some(record.Text(_))) {
+            not self.is_text() => return Err("")
+            text := self.text()
+            Ok(out) := record.parse(&text) else => return Err(record.unread(@T.attr(), &text).str())
+            return Ok(out)
+        }
+        if @{
+            form: shape.Shape(T) = shape.Shape.of()
+            form.bare
+        } {
+            not self.is_text() => return Err("")
+            name := self.text()
+            for v in @T.variants {
+                if name == @record.name(v.attr(), v.name) {
+                    return Ok(v.new(for _ in @v.fields { self.get()? }))
+                }
+            }
+            return Err("`{name}` is no variant of {T.name}")
+        } else {
+            @panic(
+                "{T.name} is no value of a column: a record is read from `json` as postgres.Json"
+            )
+        }
+    }
+    signed := (&self) -> Result(int, str) {
+        self.oid == oids.int4 and self.len() == 4 => Ok(int(read_i32(self.bytes, self.from)))
+        self.oid == oids.int8 and self.len() == 8 => Ok(read_int(self.bytes, self.from))
+        self.oid == oids.int2 and self.len() == 2 => Ok(int(read_i16(self.bytes, self.from)))
+        Err("")
+    }
+    decimal := (&self) -> Result(big.Decimal, str) {
+        self.oid == oids.numeric => numeric.read(&self.copied())
+        Ok(big.Decimal.new(self.signed()?))
+    }
+    moment := (&self) -> Result(date.Date, str) {
+        beyond := "it is infinite, or further off than a Date holds"
+        if (self.oid == oids.timestamp or self.oid == oids.timestamptz) and self.len() == 8 {
+            count := read_int(self.bytes, self.from)
+            return moments.from_micros(count).ok_or(beyond)
+        }
+        if self.oid == oids.date and self.len() == 4 {
+            count := int(read_i32(self.bytes, self.from))
+            return moments.from_days(count).ok_or(beyond)
+        }
+        Err("")
+    }
+    // `json` and `jsonb` come as their text, and in an array `jsonb` has the number of its form
+    // first.
+    document(T) := (&self) -> Result(T, str) {
+        not self.is_text() => Err("")
+        mut from := self.from
+        if self.binary and self.oid == oids.jsonb {
+            self.len() == 0 or self.bytes[from] != 1 => return Err("a jsonb of an unknown form")
+            from += 1
+        }
+        text := str.from_slice(self.bytes, from, self.to)
+        json.parse(text).map_err((why) { why.str() })
+    }
+    items(T) := (&self) -> Result(List(T), str) {
+        if oids.element(self.oid) is None {
+            // An array that is not known, as its text.
+            not self.is_text() => return Err("")
+            Some(texts) := literal.read(&self.text()) else => return Err("")
+            mut out: List(T) = []
+            for (i, one) in texts.enumerate() {
+                bytes := { one is { Some(text) => text.bytes(), None => [] } }
+                from := { one is None => -1, 0 }
+                inner := Cell(&bytes, from, bytes.len(), oids.unknown, False)
+                out.push!(inner.get().map_err((why) { "item {i}: {why}" })?)
+            }
+            return Ok(out)
+        }
+        Some(of) := oids.element(self.oid) else => return Err("")
+        self.len() < 12 => Err("the array is cut short")
+        dims := int(read_i32(self.bytes, self.from))
+        dims == 0 => Ok([])
+        dims != 1 => Err("it has {dims} dimensions, and a List has one")
+        self.len() < 20 => Err("the array is cut short")
+        count := int(read_i32(self.bytes, self.from + 12))
+        // Each item takes at least its length.
+        count < 0 or count > (self.len() - 20) / 4 => Err("the array says more items than it has")
+        mut at := self.from + 20
+        mut out: List(T) = []
+        out.reserve!(count)
+        for i in 0..count {
+            self.to - at < 4 => return Err("the array is cut short")
+            size := int(read_i32(self.bytes, at))
+            at += 4
+            size < -1 or size > self.to - at => return Err("the array is cut short")
+            from := { size < 0 => -1, at }
+            inner := Cell(self.bytes, from, at + size, of, True)
+            out.push!(inner.get().map_err((why) { "item {i}: {why}" })?)
+            if size > 0 { at += size }
+        }
+        Ok(out)
+    }
+    dynamic := (&self) -> Result(value.Value, str) {
+        self.from < 0 => Ok(value.Value.Null)
+        oid := self.oid
+        oid == oids.boolean => Ok(value.Value.Bool(self.get()?))
+        oid == oids.int2 or oid == oids.int4 or oid == oids.int8 =>
+            Ok(value.Value.Int(self.signed()?))
+        oid == oids.float4 or oid == oids.float8 => Ok(value.Value.Float(self.get()?))
+        oid == oids.bytea => Ok(value.Value.Bytes(self.copied()))
+        if oid == oids.numeric {
+            // `NaN` and the infinities are no numbers of `Decimal`.
+            bytes := self.copied()
+            return numeric.read(&bytes) is {
+                Ok(n) => Ok(value.Value.Numeric(n))
+                Err(why) => numeric.special(&bytes).map((x) { value.Value.Float(x) }).ok_or(why)
+            }
+        }
+        oid == oids.timestamp or oid == oids.timestamptz or oid == oids.date =>
+            Ok(value.Value.Time(self.moment()?))
+        oid == oids.uuid => Ok(value.Value.Uuid(self.get()?))
+        oid == oids.json or oid == oids.jsonb => Ok(value.Value.Document(self.document()?))
+        if oids.element(oid) is Some(_) {
+            all: List(value.Value) = self.items()?
+            return Ok(value.Value.Array(all))
+        }
+        Ok(value.Value.Text(self.text()))
+    }
+}
+
+read_u32 := (bytes: &List(u8), at: int) -> u32 { binary.read(bytes, at, binary.Big) }
+read_u64 := (bytes: &List(u8), at: int) -> u64 { binary.read(bytes, at, binary.Big) }
+read_int := (bytes: &List(u8), at: int) -> int { binary.read(bytes, at, binary.Big) }
+read_i32 := (bytes: &List(u8), at: int) -> i32 { binary.read(bytes, at, binary.Big) }
+read_i16 := (bytes: &List(u8), at: int) -> i16 { binary.read(bytes, at, binary.Big) }

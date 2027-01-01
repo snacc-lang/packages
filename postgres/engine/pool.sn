@@ -1,0 +1,110 @@
+pub(package, engine)
+
+use engine.client
+use engine.connection
+use engine.errors
+use engine.link
+use engine.options
+use engine.simple
+use engine.startup
+use engine.wire
+use std.io
+use std.tasks
+
+// Connections that tasks share: each is lent to one at a time, and comes back when the loan is
+// dropped.
+
+// One that waits to be lent, and since when.
+Idle := (wire: wire.Wire(link.Link), key: startup.Key, since: int)
+
+pub Pool := priv (
+    client: &client.Client
+    to: options.Options
+    idle: tasks.Shared(List(Idle))
+    permits: tasks.Semaphore
+    wait: Option(int)
+    fresh: int
+) {
+    // A connection for as long as the loan lives.
+    pub lease := (&self) -> Result(Lease, errors.Error) {
+        permit := self.permits.acquire(timeout = self.wait.copy()).map_err((why) {
+            why.kind == io.TimedOut => errors.Timeout("")
+            errors.Io(why.copy())
+        })?
+        while self.idle.change((all) { all.pop!() }) is Some(found) {
+            mut one := { found }
+            lain := self.client.clock.steady() - one.since
+            // A server that was restarted leaves connections that only a question shows to be dead.
+            if lain > self.fresh and one.wire.ping!() is Err(_) { continue }
+            Idle(wire, key, _) := one
+            held := connection.new(self.client, self.to.copy(), key, wire)
+            return Ok(Lease(self, permit, held))
+        }
+        Ok(Lease(self, permit, self.client.open(self.to.copy())?))
+    }
+    // These are as those of `Connection`, each on a connection of its own loan.
+    pub exec(P) := (&self, sql: &str, params: &P = &()) -> Result(int, errors.Error) {
+        lease := self.lease()?
+        lease.db().exec(sql, params)
+    }
+    pub all(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(List(R2), errors.Error) {
+        lease := self.lease()?
+        lease.db().all(sql, params)
+    }
+    pub get(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(Option(R2), errors.Error) {
+        lease := self.lease()?
+        lease.db().get(sql, params)
+    }
+    pub one(R2, P) := (&self, sql: &str, params: &P = &()) -> Result(R2, errors.Error) {
+        lease := self.lease()?
+        lease.db().one(sql, params)
+    }
+    pub run := (&self, script: &str) -> Result((), errors.Error) {
+        lease := self.lease()?
+        lease.db().run(script)
+    }
+    // How many wait to be lent.
+    pub spare := (&self) -> int { self.idle.change((all) { all.len() }) }
+    pub str := (&self) -> str { "a pool of {self.to}" }
+
+    take_back := (&self, held: &connection.Connection) {
+        Some(found) := held.take() else => return
+        mut wire := { found }
+        if wire.broken is Some(_) or wire.awaiting > 0 { return }
+        if wire.status != 'I' and wire.simple!(&"rollback") is Err(_) { return }
+        wire.open = []
+        wire.notes.clear!()
+        wire.notices = []
+        one := Idle(wire, held.secret(), self.client.clock.steady())
+        self.idle.change_with(one, (all, back) { all.push!(back) })
+    }
+    // Says goodbye on each connection.
+    pub drop! := (&mut self) {
+        for found in self.idle.change((all) { replace(all, []) }) {
+            mut one := { found }
+            one.wire.out.empty!('X')
+            _ = one.wire.flush!()
+        }
+    }
+}
+
+// A connection on loan.
+pub Lease := priv (
+    pool: &Pool
+    permit: tasks.Permit
+    held: connection.Connection
+) {
+    pub db := (&self) -> &connection.Connection { &self.held }
+    // Back to the pool, rolled back if a transaction was left open; one that is of no use goes.
+    pub drop! := (&mut self) { self.pool.take_back(&self.held) }
+}
+
+pub(engine) new := (
+    client: &client.Client
+    to: options.Options
+    most: int
+    wait: Option(int)
+    fresh: int
+) -> Pool {
+    Pool(client, to, client.tasks.shared([]), tasks.Semaphore.new(most), wait, fresh)
+}

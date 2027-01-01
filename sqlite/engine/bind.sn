@@ -1,0 +1,126 @@
+pub(package, engine)
+
+use engine.bytes
+use engine.errors
+use engine.handles
+use engine.linked
+use engine.shape
+use engine.value
+use std.c
+use std.encoding.record
+use std.lists
+
+// Gives the parameters of a statement their values: a single value, a tuple or a list by place, a
+// record by the names of its fields.
+
+// TRANSIENT: SQLite copies before the call returns, so nothing of ours has to outlive it.
+copied := -1
+empty: List(u8) = [0]
+
+// The code of SQLite for the value at parameter `i`, which counts from 1.
+set := (stmt: handles.Stmt, i: int, of: &value.Value) -> int {
+    at := i32(i)
+    int(of is {
+        Null => linked.bind_null(stmt, at)
+        Int(n) => linked.bind_int(stmt, at, n)
+        Real(x) => linked.bind_real(stmt, at, x)
+        Text(it) => chars(stmt, i, &it)
+        Blob(it) => blob(stmt, i, &it)
+    })
+}
+chars := (stmt: handles.Stmt, i: int, of: &str) -> i32 {
+    // An empty string has no address, and no address means NULL.
+    from := { of.len() == 0 => bytes.items(&empty), bytes.of(of) }
+    linked.bind_text(stmt, i32(i), from, u64(of.len()), copied, 1)
+}
+blob := (stmt: handles.Stmt, i: int, of: &List(u8)) -> i32 {
+    of.len() == 0 => linked.bind_zeros(stmt, i32(i), 0)
+    linked.bind_blob(stmt, i32(i), bytes.items(of), u64(of.len()), copied)
+}
+// One value at parameter `i`; `what` names it for the message.
+one(T) := (stmt: handles.Stmt, i: int, of: &T, what: str, sql: &str) -> Result((), errors.Error) {
+    code := {
+        T is value.Zeros => int(linked.bind_zeros(stmt, i32(i), u64(of.len)))
+        // Bound from where it is, without a copy of ours.
+        T is List(u8) => int(blob(stmt, i, of))
+        T is str => int(chars(stmt, i, of))
+        // A `Value` on the way would take memory for nothing.
+        T is f64 and of == of => int(linked.bind_real(stmt, i32(i), of))
+        {
+            made := value.value(of).map_err((why) {
+                errors.Parameter("{what}: {why}", sql.copy())
+            })?
+            set(stmt, i, &made)
+        }
+    }
+    code != 0 => Err(errors.Parameter("{what}: SQLite code {code}", sql.copy()))
+    Ok(())
+}
+// Every parameter of the statement gets a value, and every value a parameter.
+pub(engine) all(P) := (stmt: handles.Stmt, params: &P, sql: &str) -> Result((), errors.Error) {
+    wanted := int(linked.parameters(stmt))
+    P is &I => all(stmt, &params, sql)
+    if P is List(u8) { counted(1, wanted, sql)?, return one(stmt, 1, params, "the parameter", sql) }
+    if P is List(I) {
+        counted(params.len(), wanted, sql)?
+        for (i, it) in params.enumerate() { one(stmt, i + 1, it, "parameter {i + 1}", sql)? }
+        return Ok(())
+    }
+    if @{ form: shape.Shape(P) = shape.Shape.of(), form.single } {
+        counted(1, wanted, sql)?
+        return one(stmt, 1, params, "the parameter", sql)
+    }
+    for v in @P.variants {
+        if @{
+            form: shape.Shape(P) = shape.Shape.of()
+            form.named
+        } {
+            mut used := List.repeat(False, v.fields.len())
+            for i in 1..wanted + 1 {
+                full := linked.parameter(stmt, i32(i))
+                if full.is_null() {
+                    why := "parameter {i} is a `?`, and {P.name} gives values by name"
+                    return Err(errors.Parameter(why, sql.copy()))
+                }
+                word := c.read_str(full)
+                name := word.slice(1, word.len())
+                mut found := False
+                mut n := 0
+                for f in @v.fields {
+                    if @record.name(f.attr(), f.name) == name {
+                        one(stmt, i, &params.@f, word.copy(), sql)?
+                        used[n] = True
+                        found = True
+                    }
+                    n += 1
+                }
+                if not found {
+                    why := "no field of {P.name} for the parameter `{word}`"
+                    return Err(errors.Parameter(why, sql.copy()))
+                }
+            }
+            mut n := 0
+            for f in @v.fields {
+                if not used[n] {
+                    name := @record.name(f.attr(), f.name)
+                    why := "the field `{name}` of {P.name} is no parameter of the statement"
+                    return Err(errors.Parameter(why, sql.copy()))
+                }
+                n += 1
+            }
+        } else {
+            counted(v.fields.len(), wanted, sql)?
+            mut i := 0
+            for f in @v.fields {
+                i += 1
+                one(stmt, i, &params.@f, "parameter {i}", sql)?
+            }
+        }
+    }
+    Ok(())
+}
+counted := (given: int, wanted: int, sql: &str) -> Result((), errors.Error) {
+    given == wanted => Ok(())
+    why := "the statement has {wanted} parameters, and {given} values are given"
+    Err(errors.Parameter(why, sql.copy()))
+}

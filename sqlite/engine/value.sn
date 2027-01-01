@@ -1,0 +1,137 @@
+pub(package, engine)
+
+use engine.opening
+use engine.shape
+use std.encoding.record
+use std.strings
+
+// What a column holds, a parameter takes and a function of SQL gets and gives.
+
+// What SQL has.
+pub Value := Null | Int(int) | Real(f64) | Text(str) | Blob(List(u8))
+Value {
+    // The name that SQL has for the kind.
+    pub kind := (&self) -> str {
+        self is {
+            Null => "NULL"
+            Int(_) => "INTEGER"
+            Real(_) => "REAL"
+            Text(_) => "TEXT"
+            Blob(_) => "BLOB"
+        }
+    }
+    // The other way: what a value is as a `T`, or what was expected instead.
+    pub(engine) take(T) := (self) -> Result(T, str) {
+        T is Value => Ok(self)
+        T is bool => {
+            { self } is {
+                Int(0) => Ok(False)
+                Int(1) => Ok(True)
+                other => Err(unfit("bool, which is INTEGER 0 or 1", &other))
+            }
+        }
+        T is Integer => {
+            { self } is {
+                Int(n) => {
+                    T.from(n) is Some(it) => Ok(it)
+                    Err("{n} is out of range for {T.name}")
+                }
+                other => Err(unfit(T.name, &other))
+            }
+        }
+        T is f64 => {
+            { self } is {
+                Real(x) => Ok(x)
+                // A column without the type REAL keeps a whole number as one.
+                Int(n) => Ok(f64(n))
+                other => Err(unfit("f64", &other))
+            }
+        }
+        T is str => { { self } is { Text(it) => Ok(it), other => Err(unfit("str", &other)) } }
+        T is List(u8) => {
+            { self } is { Blob(it) => Ok(it), other => Err(unfit("List(u8)", &other)) }
+        }
+        T is Option(I) => { self is Null => Ok(None), Ok(Some(self.take()?)) }
+        @(T.attr() is Some(record.Text(_))) => {
+            { self } is { Text(it) => record.parse(&it), other => Err(unfit(T.name, &other)) }
+        }
+        @{ form: shape.Shape(T) = shape.Shape.of(), form.tagged } => {
+            { self } is {
+                Text(it) => {
+                    tags: &record.Tags(T) = &@record.Tags.new()
+                    mut i := 0
+                    for v in @T.variants {
+                        if tags.names[i] == it {
+                            return Ok(v.new(for _ in @v.fields { panic("none") }))
+                        }
+                        i += 1
+                    }
+                    Err("`{it}` is no {T.name}")
+                }
+                other => Err(unfit(T.name, &other))
+            }
+        }
+        @panic("{T.name} cannot be read from a column: numbers, `bool`, `str`, `List(u8)`, an `Option` or a `Value`")
+    }
+}
+// Room for a blob of so many bytes of 0, to write into piece by piece.
+pub Zeros := (len: int)
+
+// A value as SQL has it, or why it has none there.
+pub(engine) value(T) := (of: &T) -> Result(Value, str) {
+    T is Value => Ok(of.copy())
+    T is bool => Ok(Int({ of => 1, 0 }))
+    T is Integer => whole(of)
+    T is f32 => real(f64(of))
+    T is f64 => real(of)
+    T is str => Ok(Text(of.copy()))
+    T is List(u8) => Ok(Blob(of.copy()))
+    T is &I => value(&of)
+    T is Rc(I) => value(of.value())
+    T is Option(I) => { of is { Some(it) => value(it), None => Ok(Null) } }
+    @(T.attr() is Some(record.Text(_))) => Ok(Text("{of}"))
+    @{ form: shape.Shape(T) = shape.Shape.of(), form.tagged } => {
+        tags: &record.Tags(T) = &@record.Tags.new()
+        mut i := 0
+        for v in @T.variants {
+            if v.has(of) { return Ok(Text(tags.names[i].copy())) }
+            i += 1
+        }
+        Err("no variant")
+    }
+    @panic(
+        "{T.name} is no value of SQL: numbers, `bool`, `str`, `List(u8)`, an `Option` or a `Value`"
+    )
+}
+whole(T: Integer) := (of: &T) -> Result(Value, str) {
+    T is u64 and of > u64(int.max()) => Err("{of} does not fit into 64 bits with a sign")
+    Ok(Int(int(of)))
+}
+// SQLite makes NULL of a NaN without saying so.
+real := (of: f64) -> Result(Value, str) {
+    of != of => Err("a NaN would be stored as NULL")
+    Ok(Real(of))
+}
+unfit := (wanted: str, found: &Value) -> str { "expected {wanted}, found {found.kind()}" }
+
+Colour := Red | Green
+
+test "values go in as they are, and come back the same" {
+    db := opening.memory()?
+    text := "a\x00b' or 1=1 --"
+    back: str = db.one("select ?", text)?
+    back == text
+    empty: (str, str, int) = db.one("select typeof(?1), typeof(?2), ?3", ("", "x", True))?
+    empty == ("text", "text", 1)
+    blob: List(u8) = []
+    kind: str = db.one("select typeof(?)", &blob)?
+    kind == "blob"
+    same: (u8, bool, Colour, Option(str)) = db.one("select 255, 1, ?, null", Colour.Green)?
+    same == (255, True, Colour.Green, None)
+    db.exec("select ?", 0.0 / 0.0) is Err(Parameter(nan, ..)) and nan.has("NaN")
+    db.exec("select ?", u64.max()) is Err(Parameter(big, ..)) and big.has("64 bits")
+    listed: (int, int) = db.one("select ?, ?", &[4, 5])?
+    listed == (4, 5)
+    named: (int, int, int) = db.one("select :b, :a, :b", (a = 1, b = 2))?
+    named == (2, 1, 2)
+}

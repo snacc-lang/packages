@@ -1,0 +1,80 @@
+pub(package, engine)
+
+use engine.report
+use std.crypto.tls
+use std.io
+use std.strings
+
+// Why a call did not work.
+
+pub Error :=
+        // The server refused.
+        Server(report.Report) |
+        Io(io.Error) |
+        Tls(tls.Error) |
+        // No way to prove who we are, or none that is safe, or the server did not prove itself.
+        Auth(why: str) |
+        // The server said something that it may not.
+        Protocol(why: str) |
+        // The values do not fit the statement. Nothing was sent.
+        Parameter(why: str, sql: str) |
+        // The columns of a row do not fit the type.
+        Column(why: str, sql: str) |
+        // `one` found no row, and `one` or `get` found several.
+        NoRow(sql: str) |
+        ManyRows(sql: str) |
+        // A wait took longer than the timeout, and the server was told to stop the statement.
+        Timeout(sql: str) |
+        // Rows, results or a copy of this connection are still being read.
+        Busy |
+        // Notifications were dropped because nobody took them.
+        Missed(count: int) |
+        // The connection is of no use anymore, and this is what happened to it.
+        Broken(why: str) |
+        // Options or a connection address that say nothing that can be done.
+        Config(why: str) {
+    // SQLSTATE, and "" for what the server did not say.
+    pub code := (&self) -> str {
+        self is {
+            Server(said) => said.code.copy()
+            _ => ""
+        }
+    }
+    // A constraint of the schema was not met: unique, not null, check or a foreign key.
+    pub is_constraint := (&self) -> bool {
+        self is {
+            Server(said) => said.is_constraint()
+            _ => False
+        }
+    }
+    // A lock was not had, or a transaction was in the way of another: worth another try.
+    pub is_busy := (&self) -> bool {
+        self is {
+            Server(said) => said.is_busy()
+            _ => False
+        }
+    }
+    pub str := (&self) -> str {
+        self is {
+            Server(said) => said.str()
+            Io(error) => error.str()
+            Tls(error) => "TLS: {error}"
+            Auth(why) => "cannot sign in: {why}"
+            Protocol(why) => "the server broke the protocol: {why}"
+            Parameter(why, sql) => "{why}{inside(&sql)}"
+            Column(why, sql) => "{why}{inside(&sql)}"
+            NoRow(sql) => "no row{inside(&sql)}"
+            ManyRows(sql) => "more than one row where one was asked for{inside(&sql)}"
+            Timeout(sql) => "the server took longer than the timeout{inside(&sql)}"
+            Busy => "the connection is in use: drop its rows first, or take another connection"
+            Missed(count) =>
+                "{count} notifications were dropped: take them more often, or raise `limits.notifications`"
+            Broken(why) => "the connection is gone: {why}"
+            Config(why) => why
+        }
+    }
+}
+inside := (sql: &str) -> str {
+    sql == "" => ""
+    "\n  in: {report.shown(&sql.trim())}"
+}

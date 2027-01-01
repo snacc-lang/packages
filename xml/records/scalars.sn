@@ -1,0 +1,79 @@
+use chars
+use errors
+use std.date
+use std.encoding.record
+use std.strings
+
+// One value as one text, with the lexical forms of XML Schema for numbers and `bool`.
+
+blanks := " \t\n\r"
+
+wrong := (what: str, text: &str) -> errors.Problem {
+    errors.Problem.Expected(what, "`{chars.shown(text)}`")
+}
+
+pub parse(T) := (text: &str) -> Result(T, errors.Problem) {
+    T is str => Ok(text.copy())
+    word := text.trim(blanks)
+    if T is bool {
+        word == "true" or word == "1" => return Ok(True)
+        word == "false" or word == "0" => return Ok(False)
+        return Err(wrong("true or false", text))
+    }
+    if T is Integer {
+        signed := word.starts_with("+") or word.starts_with("-")
+        first := { signed => 1, 0 }
+        mut digits := word.len() > first
+        for i in first..word.len() { if not word[i].is_digit() { digits = False } }
+        if not digits { return Err(wrong("an integer", text)) }
+        plain := { word.starts_with("+") => word.slice(1, word.len()), word }
+        return T.parse(&plain).ok_or(errors.Problem.OutOfRange(plain, T.name))
+    }
+    if T is Float {
+        word == "INF" or word == "+INF" => return Ok(T.inf())
+        word == "-INF" => return Ok(-T.inf())
+        word == "NaN" => return Ok(T.nan())
+        // `parse` reads words for these too, which XML does not have.
+        for i in 0..word.len() {
+            if not word[i].is_digit() and not word[i].is_in("+-.eE") {
+                return Err(wrong("a number", text))
+            }
+        }
+        return T.parse(&word).ok_or(wrong("a number", text))
+    }
+    T is date.Date => date.parse(&word).map_err((_) { wrong("a date of RFC 3339", text) })
+    if @(T.attr() is Some(record.Text(_))) {
+        own: Result(T, str) = record.parse(text)
+        mark: Option(record.Text) = @T.attr()
+        return own.map_err((_) { errors.Problem.Expected(said(&mark), "`{chars.shown(text)}`") })
+    }
+    for v in @T.variants {
+        name := @record.name(v.attr(), v.name)
+        if word != name { continue }
+        if @(v.fields.len() == 0) { return Ok(v.new(for _ in @v.fields { parse("")? })) }
+    }
+    names: &record.Tags(T) = &@record.Tags.new()
+    Err(wrong("one of {names.names.join(", ")}", text))
+}
+
+said := (mark: &Option(record.Text)) -> str {
+    mark is { Some(record.Text(what)) => what, None => "a value" }
+}
+
+pub print(T) := (value: &T) -> str {
+    T is str => value.copy()
+    T is bool => { value => "true", "false" }
+    T is Integer => "{value}"
+    T is Float => value.str() is {
+        "inf" => "INF"
+        "-inf" => "-INF"
+        "nan" => "NaN"
+        other => other
+    }
+    T is date.Date => value.str()
+    @(T.attr() is Some(record.Text(_))) => value.str()
+    for v in @T.variants {
+        if v.has(value) { return @record.name(v.attr(), v.name) }
+    }
+    panic("a value is one of its variants")
+}

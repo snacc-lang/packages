@@ -1,0 +1,292 @@
+use must
+use postgres
+use std.io
+use std.strings
+use std.testing
+use std.time
+
+// Errors, rows one by one, transactions, pipelines, copies and notifications.
+
+errors := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.exec("delete form person") is {
+        Err(why) => {
+            must.that(why.code() == "42601")
+            must.that(
+                why.str() == "query:1:8: syntax error at or near \"form\" [42601]\n  1 | delete form person\n    |        ^^^^"
+            )
+        }
+        Ok(_) => panic("taken")
+    }
+    db.run("create temp table once(id int primary key); insert into once values (1)")?
+    db.exec("insert into once values ($1)", &1) is {
+        Err(why) => {
+            must.that(why.is_constraint() and why.code() == "23505" and not why.is_busy())
+            must.that(why.str().has("detail: Key (id)=(1) already exists."))
+        }
+        Ok(_) => panic("taken twice")
+    }
+    db.run("do $$ begin raise notice 'hello %', 7; end $$")?
+    notices := db.notices()?
+    must.that(notices.len() >= 1 and notices[notices.len() - 1].message == "hello 7")
+    must.that(db.setting("server_encoding")? == Some("UTF8"))
+    shown := "{db}"
+    must.that(shown.has("ann at") and not shown.has("correct"))
+    // A statement that the server forgot is prepared again.
+    must.that(db.one("select 40 + $1", &2)? == 42)
+    db.run("deallocate all")?
+    must.that(db.one("select 40 + $1", &2)? == 42)
+    // One whose result changed, too.
+    db.run("create temp table shape(a int); insert into shape values (1)")?
+    before: List(int) = db.all("select * from shape")?
+    db.run("alter table shape alter a type text")?
+    after: List(str) = db.all("select * from shape")?
+    must.that(before == [1] and after == ["1"])
+    // More statements than are kept.
+    for i in 0..700 { must.that(db.one("select {i}")? == i) }
+    Ok(())
+}
+streaming := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    {
+        mut sum := 0
+        rows: postgres.Rows(int) = db.rows("select n from generate_series(1, $1) n", 100_000)?
+        // The connection has the rows and nothing else.
+        must.that(db.exec("select 1") is Err(Busy) or db.run("select 1") is Err(Busy))
+        for row in rows { sum += row? }
+        must.that(sum == 5_000_050_000)
+        must.that(db.one("select 1")? == 1)
+    }
+    {
+        mut rows: postgres.Rows(int) = db.rows("select n from generate_series(1, 100000) n")?
+        must.that(rows.next!() is Some(Ok(1)))
+    }
+    must.that(db.one("select 2")? == 2)
+    {
+        mut rows: postgres.Rows(int) = db.rows("select 1 / (n - 3) from generate_series(1, 5) n")?
+        mut failed := ""
+        for row in &mut rows {
+            if row is Err(why) { failed = why.code() }
+        }
+        must.that(failed == "22012")
+        must.that(db.one("select 3")? == 3)
+    }
+    {
+        // What fails behind the row that was read is not lost.
+        _ = db.notices()?
+        mut rows: postgres.Rows(int) = db.rows("select 1 / (n - 3) from generate_series(1, 5) n")?
+        _ = rows.next!()
+    }
+    must.that(db.notices()? is lost and lost.len() == 1 and lost[0].code == "22012")
+    must.that(db.run("copy (select 1) to stdout") is Err(Parameter(_, _)))
+    statement := db.prepare("select $1::int * 2")?
+    must.that(statement.one(&21)? == 42)
+    doubled: postgres.Query(int, int) = postgres.query("select $1::int * 2")
+    must.that(doubled.one(db, &4)? == 8)
+    must.that(db.prepare("select nope") is Err(why) and why.code() == "42703")
+    Ok(())
+}
+count := (db: &postgres.Connection) -> Result(int, postgres.Error) {
+    db.one("select count(*) from stock")
+}
+add := (db: &postgres.Connection, n: int) -> Result(int, postgres.Error) {
+    db.exec("insert into stock values ($1)", &n)
+}
+transactions := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table stock(n int unique deferrable initially deferred)")?
+    {
+        _tx := db.begin()?
+        _ = add(db, 1)?
+        must.that(count(db)? == 1)
+    }
+    must.that(count(db)? == 0)
+    {
+        mut tx := db.begin(isolation = .Serializable)?
+        _ = add(db, 1)?
+        {
+            _inner := db.begin()?
+            _ = add(db, 2)?
+        }
+        must.that(count(db)? == 1)
+        {
+            mut inner := db.begin()?
+            _ = add(db, 3)?
+            inner.commit!()?
+        }
+        tx.commit!()?
+        must.that(tx.commit!() is Err(_))
+    }
+    must.that(count(db)? == 2)
+    {
+        // A failed statement spoils the transaction, and `commit` says so.
+        mut tx := db.begin()?
+        _ = add(db, 4)?
+        must.that(db.exec("select_nothing") is Err(_))
+        must.that(tx.commit!() is Err(why) and why.str().has("rolled back"))
+    }
+    must.that(count(db)? == 2)
+    {
+        // In a savepoint, the transaction around it goes on.
+        mut tx := db.begin()?
+        {
+            mut inner := db.begin()?
+            must.that(db.exec("select_nothing") is Err(_))
+            must.that(inner.commit!() is Err(_))
+        }
+        _ = add(db, 5)?
+        tx.commit!()?
+    }
+    must.that(count(db)? == 3)
+    {
+        // What is checked at the end fails there.
+        mut tx := db.begin()?
+        _ = add(db, 5)?
+        must.that(tx.commit!() is Err(why) and why.code() == "23505")
+    }
+    must.that(add(db, 5) is Err(why) and why.code() == "23505")
+    {
+        // Dropped while rows are read: rolled back once they are gone.
+        tx := db.begin()?
+        _ = add(db, 6)?
+        rows: postgres.Rows(int) = db.rows("select n from stock")?
+        _ = tx
+        _ = rows
+    }
+    must.that(count(db)? == 3)
+    {
+        reading := db.begin(write = False)?
+        // A temporary table may still be written, so the server is asked.
+        must.that(db.one("show transaction_read_only")? == "on")
+        _ = reading
+    }
+    Ok(())
+}
+pipelines := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table line(id int primary key, what text)")?
+    mut pipe := db.pipeline()
+    pipe.add!("insert into line values ($1, $2)", &(1, "a"))?
+    pipe.add!("select count(*) from line")?
+    pipe.add!("insert into line values ($1, $2)", &(2, "b"))?
+    pipe.add!("select what from line order by id")?
+    {
+        mut results := pipe.send!()?
+        must.that(results.exec!()? == 1)
+        counted: int = results.one!()?
+        must.that(counted == 1)
+        must.that(results.exec!()? == 1)
+        all: List(str) = results.all!()?
+        must.that(all == ["a", "b"])
+        must.that(results.exec!() is Err(_))
+    }
+    // One fails, and none happens.
+    for i in [3, 1, 4] { pipe.add!("insert into line values ($1, 'c')", &i)? }
+    must.that(pipe.run!() is Err(why) and why.code() == "23505")
+    must.that(db.one("select count(*) from line")? == 2)
+    // Far more than the buffers of both sides hold, in both directions.
+    long := "x".repeat(1000)
+    for i in 10..5010 {
+        pipe.add!("insert into line values ($1, $2) returning what", &(i, long.copy()))?
+    }
+    {
+        mut results := pipe.send!()?
+        for _ in 10..5010 { back: str = results.one!()?, must.that(back.len() == 1000) }
+    }
+    large := "y".repeat(5_000_000)
+    for i in 0..4 { pipe.add!("insert into line values ($1, $2)", &(6000 + i, large.copy()))? }
+    must.that(pipe.run!()? == [1, 1, 1, 1])
+    // Dropped without being read: all of it still happens.
+    for i in 0..3000 { pipe.add!("insert into line values ($1, '')", &(7000 + i))? }
+    {
+        _unread := pipe.send!()?
+    }
+    must.that(db.one("select count(*) from line where id >= 7000")? == 3000)
+    // More statements than are kept prepared.
+    for i in 0..600 { pipe.add!("select {i} + $1", &1)? }
+    {
+        mut results := pipe.send!()?
+        for i in 0..600 { got: int = results.one!()?, must.that(got == i + 1) }
+    }
+    must.that(db.one("select 1")? == 1)
+    Ok(())
+}
+copies := (db: &postgres.Connection) -> Result((), postgres.Error) {
+    db.run("create temp table bulk(id int, name text)")?
+    mut text := ""
+    mut lines: List(u8) = []
+    for i in 0..100_000 {
+        lines.push_int!(i)
+        lines.push_str!(&"\tname\n")
+    }
+    text = str.from(&lines)
+    from := testing.input(text.copy(), chunk = 7_001)
+    must.that(db.copy_in("copy bulk from stdin", &from)? == 100_000)
+    to := testing.output()
+    must.that(db.copy_out("copy (select * from bulk order by id) to stdout", &to)? == 100_000)
+    must.that(to.str() == text)
+    broken := testing.input("1\ta\n", error = Some(io.Corrupt))
+    must.that(db.copy_in("copy bulk from stdin", &broken) is Err(Io(_)))
+    bad := testing.input("x\ty\n".repeat(10_000))
+    must.that(db.copy_in("copy bulk from stdin", &bad) is Err(why) and why.code() == "22P02")
+    full := testing.output(most = 100)
+    must.that(db.copy_out("copy bulk to stdout", &full) is Err(Io(_)))
+    must.that(db.copy_in("select 1", &from) is Err(Parameter(_, _)))
+    must.that(db.copy_in("copy bulk to stdout", &from) is Err(Parameter(_, _)))
+    must.that(db.copy_out("copy bulk from stdin", &to) is Err(Parameter(_, _)))
+    must.that(db.exec("copy bulk from stdin") is Err(_))
+    must.that(db.exec("copy bulk to stdout") is Err(_))
+    must.that(db.one("select count(*) from bulk")? == 100_000)
+    Ok(())
+}
+notifications := (
+    db: &postgres.Connection
+    client: &postgres.Client
+    ann: &postgres.Options
+) -> Result((), postgres.Error) {
+    ears := client.open(ann.copy())?
+    ears.listen("news of \"today\"")?
+    db.notify("news of \"today\"", "one")?
+    db.notify("news of \"today\"")?
+    first := ears.notification(Some(5 * time.second))?
+    must.that(first is Some(one) and one.payload == "one" and one.channel == "news of \"today\"")
+    // One that came while something else was asked.
+    must.that(ears.one("select 1")? == 1)
+    must.that(ears.notification(Some(5 * time.second))? is Some(two) and two.payload == "")
+    must.that(ears.notification(Some(50 * time.millisecond))? is None)
+    must.that(ears.notification(Some(0))? is None)
+    db.notify("news of \"today\"", "three")?
+    must.that(ears.notification()? is Some(three) and three.payload == "three")
+    ears.unlisten("news of \"today\"")?
+    db.notify("news of \"today\"", "four")?
+    must.that(ears.notification(Some(50 * time.millisecond))? is None)
+    // Over TLS a wait that ended leaves the connection as it was.
+    must.that(ears.one("select 5")? == 5)
+    Ok(())
+}
+waits := (client: &postgres.Client, ann: &postgres.Options) -> Result((), postgres.Error) {
+    mut hurried := ann.copy()
+    hurried.timeout = Some(300 * time.millisecond)
+    for tls in [True, False] {
+        hurried.tls = { tls => postgres.Tls.Verified, postgres.Tls.Off }
+        db := client.open(hurried.copy())?
+        must.that(db.exec("select pg_sleep(10)") is Err(_))
+        slow: Result(str, postgres.Error) = db.one("select pg_sleep(10)::text")
+        must.that(slow is Err(Timeout(_)))
+        // The server was told to stop, and the connection goes on.
+        must.that(db.one("select 1")? == 1)
+        running: int =
+            db.one("select count(*) from pg_stat_activity where query like '%pg_sleep(10)%' and state = 'active' and pid <> pg_backend_pid()")?
+        must.that(running == 0)
+    }
+    Ok(())
+}
+pub all := (
+    db: &postgres.Connection
+    client: &postgres.Client
+    ann: &postgres.Options
+) -> Result((), postgres.Error) {
+    errors(db)?
+    streaming(db)?
+    transactions(db)?
+    pipelines(db)?
+    copies(db)?
+    notifications(db, client, ann)?
+    waits(client, ann)
+}

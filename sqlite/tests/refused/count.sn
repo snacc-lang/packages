@@ -1,0 +1,6 @@
+// has parameters for 2 values, and the type gives 1
+use sqlite
+
+wrong: sqlite.Query((int), int) = sqlite.query("select ? + ?")
+
+main := (sys: System) { sys.stdout.print(wrong.sql()) }

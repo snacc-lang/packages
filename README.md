@@ -11,9 +11,12 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 | [msgpack](msgpack) | MessagePack, to and from any type |
 | [noise](noise) | encrypted connections between programs that know keys and no names |
 | [otp](otp) | the six digits from an authenticator app |
+| [postgres](postgres) | PostgreSQL, with TLS and rows as your types |
 | [ristretto255](ristretto255) | a group to build protocols from |
 | [secp256k1](secp256k1) | ECDSA and Schnorr signatures of Bitcoin |
+| [sqlite](sqlite) | SQLite, through the library your system has |
 | [tzdata](tzdata) | time zones where the system has none, like Windows |
+| [xml](xml) | XML 1.0 with namespaces, to and from any type |
 
 Go to your program and add one:
 
@@ -23,7 +26,7 @@ snacc package add https://github.com/snacc-lang/packages --dir cbor
 
 That's it, now `use cbor` works. Each package has its own version, and its page shows what it can do.
 
-They have no special rights. None uses `raw`, and none reaches into the library where your own package couldn't, so they're also a good place to look when you write one.
+They have no special rights. Only `sqlite` uses `raw`, since it calls C, and none reaches into the library where your own package couldn't, so they're also a good place to look when you write one.
 
 ## Something wrong or missing?
 
@@ -35,7 +38,7 @@ To try a change:
 ./check cbor
 ```
 
-This looks at the layout and the findings of `snacc check`, runs the tests, and checks every example of the README. One in a block marked `test` has to pass. Where a test has a secret, it also runs with `--secrets`, which shows that no secret changes how long something takes. That needs Linux and valgrind. Without a name it does this for all of them.
+This looks at the layout and the findings of `snacc check`, runs the tests, and checks every example of the README. One in a block marked `test` has to pass. `postgres` starts a server of its own, so that one wants PostgreSQL installed. Where a test has a secret, it also runs with `--secrets`, which shows that no secret changes how long something takes. That needs Linux and valgrind. Without a name it does this for all of them.
 
 ## License
 

@@ -1,0 +1,150 @@
+use std.io
+use std.testing
+use xml
+
+// Properties that `snacc test --fuzz` searches: nothing panics, what is read is written and read
+// again as it was, and a stream cut anywhere gives what the whole text does.
+
+// A piece of a document, so that the search can put damaged and whole ones together.
+Piece :=
+    Open(u8, u8) |
+    Close(u8) |
+    Empty(u8, u8) |
+    Words(str) |
+    Section(str) |
+    Comment(str) |
+    Instruction(str) |
+    Reference(u8) |
+    Raw(str)
+
+names := ["a", "b", "p:c", "xml:lang", "xmlns", "xmlns:p", "é", "x-y.z"]
+values := ["", "u", "v", "1 2", " &amp;\t", "&#10;&#13;", "]]>", "é\xEF\xBF\xBD"]
+references := ["&lt;", "&gt;", "&amp;", "&#x41;", "&#13;", "&e;", "&f;", "&#0;"]
+
+one := (of: &List(str), at: u8) -> str { of[int(at) % of.len()].copy() }
+
+built := (pieces: &List(Piece)) -> str {
+    mut out: List(u8) = []
+    for piece in pieces {
+        piece is {
+            Open(name, value) => {
+                out.push_str!("<{one(&names, name)} {one(&names, value / 32)}=\"")
+                out.push_str!("{one(&values, value % 32)}\">")
+            }
+            Close(name) => out.push_str!("</{one(&names, name)}>")
+            Empty(name, other) => out.push_str!("<{one(&names, name)} {one(&names, other)}=\"u\"/>")
+            Words(text) => out.push_str!(&text)
+            Section(text) => out.push_str!("<![CDATA[{text}]]>")
+            Comment(text) => out.push_str!("<!--{text}-->")
+            Instruction(text) => out.push_str!("<?t {text}?>")
+            Reference(which) => out.push_str!(&one(&references, which))
+            Raw(text) => out.push_str!(&text)
+        }
+    }
+    str.from(&out)
+}
+
+starts := [
+    ""
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    "<!DOCTYPE a [<!ENTITY e \"x&#38;#60;y\"><!ENTITY f \"&e;&e;\"><!ATTLIST a b NMTOKENS ' d  e '>]>"
+]
+
+// Whether a document that is read stays what it is through both ways of writing it.
+holds := (text: &str) -> bool {
+    limits := xml.Limits(expand = 4096)
+    got: Result(xml.Document, xml.Error) = xml.parse(text.copy(), limits)
+    got is {
+        Ok(document) => {
+            printed := xml.print(&document).expect("what was read can be written")
+            back: Result(xml.Document, xml.Error) = xml.parse(printed, limits)
+            if back is Err(error) { panic("{error}\nof {printed}") }
+            if back is Ok(again) and again != document { panic("changed: {printed}") }
+            canonical := xml.canonical(&document, comments = True).expect("a document has one")
+            second: Result(xml.Document, xml.Error) = xml.parse(canonical, limits)
+            Ok(read) := second else => panic("no XML: {canonical}")
+            xml.canonical(&read, comments = True).expect("again") == canonical
+        }
+        Err(error) => {
+            _ = error.str()
+            True
+        }
+    }
+}
+
+// The events of a document as one text, up to the error.
+events(R: io.Reader) := (reader: xml.Reader(R)) -> str {
+    mut from := reader
+    mut out: List(u8) = []
+    while from.next!() is Some(got) {
+        got is {
+            Ok(event) => out.push_str!("{event}\n")
+            Err(error) => out.push_str!("{error.line}:{error.column}: {error.problem}\n")
+        }
+    }
+    str.from(&out)
+}
+same_in_pieces := (bytes: &List(u8), step: int) -> bool {
+    whole := events(xml.scan(str.from(bytes)))
+    source := testing.input(str.from(bytes), chunk = 1 + step % 9)
+    cut := events(xml.reader(&source))
+    if whole != cut { panic("whole:\n{whole}\nin pieces:\n{cut}") }
+    True
+}
+
+samples := [
+    "<a b=\"1\" xmlns=\"u\" xmlns:p=\"v\"><p:c p:d=\"&lt;\"/>t<![CDATA[<]]><!-- c --><?pi x?></a>"
+    "<?xml version='1.0' standalone='no'?>\r\n<!DOCTYPE a [<!ELEMENT a (b|c)*><!ENTITY e 'x'>]>\r\n<a>&e;</a>"
+    "<a>\xF0\x9F\x98\x80 é &#x10000;</a>"
+]
+
+test "a text never panics, and what is read is written back" {
+    testing.counterexample(
+        holds
+        cases = [samples[0], samples[1], samples[2]]
+        tries = 300
+    ) == None
+}
+test "pieces put together" {
+    testing.counterexample(
+        (it: &(start: u8, pieces: List(Piece))) {
+            holds("{one(&starts, it.start)}{built(&it.pieces)}")
+        }
+        tries = 500
+    ) == None
+}
+test "cut anywhere" {
+    testing.counterexample(
+        (it: &(start: u8, pieces: List(Piece), step: u8)) {
+            text := "{one(&starts, it.start)}<a>{built(&it.pieces)}</a>"
+            same_in_pieces(&text.bytes(), int(it.step))
+        }
+        tries = 300
+    ) == None
+    testing.counterexample((it: &(bytes: List(u8), step: u8)) {
+        same_in_pieces(&it.bytes, int(it.step))
+    }) == None
+}
+
+Item := (
+    @xml.Place.Attr id: Option(u16)
+    name: str
+    flags: List(bool) = []
+    @xml.Place.Content text: str = ""
+)
+Order := (@xml.Place.Attr when: Option(f64), item: List(Item), note: Option(str))
+
+// The same value, where a NaN counts as itself.
+test "records are read back" {
+    testing.counterexample((order: &Order) {
+        Ok(text) := xml.print(order) else => return True
+        back: Result(Order, xml.Error) = xml.parse(text)
+        Ok(read) := back else => panic("{back}\nof {text}")
+        "{read}" == "{order}"
+    }) == None
+    testing.counterexample((text: &str) {
+        got: Result(Order, xml.Error) = xml.parse("<Order>{text}</Order>")
+        _ = "{got}"
+        True
+    }) == None
+}

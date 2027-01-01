@@ -1,0 +1,251 @@
+use chars
+use entities
+use errors
+use std.bytes
+use std.numbers
+use std.strings
+
+// What the bytes of one piece of markup say. Each function gets a piece that ends where its sign
+// does, or at the end of the document.
+
+bad := (at: int, rule: str) -> errors.Bad { errors.Bad(at, errors.Problem.Broken(rule)) }
+
+pub spaces := (src: &List(u8), from: int, end: int) -> int {
+    mut at := from
+    while at < end and chars.is_space(src[at]) { at += 1 }
+    at
+}
+
+// An attribute as it is written: its name, where its colon is, and its value.
+pub Written := (name: str, colon: Option(int), value: str, at: int)
+
+// A start tag as it is written.
+pub Opening := (name: str, colon: Option(int), attributes: List(Written), empty: bool)
+
+// The tag whose `<` stands at `at`.
+pub opening := (
+    src: &List(u8)
+    at: int
+    end: int
+    declarations: &mut entities.Declarations
+    most: int
+) -> Result(Opening, errors.Bad) {
+    (name, colon, after_name) := qualified(src, at + 1, end, "the name of an element")?
+    mut to := after_name
+    mut attributes: List(Written) = []
+    while {
+        from := to
+        to = spaces(src, to, end)
+        if to >= end { return Err(errors.Bad(to, errors.Problem.Expected("`>`", "the end"))) }
+        if src[to] == '>' { return Ok(Opening(name, colon, attributes, False)) }
+        if src[to] == '/' {
+            if to + 1 < end and src[to + 1] == '>' {
+                return Ok(Opening(name, colon, attributes, True))
+            }
+            return Err(bad(to, "`/` stands only before `>`"))
+        }
+        if to == from { return Err(bad(to, "expected a space, `/>` or `>`")) }
+        start := to
+        (key, mark, behind) := qualified(src, to, end, "the name of an attribute")?
+        to = spaces(src, behind, end)
+        if to >= end or src[to] != '=' {
+            return Err(bad(to, "an attribute has a value: expected `=`"))
+        }
+        to = spaces(src, to + 1, end)
+        (value, after) := quoted(src, to, end, declarations)?
+        to = after
+        if attributes.len() == most {
+            return Err(errors.Bad(start, errors.Problem.TooMany("attributes", most)))
+        }
+        attributes.push!(Written(key, mark, value, start))
+    }
+}
+
+// A name with at most one `:`, which has a name on each side.
+pub qualified := (
+    src: &List(u8)
+    at: int
+    end: int
+    what: str
+) -> Result((str, Option(int), int), errors.Bad) {
+    to := chars.name_end(src, at, end)
+    to == at => Err(errors.Bad(at, errors.Problem.Expected(what, found(src, at, end))))
+    // Nearly every name has no colon.
+    mut colon: Option(int) = None
+    for i in at..to {
+        if src[i] != ':' { continue }
+        Some(only) := chars.colon_of(src, at, to) else =>
+            return Err(bad(at, "a name has one `:` at most, with a name on each side"))
+        colon = Some(only - at)
+        break
+    }
+    Ok((chars.cut(src, at, to), colon, to))
+}
+
+// What stands at a byte, for a message.
+pub found := (src: &List(u8), at: int, end: int) -> str {
+    at >= end => "the end"
+    (_, size) := chars.code_at(src, at)
+    "`{chars.shown(&chars.cut(src, at, at + size))}`"
+}
+
+// A value in quotes, normalized as section 3.3.3 has it, and what is behind it.
+quoted := (
+    src: &List(u8)
+    at: int
+    end: int
+    declarations: &mut entities.Declarations
+) -> Result((str, int), errors.Bad) {
+    at >= end or (src[at] != '"' and src[at] != '\'') =>
+        Err(bad(at, "the value of an attribute stands in quotes"))
+    quote := src[at]
+    mut to := at + 1
+    mut from := to
+    // Filled only where the value is not the bytes as they stand.
+    mut out: List(u8) = []
+    mut changed := False
+    while to < end {
+        c := src[to]
+        if c == quote {
+            if not changed { return Ok((chars.cut(src, from, to), to + 1)) }
+            out.extend_slice!(src, from, to)
+            return Ok((str.from(&out), to + 1))
+        }
+        if c == '<' { return Err(bad(to, "`<` in the value of an attribute: write `&lt;`")) }
+        if c == '&' {
+            changed = True
+            out.extend_slice!(src, from, to)
+            (reference, after) := entities.reference(src, to, end)?
+            reference is {
+                Code(code) => entities.push_code(&mut out, code)
+                Named(name) => {
+                    if declarations.put!(&mut out, &name, True) is Err(problem) {
+                        return Err(errors.Bad(to, problem))
+                    }
+                }
+            }
+            to = after
+            from = to
+            continue
+        }
+        if c == '\n' or c == '\t' {
+            changed = True
+            out.extend_slice!(src, from, to)
+            out.push!(' ')
+            to += 1
+            from = to
+            continue
+        }
+        to += 1
+    }
+    Err(bad(at, "the value of this attribute has no closing quote"))
+}
+
+// Character data from `from` to `to`, with its references, added to `out`.
+pub characters := (
+    src: &List(u8)
+    from: int
+    to: int
+    declarations: &mut entities.Declarations
+    out: &mut List(u8)
+) -> Result((), errors.Bad) {
+    mut at := from
+    mut plain := from
+    while at < to {
+        stop := special(src, at, to)
+        if stop == to { break }
+        if src[stop] == '&' {
+            out.extend_slice!(src, plain, stop)
+            (reference, after) := entities.reference(src, stop, to)?
+            reference is {
+                Code(code) => entities.push_code(out, code)
+                Named(name) => {
+                    if declarations.put!(out, &name, False) is Err(problem) {
+                        return Err(errors.Bad(stop, problem))
+                    }
+                }
+            }
+            at = after
+            plain = after
+            continue
+        }
+        if stop - from >= 2 and src[stop - 1] == ']' and src[stop - 2] == ']' {
+            return Err(bad(stop - 2, "`]]>` in text: write `]]&gt;`"))
+        }
+        at = stop + 1
+    }
+    out.extend_slice!(src, plain, to)
+    Ok(())
+}
+// The first `&` or `>` from `from` on, or `to`.
+special := (src: &List(u8), from: int, to: int) -> int {
+    mut at := from
+    while at + 32 <= to {
+        block: Simd(u8, 32) = Simd.load(src, at)
+        found := block.eq(Simd.splat('&')).or(block.eq(Simd.splat('>'))).bits()
+        if found != 0 { return at + numbers.trailing_zeros(found) }
+        at += 32
+    }
+    while at < to and src[at] != '&' and src[at] != '>' { at += 1 }
+    at
+}
+
+// `<!-- ... -->`, which ends at `end`.
+pub comment := (src: &List(u8), at: int, end: int) -> Result(str, errors.Bad) {
+    Some(first) := bytes.find(src, "--", at + 4, end) else =>
+        return Err(bad(at, "this comment is not closed"))
+    first + 3 != end or src[first + 2] != '>' => Err(bad(first, "`--` does not stand in a comment"))
+    Ok(chars.cut(src, at + 4, first))
+}
+
+// `<?target data?>`, which ends at `end`. The declaration of XML is none of these.
+pub instruction := (src: &List(u8), at: int, end: int) -> Result((str, str), errors.Bad) {
+    to := chars.name_end(src, at + 2, end)
+    to == at + 2 => Err(bad(to, "expected the target of an instruction"))
+    target := chars.cut(src, at + 2, to)
+    target.has(":") => Err(bad(at + 2, "the target of an instruction has no `:`"))
+    target.lower() == "xml" => Err(bad(at, "the declaration `<?xml` stands only at the very start"))
+    end < to + 2 or src[end - 2] != '?' or src[end - 1] != '>' =>
+        Err(bad(at, "this instruction is not closed"))
+    to == end - 2 => Ok((target, ""))
+    data := spaces(src, to, end - 2)
+    data == to => Err(bad(to, "expected a space behind the target"))
+    Ok((target, chars.cut(src, data, end - 2)))
+}
+
+// `<?xml version="1.0" ...?>`: the encoding that it names.
+pub declaration := (src: &List(u8), at: int, end: int) -> Result(Option(str), errors.Bad) {
+    mut to := at + 5
+    (version, behind) := part(src, to, end, "version")?
+    Some(number) := version else => return Err(bad(to, "a declaration begins with `version`"))
+    mut digits := number.starts_with("1.") and number.len() > 2
+    for i in 2..number.len() { if not number[i].is_digit() { digits = False } }
+    not digits => Err(bad(to, "the version of XML is `1.0`"))
+    (encoding, second) := part(src, behind, end, "encoding")?
+    (alone, third) := part(src, second, end, "standalone")?
+    alone is Some(word) and word != "yes" and word != "no" =>
+        Err(bad(second, "`standalone` is `yes` or `no`"))
+    to = spaces(src, third, end)
+    to + 2 != end or src[to] != '?' or src[to + 1] != '>' => Err(bad(to, "expected `?>`"))
+    Ok(encoding)
+}
+// ` name="value"` of the declaration, if it is there.
+part := (
+    src: &List(u8)
+    at: int
+    end: int
+    name: str
+) -> Result((Option(str), int), errors.Bad) {
+    from := spaces(src, at, end)
+    stop := chars.name_end(src, from, end)
+    stop == from or chars.cut(src, from, stop) != name => Ok((None, at))
+    from == at => Err(bad(at, "expected a space"))
+    mut to := spaces(src, stop, end)
+    to >= end or src[to] != '=' => Err(bad(to, "expected `=`"))
+    to = spaces(src, to + 1, end)
+    to >= end or (src[to] != '"' and src[to] != '\'') => Err(bad(to, "expected a quote"))
+    mut close := to + 1
+    while close < end and src[close] != src[to] { close += 1 }
+    close >= end => Err(bad(to, "this quote is not closed"))
+    Ok((Some(chars.cut(src, to + 1, close)), close + 1))
+}

@@ -1,0 +1,116 @@
+pub(package, engine)
+
+use engine.bytes
+use engine.handles
+use engine.linked
+use engine.opening
+use std.c
+use std.lists
+use std.strings
+
+// Finds the parameters of a statement in its text, by the rules of SQLite, so that it can be done
+// while compiling.
+
+// One for each parameter, by its number: its name without the sign, or `None` for `?`.
+pub(engine) of := (sql: &str) -> List(Option(str)) {
+    mut out: List(Option(str)) = []
+    mut i := 0
+    while i < sql.len() {
+        c := sql[i]
+        if c is '\'' | '"' | '`' {
+            i = past(sql, i + 1, c)
+        } else if c == '[' {
+            i = past(sql, i + 1, ']')
+        } else if c == '-' and at(sql, i + 1) == '-' {
+            i = past(sql, i + 2, '\n')
+        } else if c == '/' and at(sql, i + 1) == '*' {
+            i += 2
+            while i < sql.len() and not (sql[i] == '*' and at(sql, i + 1) == '/') { i += 1 }
+            i += 2
+        } else if c == '?' {
+            end := word_end(sql, i + 1)
+            // `?7` is the seventh, and `?` the one after the highest so far.
+            n := { end == i + 1 => out.len() + 1, number(sql, i + 1, end) }
+            while out.len() < n { out.push!(None) }
+            i = end
+        } else if c is ':' | '@' | '$' and is_word(at(sql, i + 1)) {
+            end := word_end(sql, i + 1)
+            name := sql.slice(i + 1, end)
+            if not out.any((one) { one == Some(name) }) { out.push!(Some(name)) }
+            i = end
+        } else if is_word(c) {
+            // A `$` inside of a name is a part of it.
+            i = word_end(sql, i + 1)
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+at := (sql: &str, i: int) -> u8 { { i < sql.len() => sql[i], 0 } }
+// Behind the next `end`. A quote that is written twice is found as two quoted parts.
+past := (sql: &str, from: int, end: u8) -> int {
+    mut i := from
+    while i < sql.len() and sql[i] != end { i += 1 }
+    i + 1
+}
+is_word := (c: u8) -> bool {
+    c == '_'
+        or c >= 128
+        or (c >= '0' and c <= '9')
+        or (c >= 'a' and c <= 'z')
+        or (c >= 'A' and c <= 'Z')
+}
+word_end := (sql: &str, from: int) -> int {
+    mut i := from
+    while i < sql.len() and (is_word(sql[i]) or sql[i] == '$') { i += 1 }
+    i
+}
+number := (sql: &str, from: int, to: int) -> int {
+    mut n := 0
+    for i in from..to {
+        if sql[i] < '0' or sql[i] > '9' { break }
+        // More than SQLite takes, and it says so itself.
+        if n < 100_000 { n = n * 10 + int(sql[i] - '0') }
+    }
+    n
+}
+
+test "the parameters that are found in a text are those that SQLite finds" {
+    db := opening.memory()?
+    for sql in [
+        "select ?, ?, ?"
+        "select ?3, ?, ?1"
+        "select :a, @b, $c, :a"
+        "select '?', \"x?\" from (select 1 as \"x?\"), (select 2 as [:y]) where 1 = :z"
+        "select 1 -- ?\n, ? /* :no */ , ?"
+        "select 'it''s ?', :é_1"
+        "select ?, :a, ?, ?7, :b"
+        "select 1 as a$b, ?"
+    ] {
+        db.locked((conn) {
+            stmt := compiled(conn, sql)
+            mut theirs: List(Option(str)) = []
+            for i in 1..int(linked.parameters(stmt)) + 1 {
+                full := linked.parameter(stmt, i32(i))
+                theirs.push!({
+                    full.is_null() => None
+                    word := c.read_str(full)
+                    word.starts_with("?") => None
+                    Some(word.slice(1, word.len()))
+                })
+            }
+            _ = linked.finalize(stmt)
+            if of(sql) != theirs { panic("{sql}: {of(sql)}, and SQLite says {theirs}") }
+        })
+    }
+}
+
+compiled := (conn: handles.Conn, sql: &str) -> handles.Stmt {
+    out: c.Memory(handles.Stmt) = c.Memory.new()
+    tail: c.Memory(int) = c.Memory.new()
+    from := bytes.of(sql)
+    code := linked.prepare(conn, from, i32(sql.len()), 0, out.pointer(), tail.pointer())
+    if code != 0 { panic("{sql}: {code}") }
+    out.get()
+}

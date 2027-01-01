@@ -1,0 +1,80 @@
+pub(package, engine)
+
+use engine.errors
+use std.fs
+use std.io
+use std.paths
+use std.process
+use std.strings
+
+// The path by which SQLite opens a name below a `Dir`. The system takes care of the way there,
+// and what is done by path is only the last step.
+
+// What SQLite opens beside a database.
+beside := ["", "-journal", "-wal", "-shm"]
+// The 8 bytes that a journal ends with when it names a journal over several databases.
+super: List(u8) = [0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7]
+
+// The path by which SQLite may open `name` below `dir`, or why it may not.
+pub(engine) of := (dir: &fs.Dir, name: &str, makes: bool) -> Result(str, errors.Error) {
+    no := (why: str) -> errors.Error { errors.Refused(name.copy(), why) }
+    base := paths.name(name)
+    base is "" | "." | ".." or name.ends_with("/") => Err(no("that is no name of a file"))
+    for i in 0..name.len() { if name[i] == 0 { return Err(no("a byte 0")) } }
+    process.system == "windows" and not plain(&base) =>
+        Err(no("Windows gives this name another meaning"))
+    above := paths.dir(name)
+    folder := dir.dir({ above == "" => ".", above.copy() }).map_err((why) { errors.Io(why) })?
+    for end in &beside {
+        one := "{base}{end}"
+        folder.lstat(one) is {
+            Ok(found) => {
+                if found.kind != .File {
+                    why :=
+                        "`{one}` is {what(&found.kind)}: a database and its journals are plain files"
+                    return Err(no(why))
+                }
+            }
+            Err(why) and why.kind == io.NotFound => {
+                if end == "" and not makes { return Err(errors.Io(why)) }
+            }
+            Err(why) => return Err(errors.Io(why))
+        }
+    }
+    journal := "{base}-journal"
+    if folder.has(journal) and names_others(&folder, &journal).map_err((why) { errors.Io(why) })? {
+        // SQLite would read the name out of the file, and remove what it names.
+        why :=
+            "`{journal}` names a journal of several databases, which only `ATTACH` makes: recover it with the `sqlite3` tool"
+        return Err(no(why))
+    }
+    located := folder.located().map_err((why) { errors.Io(why) })?
+    Ok(paths.join(located, base))
+}
+what := (kind: &fs.Kind) -> str {
+    kind is {
+        Symlink => "a link"
+        Dir => "a directory"
+        _ => "a pipe, a socket or a device"
+    }
+}
+names_others := (folder: &fs.Dir, name: &str) -> Result(bool, io.Error) {
+    file := folder.open(name.copy())?
+    size := file.len()?
+    // The length of the name, its sum and the 8 bytes.
+    size < 16 => Ok(False)
+    file.seek(size - 16)?
+    end := file.read(16)?
+    end.len() != 16 => Ok(False)
+    for i in 0..8 { if end[8 + i] != super[i] { return Ok(False) } }
+    // A name of no length names nothing.
+    Ok(end[0] != 0 or end[1] != 0 or end[2] != 0 or end[3] != 0)
+}
+// Devices, streams and what Windows cuts off a name.
+plain := (base: &str) -> bool {
+    base.has(":") or base.ends_with(".") or base.ends_with(" ") => False
+    stem := base.cut(".").map((parts) { (first, _) := parts, first }).or(base.copy()).trim_end(" ")
+    word := stem.upper()
+    word is "CON" | "PRN" | "AUX" | "NUL" => False
+    not (word.len() == 4 and word.slice(0, 3) is "COM" | "LPT" and word[3].is_digit())
+}

@@ -1,0 +1,56 @@
+pub(package, engine)
+
+use engine.handles
+use engine.linked
+use engine.opening
+use engine.sample
+use std.c
+use std.strings
+
+// SQL can name files. What a statement may do is asked for each one, while it is prepared.
+
+deny := 1
+// The number of `ATTACH` and of `PRAGMA` in what an authorizer is asked.
+pragma := 19
+attach := 24
+
+judge := (
+    _: c.Pointer(u8)
+    act: i32
+    first: c.Pointer(u8)
+    _: c.Pointer(u8)
+    _: c.Pointer(u8)
+    _: c.Pointer(u8)
+) -> i32 {
+    what := int(act)
+    // `ATTACH` and `VACUUM INTO` open a file by a path of their own. Only the two that are no
+    // file stay: "" is what `VACUUM` uses. A name that is no literal comes as null.
+    if what == attach {
+        if first.is_null() { return i32(deny) }
+        name := c.read_str(first)
+        return { name == "" or name == ":memory:" => i32(0), i32(deny) }
+    }
+    // These two say where SQLite puts files.
+    if what == pragma and not first.is_null() {
+        name := c.read_str(first).lower()
+        if name == "temp_store_directory" or name == "data_store_directory" { return i32(deny) }
+    }
+    i32(0)
+}
+pub(engine) set := (db: handles.Conn) -> i32 { linked.authorize(db, judge, 0) }
+
+test "SQL cannot reach a file" {
+    db := opening.memory()?
+    for sql in [
+        "attach '/tmp/other.db' as x"
+        "attach 'file:/tmp/other.db' as x"
+        "vacuum into '/tmp/other.db'"
+        "pragma temp_store_directory = '/tmp'"
+        "PRAGMA Data_Store_Directory = '/tmp'"
+    ] {
+        sample.said(db.run(sql)).has("authoriz")
+    }
+    sample.said(db.exec("attach ? as x", "/tmp/other.db")).has("not authorized")
+    sample.said(db.exec("select load_extension('x')")).has("not authorized")
+    db.run("create table t(x); vacuum; attach ':memory:' as y")?
+}

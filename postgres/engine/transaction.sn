@@ -1,0 +1,92 @@
+pub(package, engine)
+
+use engine.connection
+use engine.errors
+use engine.simple
+use engine.wire
+use std.crypto.tls
+use std.lists
+
+// Transactions that are rolled back when they are dropped, and savepoints inside of them.
+
+// `Default` is what the server is set to, which is `read committed` unless somebody changed it.
+pub Isolation := Default | ReadCommitted | RepeatableRead | Serializable
+
+// An open transaction, or a savepoint.
+pub Transaction := priv (
+    db: &connection.Connection
+    name: str
+    over: bool
+) {
+    // Keeps what was done. In a savepoint the transaction around it still decides. One in which a
+    // statement failed cannot be kept: it is rolled back, and this says so.
+    pub commit! := (&mut self) -> Result((), errors.Error) { self.end!(True) }
+    // Undoes what was done.
+    pub rollback! := (&mut self) -> Result((), errors.Error) { self.end!(False) }
+    end! := (&mut self, keep: bool) -> Result((), errors.Error) {
+        self.over => Err(errors.Parameter("this transaction is over already", ""))
+        out := self.db.with("", (wire) { wire.finish!(&self.name, keep) })
+        // Busy means that nothing was sent.
+        if not (out is Err(Busy)) { self.over = True }
+        out
+    }
+    pub drop! := (&mut self) { if not self.over { self.db.owe(&self.name) } }
+}
+
+// The name of the transaction among the open ones; savepoints are `sp1` and so on.
+outer := "transaction"
+
+wire.Wire(S: tls.Transport) {
+    // Ends the transaction or savepoint of this name, and with it all that were opened inside.
+    pub(engine) finish! := (&mut self, name: &str, keep: bool) -> Result((), errors.Error) {
+        mut at := -1
+        for (i, one) in self.open.enumerate() { if one == name { at = i } }
+        // Gone with the transaction around it.
+        at < 0 => {
+            keep => Err(errors.Parameter("this transaction is over already", ""))
+            Ok(())
+        }
+        failed := self.status == 'E'
+        self.open.truncate!(at)
+        what := {
+            name == outer => { keep and not failed => "commit", "rollback" }
+            keep and not failed => "release {name}"
+            "rollback to {name}; release {name}"
+        }
+        self.simple!(&what)?
+        keep and failed => Err(errors.Parameter(
+            "a statement of the transaction had failed, so it was rolled back"
+            ""
+        ))
+        Ok(())
+    }
+}
+
+pub(engine) new := (
+    db: &connection.Connection
+    isolation: Isolation
+    write: bool
+) -> Result(Transaction, errors.Error) {
+    name := db.with("", (wire) {
+        // Whatever was open is gone when the server says that no transaction is.
+        if wire.status == 'I' { wire.open = [] }
+        first := wire.status == 'I'
+        not first and (not (isolation is Default) or not write) => Err(errors.Parameter(
+            "a savepoint is part of its transaction, and takes no isolation or `write`"
+            ""
+        ))
+        level := isolation is {
+            Default => ""
+            ReadCommitted => " isolation level read committed"
+            RepeatableRead => " isolation level repeatable read"
+            Serializable => " isolation level serializable"
+        }
+        access := { write => "", " read only" }
+        wire.serial += 1
+        name := { first => outer.copy(), "sp{wire.serial}" }
+        wire.simple!(&{ first => "begin{level}{access}", "savepoint {name}" })?
+        wire.open.push!(name.copy())
+        Ok(name)
+    })?
+    Ok(Transaction(db, name, False))
+}

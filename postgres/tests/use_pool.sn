@@ -1,0 +1,118 @@
+use must
+use postgres
+use std.io
+use std.tasks
+use std.time
+
+// Many tasks on a pool, a statement that another task stops, and a server that goes away.
+
+many := (
+    all: &tasks.Tasks
+    client: &postgres.Client
+    ann: &postgres.Options
+) -> Result((), postgres.Error) {
+    pool := client.pool(ann.copy(), most = 5)
+    pool.run("drop table if exists tally; create table tally(n int)")?
+    mut jobs: List(int) = []
+    for i in 0..200 { jobs.push!(i) }
+    for done in all.over(&jobs, 32, (i) -> Result((), postgres.Error) {
+        lease := pool.lease()?
+        db := lease.db()
+        mut tx := db.begin()?
+        _ = db.exec("insert into tally values ($1)", i)?
+        // Every third is left open, and rolled back when the loan ends.
+        if i % 3 != 0 { tx.commit!()? }
+        Ok(())
+    }) {
+        result: Result((), postgres.Error) = done
+        result?
+    }
+    must.that(pool.one("select count(*) from tally")? == 133)
+    must.that(pool.spare() <= 5 and pool.spare() >= 1)
+    // All are lent: the next one waits, and not for ever.
+    small := client.pool(ann.copy(), most = 1, wait = Some(100 * time.millisecond))
+    {
+        _held := small.lease()?
+        must.that(small.lease() is Err(Timeout(_)))
+    }
+    must.that(small.one("select 1")? == 1)
+    // A transaction that a dropped loan left open does not reach the next one.
+    {
+        lease := small.lease()?
+        lease.db().run("begin; insert into tally values (-1)")?
+    }
+    must.that(small.one("select count(*) from tally where n < 0")? == 0)
+    pool.run("drop table tally")
+}
+Job := Sleep | Stop
+stopped := (
+    all: &tasks.Tasks
+    clock: &time.SystemClock
+    client: &postgres.Client
+    ann: &postgres.Options
+) -> Result((), postgres.Error) {
+    db := client.open(ann.copy())?
+    for done in all.over(&[Job.Sleep, Job.Stop], 2, (job) {
+        job is {
+            Sleep => {
+                db.run("select pg_sleep(20)") is {
+                    Err(why) => why.code()
+                    Ok(_) => "not stopped"
+                }
+            }
+            Stop => {
+                _ = clock.sleep(300 * time.millisecond)
+                db.cancel() is { Ok(_) => "57014", Err(why) => why.str() }
+            }
+        }
+    }) {
+        said: str = done
+        must.that(said == "57014")
+    }
+    must.that(db.one("select 1")? == 1)
+    Ok(())
+}
+// A session that the server ends.
+ended := (client: &postgres.Client, ann: &postgres.Options) -> Result((), postgres.Error) {
+    db := client.open(ann.copy())?
+    other := client.open(ann.copy())?
+    pid: int = db.one("select pg_backend_pid()")?
+    must.that(other.one("select pg_terminate_backend($1::int)", &pid)?)
+    db.run("select 1") is {
+        Err(why) => must.that(why.code() == "57P01" or why is Broken(_) or why is Io(_))
+        Ok(_) => panic("it went on")
+    }
+    must.that(not db.is_open())
+    must.that(db.run("select 1") is Err(Broken(_)))
+    Ok(())
+}
+pub all := (
+    all: &tasks.Tasks
+    clock: &time.SystemClock
+    client: &postgres.Client
+    ann: &postgres.Options
+) -> Result((), postgres.Error) {
+    many(all, client, ann)?
+    stopped(all, clock, client, ann)?
+    ended(client, ann)
+}
+pub restart := (
+    client: &postgres.Client
+    ann: &postgres.Options
+    again: () -> Result(int, io.Error)
+) -> Result {
+    db := client.open(ann.copy())?
+    pool := client.pool(ann.copy(), most = 3, fresh = 0)
+    {
+        _one := pool.lease()?
+        _two := pool.lease()?
+    }
+    must.that(pool.spare() == 2)
+    must.that(again()? == 0)
+    // A single connection is gone, and says so; the pool finds out and opens new ones.
+    must.that(db.run("select 1") is Err(_))
+    must.that(db.run("select 1") is Err(Broken(_)))
+    must.that(pool.one("select 1")? == 1)
+    must.that(pool.one("select 2")? == 2)
+    Ok(())
+}

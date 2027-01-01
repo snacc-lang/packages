@@ -1,0 +1,52 @@
+use flows
+use hostile
+use postgres
+use signing
+use std.crypto.x509
+use std.fs
+use types
+use use_pool
+
+// What needs a server: run by `server.sh`, which starts one and says where it is.
+// `tests/server.sh snacc run tests`
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    args.len() != 3 => Err("run this through tests/server.sh")
+    port := int.parse(&args[0]).expect("a port")
+    work := args[1]
+    dir := sys.fs.dir(&work)?
+    roots := x509.Roots.from(&fs.read_str(&dir, "ca.pem")?).expect("a root")
+    other := x509.Roots.from(&fs.read_str(&dir, "other.pem")?).expect("a root")
+    client := postgres.Client(&sys.net, &sys.tasks, &sys.random, &sys.clock, roots = Some(&roots))
+    stranger := postgres.Client(&sys.net, &sys.tasks, &sys.random, &sys.clock, roots = Some(&other))
+    ann := postgres.Options(
+        "ann"
+        port = port
+        password = Some("correct horse")
+        database = Some("shop")
+    )
+
+    hostile.all(&sys, &client)?
+    sys.stdout.print("false servers: done")
+    signing.all(&client, &stranger, &ann, &work)?
+    sys.stdout.print("signing in: done")
+    db := client.open(ann.copy())?
+    types.all(&db)?
+    sys.stdout.print("types: done")
+    flows.all(&db, &client, &ann)?
+    sys.stdout.print("statements: done")
+    use_pool.all(&sys.tasks, &sys.clock, &client, &ann)?
+    sys.stdout.print("pool and tasks: done")
+    // The server itself goes away and comes back.
+    control := sys.process.program("{args[2]}/pg_ctl")?
+    use_pool.restart(&client, &ann, () {
+        control.capture(&[
+            "-D", "{work}/data", "-l", "{work}/log", "-m", "immediate", "-w", "restart"
+        ]).map(
+            (it) { it.code }
+        )
+    })?
+    sys.stdout.print("restart: done")
+    Ok(())
+}

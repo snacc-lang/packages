@@ -1,0 +1,360 @@
+use chars
+use entities
+use errors
+use markup
+use scan
+use std.bytes
+use std.strings
+
+// `<!DOCTYPE ...>`: all of its internal subset is checked, and what it declares for entities and
+// attributes is kept. Nothing outside of the document is ever loaded.
+
+Cursor := (src: &List(u8), at: int, end: int) {
+    fail := (&self, rule: str) -> errors.Bad {
+        errors.Bad(self.at, errors.Problem.Broken(rule))
+    }
+    space! := (&mut self) -> bool {
+        from := self.at
+        self.at = markup.spaces(self.src, self.at, self.end)
+        self.at > from
+    }
+    need_space! := (&mut self) -> Result((), errors.Bad) {
+        self.space!() => Ok(())
+        Err(self.fail("expected a space"))
+    }
+    eat! := (&mut self, word: &str) -> bool {
+        self.at + word.len() > self.end => False
+        for i in 0..word.len() { if self.src[self.at + i] != word[i] { return False } }
+        self.at += word.len()
+        True
+    }
+    expect! := (&mut self, word: str) -> Result((), errors.Bad) {
+        self.eat!(word) => Ok(())
+        Err(errors.Bad(
+            self.at
+            errors.Problem.Expected("`{word}`", markup.found(self.src, self.at, self.end))
+        ))
+    }
+    name! := (&mut self) -> Result(str, errors.Bad) {
+        (name, _, to) := markup.qualified(self.src, self.at, self.end, "a name")?
+        self.at = to
+        Ok(name)
+    }
+    // A name without a `:`, as entities and notations have.
+    local! := (&mut self) -> Result(str, errors.Bad) {
+        from := self.at
+        name := self.name!()?
+        name.has(":") => Err(errors.Bad(from, errors.Problem.Broken("this name cannot have a `:`")))
+        Ok(name)
+    }
+    word! := (&mut self) -> Result(str, errors.Bad) {
+        to := chars.word_end(self.src, self.at, self.end)
+        to == self.at => Err(self.fail("expected a word"))
+        out := chars.cut(self.src, self.at, to)
+        self.at = to
+        Ok(out)
+    }
+    // The bytes between two quotes.
+    literal! := (&mut self) -> Result((int, int), errors.Bad) {
+        self.at >= self.end or (self.src[self.at] != '"' and self.src[self.at] != '\'') =>
+            Err(self.fail("expected a quote"))
+        quote := self.src[self.at]
+        from := self.at + 1
+        mut to := from
+        while to < self.end and self.src[to] != quote { to += 1 }
+        to >= self.end => Err(self.fail("this quote is not closed"))
+        self.at = to + 1
+        Ok((from, to))
+    }
+    // `SYSTEM "..."` or `PUBLIC "..." "..."`, if one stands here. A notation needs no second one.
+    external! := (&mut self, notation: bool = False) -> Result(bool, errors.Bad) {
+        if self.eat!("SYSTEM") {
+            self.need_space!()?
+            _ = self.literal!()?
+            return Ok(True)
+        }
+        not self.eat!("PUBLIC") => Ok(False)
+        self.need_space!()?
+        (from, to) := self.literal!()?
+        for i in from..to {
+            c := self.src[i]
+            if not (c.is_letter() or c.is_digit() or c.is_in(" \n-'()+,./:=?;!*#@$_%")) {
+                return Err(errors.Bad(i, errors.Problem.Broken("not a character of a public id")))
+            }
+        }
+        spaced := self.space!()
+        quoted := self.at < self.end and (self.src[self.at] == '"' or self.src[self.at] == '\'')
+        not quoted and notation => Ok(True)
+        not spaced => Err(self.fail("expected a space"))
+        _ = self.literal!()?
+        Ok(True)
+    }
+}
+
+// The declaration that begins at `at` and ends at `end`.
+pub read := (
+    src: &List(u8)
+    at: int
+    end: int
+    declarations: &mut entities.Declarations
+) -> Result((), errors.Bad) {
+    mut from := Cursor(src, at, end)
+    from.expect!("<!DOCTYPE")?
+    from.need_space!()?
+    _ = from.name!()?
+    if from.space!() and from.external!()? { _ = from.space!() }
+    if from.eat!("[") {
+        from.subset!(declarations)?
+        _ = from.space!()
+    }
+    from.expect!(">")?
+    from.at != end => Err(from.fail("expected the end of the DOCTYPE"))
+    Ok(())
+}
+
+Cursor {
+    subset! := (&mut self, declarations: &mut entities.Declarations) -> Result((), errors.Bad) {
+        // Behind a parameter entity that was not read, what is declared may be something else.
+        mut sure := True
+        while {
+            _ = self.space!()
+            if self.eat!("]") { return Ok(()) }
+            start := self.at
+            if self.eat!("%") {
+                _ = self.local!()?
+                self.expect!(";")?
+                sure = False
+                continue
+            }
+            if self.eat!("<!ELEMENT") {
+                self.element!()?
+            } else if self.eat!("<!ATTLIST") {
+                self.list!(declarations, sure)?
+            } else if self.eat!("<!ENTITY") {
+                self.entity!(declarations, sure)?
+            } else if self.eat!("<!NOTATION") {
+                self.need_space!()?
+                _ = self.local!()?
+                self.need_space!()?
+                if not self.external!(notation = True)? { return Err(self.fail("expected an id")) }
+            } else if self.eat!("<!--") {
+                Some(end) := scan.behind(self.src, self.at, "-->") else =>
+                    return Err(self.fail("this comment is not closed"))
+                _ = markup.comment(self.src, start, end)?
+                self.at = end
+                continue
+            } else if self.eat!("<?") {
+                Some(end) := scan.behind(self.src, self.at, "?>") else =>
+                    return Err(self.fail("this instruction is not closed"))
+                _ = markup.instruction(self.src, start, end)?
+                self.at = end
+                continue
+            } else {
+                return Err(self.fail("expected a declaration or `]`"))
+            }
+            _ = self.space!()
+            self.expect!(">")?
+        }
+    }
+    element! := (&mut self) -> Result((), errors.Bad) {
+        self.need_space!()?
+        _ = self.name!()?
+        self.need_space!()?
+        self.eat!("EMPTY") or self.eat!("ANY") => Ok(())
+        self.expect!("(")?
+        _ = self.space!()
+        not self.eat!("#PCDATA") => self.group!(1)
+        mut names := 0
+        while {
+            _ = self.space!()
+            if self.eat!(")") { break }
+            self.expect!("|")?
+            _ = self.space!()
+            _ = self.name!()?
+            names += 1
+        }
+        not self.eat!("*") and names > 0 => Err(self.fail("expected `*`"))
+        Ok(())
+    }
+    group! := (&mut self, deep: int) -> Result((), errors.Bad) {
+        deep > 64 => Err(errors.Bad(self.at, errors.Problem.TooDeep(64)))
+        mut sign := ""
+        while {
+            _ = self.space!()
+            if self.eat!("(") {
+                self.group!(deep + 1)?
+            } else {
+                _ = self.name!()?
+                self.often!()
+            }
+            _ = self.space!()
+            if self.eat!(")") { break }
+            next := { self.eat!(",") => ",", self.eat!("|") => "|", "" }
+            if next == "" or (sign != "" and next != sign) {
+                return Err(self.fail("expected `)`, or `,` or `|` and one of them in a group"))
+            }
+            sign = next
+        }
+        self.often!()
+        Ok(())
+    }
+    often! := (&mut self) { _ = self.eat!("?") or self.eat!("*") or self.eat!("+") }
+    list! := (
+        &mut self
+        declarations: &mut entities.Declarations
+        sure: bool
+    ) -> Result((), errors.Bad) {
+        self.need_space!()?
+        element := self.name!()?
+        while {
+            spaced := self.space!()
+            if self.at < self.end and self.src[self.at] == '>' { return Ok(()) }
+            if not spaced { return Err(self.fail("expected a space")) }
+            name := self.name!()?
+            self.need_space!()?
+            mut words := True
+            if self.eat!("CDATA") {
+                words = False
+            } else if self.eat!("NOTATION") {
+                self.need_space!()?
+                self.expect!("(")?
+                self.names!(True)?
+            } else if self.eat!("(") {
+                self.names!(False)?
+            } else {
+                kind := self.word!()?
+                if not [
+                    "ID"
+                    "IDREF"
+                    "IDREFS"
+                    "ENTITY"
+                    "ENTITIES"
+                    "NMTOKEN"
+                    "NMTOKENS"
+                ].has(&kind) {
+                    return Err(self.fail("not a type of an attribute"))
+                }
+            }
+            self.need_space!()?
+            mut default: Option(str) = None
+            if not self.eat!("#REQUIRED") and not self.eat!("#IMPLIED") {
+                if self.eat!("#FIXED") { self.need_space!()? }
+                (start, stop) := self.literal!()?
+                default = Some(value(self.src, start, stop, declarations)?)
+            }
+            // The first declaration of a name holds.
+            if not sure { continue }
+            all := declarations.lists.entry!(element, [])
+            mut seen := False
+            for one in &all { if one.name == name { seen = True } }
+            if not seen and all.len() == declarations.most {
+                return Err(errors.Bad(
+                    self.at
+                    errors.Problem.TooMany("declared attributes", declarations.most)
+                ))
+            }
+            if not seen {
+                if words and default is Some(given) {
+                    default = Some(entities.single_spaced(&given))
+                }
+                all.push!(entities.Declared(name, words, default))
+            }
+        }
+    }
+    names! := (&mut self, notations: bool) -> Result((), errors.Bad) {
+        while {
+            _ = self.space!()
+            if notations { _ = self.local!()? } else { _ = self.word!()? }
+            _ = self.space!()
+            if self.eat!(")") { return Ok(()) }
+            self.expect!("|")?
+        }
+    }
+    entity! := (
+        &mut self
+        declarations: &mut entities.Declarations
+        sure: bool
+    ) -> Result((), errors.Bad) {
+        self.need_space!()?
+        parameter := self.eat!("%")
+        if parameter { self.need_space!()? }
+        name := self.local!()?
+        self.need_space!()?
+        mut entity := entities.Entity.External
+        if self.external!()? {
+            spaced := self.space!()
+            if not parameter and self.eat!("NDATA") {
+                if not spaced { return Err(self.fail("expected a space before `NDATA`")) }
+                self.need_space!()?
+                _ = self.local!()?
+                entity = entities.Entity.Unparsed
+            }
+        } else {
+            (start, stop) := self.literal!()?
+            entity = entities.Entity.Text(replacement(self.src, start, stop)?)
+        }
+        if sure and not parameter and not declarations.entities.has(&name) {
+            declarations.entities.set!(name, entity)
+        }
+        Ok(())
+    }
+}
+// The particles of a content model behind its `(`, with one sign between all of them.
+// The names of an enumeration behind its `(`.
+// A default value, normalized like every value.
+value := (
+    src: &List(u8)
+    from: int
+    to: int
+    declarations: &mut entities.Declarations
+) -> Result(str, errors.Bad) {
+    mut out: List(u8) = []
+    mut at := from
+    while at < to {
+        c := src[at]
+        if c == '<' {
+            return Err(errors.Bad(at, errors.Problem.Broken("`<` in the value of an attribute")))
+        }
+        if c != '&' {
+            out.push!({ chars.is_space(c) => ' ', c })
+            at += 1
+            continue
+        }
+        (reference, after) := entities.reference(src, at, to)?
+        reference is {
+            Code(code) => entities.push_code(&mut out, code)
+            Named(name) => {
+                // What is declared behind a default may not stand in it.
+                if declarations.put!(&mut out, &name, True) is Err(problem) {
+                    return Err(errors.Bad(at, problem))
+                }
+            }
+        }
+        at = after
+    }
+    Ok(str.from(&out))
+}
+
+// What an entity stands for: character references are taken here, and the others where it is used.
+replacement := (src: &List(u8), from: int, to: int) -> Result(str, errors.Bad) {
+    bytes.find(src, "%", from, to) is Some(at) => Err(errors.Bad(
+        at
+        errors.Problem.Broken("a parameter entity cannot stand in a declaration")
+    ))
+    mut out: List(u8) = []
+    mut at := from
+    while at < to {
+        if src[at] != '&' {
+            out.push!(src[at])
+            at += 1
+            continue
+        }
+        (reference, after) := entities.reference(src, at, to)?
+        reference is {
+            Code(code) => entities.push_code(&mut out, code)
+            Named(_) => out.extend_slice!(src, at, after)
+        }
+        at = after
+    }
+    Ok(str.from(&out))
+}

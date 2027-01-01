@@ -1,0 +1,40 @@
+use engine.backup
+use engine.blob
+use engine.database
+use engine.errors
+use engine.opening
+use engine.statement
+use engine.transaction
+use engine.typed
+use engine.value
+use std.package
+
+// SQLite, through the library that the system has: a database is opened below a directory, values
+// go in and rows come out as the types of the program.
+
+about := package.About("snacc/sqlite", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// Opening a database.
+pub Database := database.Database
+pub Options := opening.Options
+pub open := opening.open
+pub memory := opening.memory
+
+// Statements and their rows.
+pub Statement := statement.Statement
+pub Rows := statement.Rows
+pub Query := typed.Query
+pub query := typed.query
+
+// Transactions, blobs in pieces and copies of a whole database.
+pub Transaction := transaction.Transaction
+pub Mode := transaction.Mode
+pub Blob := blob.Blob
+pub Backup := backup.Backup
+
+// Values, functions of SQL and errors.
+pub Value := value.Value
+pub Zeros := value.Zeros
+pub Function := database.Function
+pub Aggregate := database.Aggregate
+pub Error := errors.Error

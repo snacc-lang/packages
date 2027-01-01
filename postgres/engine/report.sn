@@ -1,0 +1,183 @@
+pub(package, engine)
+
+use std.numbers
+use std.strings
+
+// What a server says when it refuses, and how that is shown: the place in the query with a mark
+// below it, as the compiler shows one.
+
+// An `ErrorResponse` or a notice. `at` counts characters of `sql` from 1, as the server does.
+pub Report := (
+    severity: str = ""
+    code: str = ""
+    message: str = ""
+    detail: Option(str) = None
+    hint: Option(str) = None
+    at: Option(int) = None
+    // A query that the server made itself, such as inside a function, and the place in it.
+    inner: Option(str) = None
+    inner_at: Option(int) = None
+    context: Option(str) = None
+    schema: Option(str) = None
+    table: Option(str) = None
+    column: Option(str) = None
+    datatype: Option(str) = None
+    constraint: Option(str) = None
+    // The statement that was running, which the server does not send back.
+    sql: str = ""
+) {
+    // The field that the protocol marks with this letter.
+    pub(engine) set! := (&mut self, letter: u8, value: str) {
+        letter is {
+            'V' => self.severity = value
+            'S' => if self.severity == "" { self.severity = value }
+            'C' => self.code = value
+            'M' => self.message = value
+            'D' => self.detail = Some(value)
+            'H' => self.hint = Some(value)
+            'P' => self.at = int.parse(&value)
+            'q' => self.inner = Some(value)
+            'p' => self.inner_at = int.parse(&value)
+            'W' => self.context = Some(value)
+            's' => self.schema = Some(value)
+            't' => self.table = Some(value)
+            'c' => self.column = Some(value)
+            'd' => self.datatype = Some(value)
+            'n' => self.constraint = Some(value)
+            // File, line and routine of the server's own source, and whatever comes later.
+            _ => ()
+        }
+    }
+    // Class 23 of SQLSTATE: unique, not null, foreign key, check and exclusion.
+    pub is_constraint := (&self) -> bool { self.code.starts_with("23") }
+    // A lock was not had, or two transactions were in each other's way: worth another try.
+    pub is_busy := (&self) -> bool { self.code is "55P03" | "40001" | "40P01" }
+    // The server ends the connection with these.
+    pub(engine) is_fatal := (&self) -> bool { self.severity is "FATAL" | "PANIC" }
+
+    pub str := (&self) -> str {
+        mut out := ""
+        self.at is Some(place) and place > 0 and self.sql != "" => {
+            out = placed("query", &self.sql, place, &self.message, &self.code)
+            "{out}{self.notes()}"
+        }
+        out = "{shown(&self.message)} [{shown(&self.code)}]"
+        if self.inner is Some(sql) and self.inner_at is Some(place) and place > 0 {
+            out = placed("inner query", sql, place, &self.message, &self.code)
+        }
+        out = "{out}{self.notes()}"
+        if self.sql != "" { out = "{out}\n  in: {excerpt(&self.sql)}" }
+        out
+    }
+    notes := (&self) -> str {
+        mut out := ""
+        if self.detail is Some(text) { out = "{out}\n  detail: {shown(text)}" }
+        if self.hint is Some(text) { out = "{out}\n  hint: {shown(text)}" }
+        if self.context is Some(text) { out = "{out}\n  context: {shown(text)}" }
+        out
+    }
+}
+
+// Text from a server with nothing that a terminal obeys. A line break goes on indented.
+pub shown := (text: &str) -> str {
+    mut out: List(u8) = []
+    mut at := 0
+    while at < text.len() {
+        control := text.control_len(at)
+        if text[at] == '\n' {
+            out.push_str!(&"\n    ")
+        } else if control > 0 {
+            for i in at..at + control { out.push_str!(&"\\x{hex(text[i])}") }
+        } else {
+            out.push!(text[at])
+        }
+        at += numbers.max(control, 1)
+    }
+    str.from(&out)
+}
+hex := (byte: u8) -> str {
+    digits := "0123456789abcdef"
+    high := int(byte) / 16
+    low := int(byte) % 16
+    "{digits.slice(high, high + 1)}{digits.slice(low, low + 1)}"
+}
+// The first line of a statement, and not much of it.
+excerpt := (sql: &str) -> str {
+    whole := sql.trim()
+    end := whole.find("\n").or(whole.len())
+    cut := numbers.min(end, 120)
+    first := shown(&whole.slice(0, cut))
+    cut == whole.len() => first
+    "{first} ..."
+}
+// The line of `sql` that holds character `place`, with a mark below the word that begins there.
+pub placed := (what: &str, sql: &str, place: int, message: &str, code: &str) -> str {
+    mut left := place - 1
+    mut at := 0
+    mut from := 0
+    mut line := 1
+    mut column := 1
+    while at < sql.len() and left > 0 {
+        if sql[at] == '\n' {
+            from = at + 1
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+        at += 1
+        // The other bytes of a character.
+        while at < sql.len() and continues(sql[at]) { at += 1 }
+        left -= 1
+    }
+    end := sql.find("\n", from).or(sql.len())
+    mut marked := 0
+    mut next := at
+    while next < end and is_word(sql[next]) {
+        next += 1
+        marked += 1
+    }
+    if marked == 0 { marked = 1 }
+    number := line.str()
+    gap := " ".repeat(number.len())
+    under := "{" ".repeat(column - 1)}{"^".repeat(marked)}"
+    "{what}:{line}:{column}: {shown(message)} [{shown(code)}]\n  {number} | {shown(&sql.slice(from, end))}\n  {gap} | {under}"
+}
+continues := (byte: u8) -> bool { bits.and(byte, 0xC0) == 0x80 }
+is_word := (byte: u8) -> bool {
+    ('a' <= byte and byte <= 'z')
+        or ('A' <= byte and byte <= 'Z')
+        or ('0' <= byte and byte <= '9')
+        or byte == '_'
+}
+
+test "the place in a query is shown as the compiler shows one" {
+    one := Report(
+        code = "42601"
+        message = "syntax error at or near \"form\""
+        at = Some(8)
+        sql = "delete form person"
+    )
+    one.str() == "query:1:8: syntax error at or near \"form\" [42601]\n  1 | delete form person\n    |        ^^^^"
+}
+test "places are counted in characters and lines" {
+    two := Report(code = "42703", message = "no", at = Some(17), sql = "select 'é',\n  'è' nope")
+    two.str() == "query:2:5: no [42703]\n  2 |   'è' nope\n    |     ^"
+}
+test "a place that is none" {
+    for place in [int.min(), 0, int.max()] {
+        bad := Report(
+            code = "1"
+            message = "m"
+            at = Some(place)
+            inner = Some("q")
+            inner_at = Some(place)
+            sql = "s"
+        )
+        bad.str().has("[1]")
+    }
+}
+test "nothing of a server reaches a terminal as it is" {
+    bad := Report(code = "XX000", message = "a\x1B[2Jb\rc", detail = Some("one\ntwo"))
+    bad.str() == "a\\x1b[2Jb\\x0dc [XX000]\n  detail: one\n    two"
+}

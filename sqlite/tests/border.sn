@@ -1,0 +1,99 @@
+use sqlite
+use std.fs
+use std.lists
+use std.process
+use std.strings
+
+// What a `Dir` lets a database be, and what it does not.
+
+// What an open that has to fail says, without what differs between runs.
+refused := (got: Result(sqlite.Database, sqlite.Error)) -> str {
+    got is {
+        Ok(_) => "opened"
+        Err(Refused(_, why)) => why
+        Err(Io(why)) => "{why.kind}"
+        Err(why) => why.str()
+    }
+}
+count := (db: &sqlite.Database) -> Result(int, sqlite.Error) { db.one("select count(*) from t") }
+
+// What is written is there when it is opened again.
+pub kept := (dir: &fs.Dir) -> Result(str) {
+    dir.make_dir("data")?
+    {
+        db := sqlite.open(dir, "data/a.db")?
+        db.run("create table t(x); insert into t values(1), (2);")?
+    }
+    again := sqlite.open(&dir.dir("data")?, "a.db", sqlite.Options(create = False))?
+    Ok("{count(&again)?} rows, {dir.list("data")?.map((one) { one.name.copy() }).join(" ")}")
+}
+// Names that may not be opened, and SQL that may not open files.
+pub names := (dir: &fs.Dir) -> Result(str) {
+    inner := dir.dir("data")?
+    mut out := [
+        refused(sqlite.open(&inner, "../a.db"))
+        refused(sqlite.open(&inner, ".."))
+        refused(sqlite.open(&inner, "x/"))
+        refused(sqlite.open(&inner, ""))
+        refused(sqlite.open(&inner, "a\x00.db"))
+        refused(sqlite.open(&inner, "none.db", sqlite.Options(create = False)))
+        refused(sqlite.open(&inner, ":memory:", sqlite.Options(create = False)))
+    ]
+    // Windows asks for more than a user has to make a link.
+    if process.system != "windows" {
+        inner.symlink("../outside.db", "link.db")?
+        inner.symlink("..", "up")?
+        inner.symlink("a.db", "near.db")?
+        out.push!(refused(sqlite.open(&inner, "link.db")))
+        out.push!(refused(sqlite.open(&inner, "near.db")))
+        out.push!(refused(sqlite.open(&inner, "up/outside.db")))
+        // A link above the directory is no matter of the database.
+        dir.symlink("data", "by")?
+        out.push!(refused(sqlite.open(&dir.dir("by")?, "a.db")))
+        for end in ["-journal", "-wal", "-shm"] {
+            inner.symlink("../stolen", "b.db{end}")?
+            out.push!(refused(sqlite.open(&inner, "b.db")))
+            inner.remove("b.db{end}")?
+        }
+    }
+    db := sqlite.open(&inner, "a.db")?
+    for sql in ["attach 'outside.db' as x", "vacuum into 'copy.db'"] {
+        out.push!({ db.run(sql) is Err(why) => why.str().has("authoriz"), False }.str())
+    }
+    out.push!("outside: {dir.has("outside.db") or dir.has("stolen")}")
+    Ok(out.join("; "))
+}
+// A journal that names a journal over several databases would have SQLite remove what that one
+// lists, wherever it is.
+pub journals := (dir: &fs.Dir) -> Result(str) {
+    name: List(u8) = "super".bytes()
+    // The page number that stands before such a name, the name, its length, its sum and the magic.
+    mut tail: List(u8) = [0, 0, 0, 1]
+    tail.extend!(&name)
+    tail.extend!(&[0, 0, 0, 5, 0, 0, 2, 0x2B])
+    tail.extend!(&[0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7])
+    dir.write("c.db", &[])?
+    dir.write("c.db-journal", &tail)?
+    first := refused(sqlite.open(dir, "c.db"))
+    dir.remove("c.db-journal")?
+    // Any other journal is SQLite's matter.
+    dir.write("c.db-journal", &"short".bytes())?
+    Ok("{first.has("names a journal of several databases")}; {refused(sqlite.open(dir, "c.db"))}")
+}
+// The log, a database that is only read, and a file that is no database.
+pub options := (dir: &fs.Dir) -> Result(str) {
+    mut out: List(str) = []
+    {
+        db := sqlite.open(dir, "w.db", sqlite.Options(wal = True))?
+        db.run("create table t(x); insert into t values(1);")?
+        out.push!("wal {dir.has("w.db-wal")} {dir.has("w.db-shm")}")
+        mode: str = db.one("pragma journal_mode")?
+        out.push!(mode)
+    }
+    read := sqlite.open(dir, "w.db", sqlite.Options(write = False))?
+    out.push!("{count(&read)?}")
+    out.push!({ read.exec("delete from t") is Err(no) => "{no.code()}", "written" })
+    dir.write("text", &"not a database, and longer than its header of 100 bytes".repeat(4).bytes())?
+    out.push!({ sqlite.open(dir, "text") is Err(no) => "{no.code()}", "opened" })
+    Ok(out.join("; "))
+}

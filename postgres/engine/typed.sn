@@ -1,0 +1,70 @@
+pub(package, engine)
+
+use engine.connection
+use engine.errors
+use engine.placeholders
+use engine.rows
+use engine.values.arguments
+use engine.values.shape
+
+// A statement that is written once, with the types of its parameters and of its rows. The places
+// of its parameters are compared with `P` where it is made, which for a constant is while
+// compiling.
+
+pub Query(P, T) := priv (text: str) {
+    check := (&self) {
+        if P is arguments.Args { return }
+        given := @{
+            form: shape.Shape(P) = shape.Shape.of()
+            mut count := 0
+            for v in @P.variants { count += v.fields.len() }
+            { form.single => 1, count }
+        }
+        found := placeholders.highest(&self.text)
+        if found != given {
+            panic("`{self.text}` has parameters up to ${found}, and the type gives {given}")
+        }
+    }
+    pub sql := (&self) -> str { self.text }
+    pub exec := (
+        &self
+        db: &connection.Connection
+        params: &P
+    ) -> Result(int, errors.Error) {
+        db.exec(&self.text, params)
+    }
+    pub all := (
+        &self
+        db: &connection.Connection
+        params: &P
+    ) -> Result(List(T), errors.Error) {
+        db.all(&self.text, params)
+    }
+    pub get := (
+        &self
+        db: &connection.Connection
+        params: &P
+    ) -> Result(Option(T), errors.Error) {
+        db.get(&self.text, params)
+    }
+    pub one := (
+        &self
+        db: &connection.Connection
+        params: &P
+    ) -> Result(T, errors.Error) {
+        db.one(&self.text, params)
+    }
+    pub rows := (
+        &self
+        db: &connection.Connection
+        params: P
+    ) -> Result(rows.Rows(T), errors.Error) {
+        db.rows(self.text, params)
+    }
+}
+// Panics when the parameters of `sql` are not as many as `P` gives.
+pub query(P, T) := (sql: str) -> Query(P, T) {
+    out: Query(P, T) = Query(sql)
+    out.check()
+    out
+}

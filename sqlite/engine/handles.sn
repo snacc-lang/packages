@@ -1,0 +1,11 @@
+pub(package, engine)
+
+// A connection, a prepared statement, a blob and a backup: addresses that only SQLite reads.
+pub(engine) Conn := (at: int)
+pub(engine) Stmt := (at: int)
+pub(engine) Piece := (at: int)
+pub(engine) Copy := (at: int)
+// A value or the context of a function of SQL, and a mutex.
+pub(engine) Cell := (at: int)
+pub(engine) Context := (at: int)
+pub(engine) Lock := (at: int)

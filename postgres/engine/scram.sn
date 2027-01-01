@@ -1,0 +1,138 @@
+pub(package, engine)
+
+use engine.errors
+use std.crypto.hmac
+use std.crypto.sha2
+use std.encoding.base64
+use std.strings
+
+// SCRAM-SHA-256, RFC 5802 and 7677: both sides prove that they know the password, which is never
+// sent. With channel binding the proof also holds the certificate of the TLS connection, so that
+// nobody in the middle can pass it on.
+
+// How the first message says what is bound: the certificate, nothing because the server offered
+// none although we could, or nothing because we cannot.
+pub Binding := Certificate(List(u8)) | NotOffered | Without
+
+pub Scram := (binding: Binding, nonce: str, user: str, first: str = "", expected: List(u8) = []) {
+    header := (&self) -> str {
+        self.binding is {
+            Certificate(_) => "p=tls-server-end-point,,"
+            NotOffered => "y,,"
+            Without => "n,,"
+        }
+    }
+    pub mechanism := (&self) -> str {
+        self.binding is {
+            Certificate(_) => "SCRAM-SHA-256-PLUS"
+            _ => "SCRAM-SHA-256"
+        }
+    }
+    // The message that begins.
+    pub start! := (&mut self) -> List(u8) {
+        self.first = "n={self.user},r={self.nonce}"
+        "{self.header()}{self.first}".bytes()
+    }
+    // The answer to the server's first: the proof. `rounds` are what is taken of the server.
+    pub prove! := (
+        &mut self
+        password: &str
+        answer: &List(u8)
+        rounds: (least: int, most: int)
+    ) -> Result(List(u8), errors.Error) {
+        text := str.from(answer)
+        parts := text.split(",")
+        parts.len() < 3 => Err(wrong("its first message is cut short"))
+        Some(nonce) := parts[0].strip_prefix("r=") else => return Err(wrong("no nonce"))
+        Some(salted) := parts[1].strip_prefix("s=") else => return Err(wrong("no salt"))
+        Some(count) := parts[2].strip_prefix("i=") else => return Err(wrong("no round count"))
+        not nonce.starts_with(&self.nonce) or nonce.len() == self.nonce.len() =>
+            Err(wrong("its nonce does not continue ours"))
+        Ok(salt) := base64.parse(&salted) else => return Err(wrong("its salt is no base64"))
+        Some(times) := int.parse(&count) else => return Err(wrong("its round count is no number"))
+        times < rounds.least or times > rounds.most => Err(errors.Auth(
+            "the server asks for {times} rounds of SCRAM, and {rounds.least} to {rounds.most} are taken (`limits.rounds`)"
+        ))
+        mut bound := self.header().bytes()
+        if self.binding is Certificate(hash) { bound.extend!(hash) }
+        without := "c={base64.print(&bound)},r={nonce}"
+        said := "{self.first},{text},{without}".bytes()
+
+        salted_password := pbkdf2(&password.bytes(), &salt, times)
+        client := mac(&salted_password, &"Client Key".bytes())
+        stored := sha2.sha256(&client).bytes()
+        signature := mac(&stored, &said)
+        mut proof: List(u8) = []
+        for i in 0..client.len() { proof.push!(bits.xor(client[i], signature[i])) }
+        server := mac(&salted_password, &"Server Key".bytes())
+        self.expected = mac(&server, &said)
+        Ok("{without},p={base64.print(&proof)}".bytes())
+    }
+    // The server's last message has to show that it knows the password too.
+    pub check := (&self, last: &List(u8)) -> Result((), errors.Error) {
+        text := str.from(last)
+        text.strip_prefix("e=") is Some(why) =>
+            Err(errors.Auth("the server refused the proof: {why}"))
+        Some(proof) := text.strip_prefix("v=") else => return Err(wrong("no signature of its own"))
+        Ok(given) := base64.parse(&proof) else => return Err(wrong("its signature is no base64"))
+        self.expected.len() == 0 or given != self.expected => Err(errors.Auth(
+            "the server does not know the password: it is not who it says it is"
+        ))
+        Ok(())
+    }
+}
+wrong := (why: str) -> errors.Error { errors.Auth("SCRAM: {why}") }
+
+mac := (key: &List(u8), bytes: &List(u8)) -> List(u8) {
+    hmac.of(sha2.Sha256.new, key, bytes).bytes()
+}
+// RFC 8018, with one block, which is as long as the hash.
+pbkdf2 := (password: &List(u8), salt: &List(u8), rounds: int) -> List(u8) {
+    base := hmac.Hasher.new(sha2.Sha256.new, password)
+    mut step := base.again()
+    step.push!(salt)
+    step.push!(&[0, 0, 0, 1])
+    mut last := step.finish().bytes()
+    mut out := last.copy()
+    for _ in 1..rounds {
+        mut next := base.again()
+        next.push!(&last)
+        last = next.finish().bytes()
+        for i in 0..out.len() { out[i] = bits.xor(out[i], last[i]) }
+    }
+    out
+}
+
+// RFC 7677, 3.
+example := () -> Scram { Scram(Without, "rOprNGfwEbeRWgbNEkqO", "user") }
+answered := "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+usual := (least = 4_096, most = 1_000_000)
+
+test "the exchange of RFC 7677" {
+    mut one := example()
+    str.from(&one.start!()) == "n,,n=user,r=rOprNGfwEbeRWgbNEkqO"
+    proof := one.prove!(&"pencil", &answered.bytes(), usual)?
+    str.from(
+        &proof
+    ) == "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+    one.check(&"v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=".bytes()) is Ok(_)
+    one.check(&"v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G5=".bytes()) is Err(_)
+    one.check(&"e=invalid-proof".bytes()) is Err(_)
+}
+test "what a server may not answer" {
+    for bad in [
+        ""
+        "r=other,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+        "r=rOprNGfwEbeRWgbNEkqO,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+        "r=rOprNGfwEbeRWgbNEkqOx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=1"
+        "r=rOprNGfwEbeRWgbNEkqOx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=2000000000"
+        "r=rOprNGfwEbeRWgbNEkqOx,s=!,i=4096"
+        "m=x,r=rOprNGfwEbeRWgbNEkqOx,s=W22Z,i=4096"
+    ] {
+        mut one := example()
+        _ = one.start!()
+        one.prove!(&"pencil", &bad.bytes(), usual) is Err(_)
+    }
+    // Nothing is proved before the exchange.
+    example().check(&"v=".bytes()) is Err(_)
+}

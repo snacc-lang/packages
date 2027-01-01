@@ -1,0 +1,164 @@
+use errors
+use name
+use printer
+use records.plan
+use records.scalars
+use std.encoding.record
+use std.strings
+use tree
+use walk
+
+// The elements of a record, into a printer.
+
+under := (step: &str, inner: &errors.PrintError) -> errors.PrintError {
+    errors.PrintError(errors.joined(step, &inner.path), inner.why.copy())
+}
+
+// A record as the root of a document: named as its type says, or, where there are several
+// variants, as the one that it is.
+pub root(T) := (of: &T, to: &mut printer.Printer) -> Result((), errors.PrintError) {
+    none: Option(T) = None
+    space := plan.own_space(&none).or("")
+    if @{
+        none: Option(T) = None
+        T.variants.len() > 1 and not plan.is_scalar(&none)
+    } {
+        return choice(of, to, None, &space)
+    } else {
+        return element(of, to, name.Name(plan.root_name(&none), space))
+    }
+}
+// `value` as the element of this name.
+pub element(T) := (
+    of: &T
+    to: &mut printer.Printer
+    called: name.Name
+) -> Result((), errors.PrintError) {
+    if T is tree.Element {
+        if not of.name.matches(&called.local, &called.ns) {
+            return Err(errors.PrintError(
+                ""
+                "the element `<{of.name}>` stands where `<{called}>` of the type does"
+            ))
+        }
+        return walk.element(to, of)
+    }
+    if T is Option(I) {
+        of is { Some(one) => return element(one, to, called), None => return Ok(()) }
+    }
+    if T is List(I) { @panic("a list is the field of a record: it has no element of its own") }
+    @{ none: Option(T) = None, plan.is_scalar(&none) } => alone(of, to, called)
+    compound(of, to, called)
+}
+alone(T) := (
+    of: &T
+    to: &mut printer.Printer
+    called: name.Name
+) -> Result((), errors.PrintError) {
+    text := scalars.print(of)
+    to.start!(&name.Tag(called), mixed = text != "")?
+    to.text!(&text)?
+    to.end!()
+}
+compound(T) := (
+    of: &T
+    to: &mut printer.Printer
+    called: name.Name
+) -> Result((), errors.PrintError) {
+    if @(T.variants.len() == 0) { @panic("{T.name} has no XML form") }
+    _ = @{ none: Option(T) = None, plan.checked(&none) }
+    for v in @T.variants {
+        if @v.sealed { @panic("{T.name} has private fields") }
+        if not v.has(of) { continue }
+        if @(v.fields.len() == 0) {
+            to.start!(&name.Tag(called))?
+            return to.end!()
+        }
+        if @(v.fields.len() == 1) {
+            for f in @v.fields {
+                if @(f.name == "") { return element(&of.@f, to, called) }
+            }
+        }
+        mut tag := name.Tag(called)
+        mut mixed := False
+        for f in @v.fields {
+            if @(f.attr() is Some(plan.Place.Content)) { mixed = True }
+            if @(f.attr() is Some(plan.Place.Attr)) {
+                key := @record.name(f.attr(), f.name)
+                marked: Option(plan.Ns) = @f.attr()
+                if single(&of.@f) is Some(text) {
+                    of_field := name.Name(key, plan.attribute_space(marked))
+                    tag.attributes.push!(name.Attribute(of_field, text))
+                }
+            }
+        }
+        to.start!(&tag, mixed = mixed)?
+        for f in @v.fields {
+            key := @record.name(f.attr(), f.name)
+            marked: Option(plan.Ns) = @f.attr()
+            got := {
+                @(f.attr() is Some(plan.Place.Attr)) => Ok(())
+                @(f.attr() is Some(plan.Place.Content)) => content(&of.@f, to)
+                @(f.attr() is Some(plan.Place.Choice)) => choice(&of.@f, to, marked, &tag.name.ns)
+                field(&of.@f, to, &key, marked, &tag.name.ns)
+            }
+            if got is Err(wrong) { return Err(under(&key, &wrong)) }
+        }
+        return to.end!()
+    }
+    panic("a value is one of its variants")
+}
+content(F) := (of: &F, to: &mut printer.Printer) -> Result((), errors.PrintError) {
+    if single(of) is Some(text) { to.text!(&text)? }
+    Ok(())
+}
+single(F) := (of: &F) -> Option(str) {
+    if F is Option(I) {
+        of is { Some(one) => return single(one), None => return None }
+    }
+    if @{
+        none: Option(F) = None
+        not plan.is_scalar(&none)
+    } {
+        @panic("an attribute or text cannot hold {F.name}")
+    }
+    Some(scalars.print(of))
+}
+field(F) := (
+    of: &F
+    to: &mut printer.Printer
+    key: &str
+    marked: Option(plan.Ns)
+    around: &str
+) -> Result((), errors.PrintError) {
+    none: Option(F) = None
+    space := plan.element_space(marked, plan.inner_space(&none), around)
+    if F is List(I) {
+        for i in 0..of.len() { element(&of[i], to, name.Name(key.copy(), space.copy()))? }
+        return Ok(())
+    }
+    element(of, to, name.Name(key.copy(), space))
+}
+// Each value as the element of its variant.
+choice(F) := (
+    of: &F
+    to: &mut printer.Printer
+    marked: Option(plan.Ns)
+    around: &str
+) -> Result((), errors.PrintError) {
+    if F is List(I) {
+        for i in 0..of.len() { choice(&of[i], to, marked.copy(), around)? }
+        return Ok(())
+    }
+    if F is Option(I) {
+        of is { Some(one) => return choice(one, to, marked, around), None => return Ok(()) }
+    }
+    none: Option(F) = None
+    space := plan.element_space(marked, plan.own_space(&none), around)
+    for v in @F.variants {
+        if not v.has(of) { continue }
+        written := @record.name(v.attr(), v.name)
+        return element(of, to, name.Name(written, space))
+    }
+    panic("a value of a choice is one of its variants")
+}

@@ -1,0 +1,31 @@
+pub(package, engine)
+
+use engine.value
+use std.encoding.record
+
+// What kind of type stands for the parameters or for a row.
+
+pub(engine) Shape(T) := (
+    // One value: everything but a record, and a record that is marked as one text.
+    single: bool
+    // A record whose fields have names, which is then filled or read by them.
+    named: bool
+    // Two or more variants without fields, which are stored by their names.
+    tagged: bool
+) {
+    // The kind of `T`, worked out while compiling.
+    pub(engine) of := () -> Shape(T) {
+        mut named := False
+        mut bare := True
+        for v in @T.variants {
+            for f in @v.fields {
+                bare = False
+                if f.name != "" { named = True }
+            }
+        }
+        mut single := T.variants.len() != 1
+        if T is value.Zeros { single = True }
+        if @(T.attr() is Some(record.Text(_))) { single = True }
+        Shape(single, named, T.variants.len() > 1 and bare)
+    }
+}

@@ -1,0 +1,119 @@
+pub(package, engine)
+
+use engine.binding
+use engine.connection
+use engine.errors
+use engine.link
+use engine.options
+use engine.pool
+use engine.startup
+use engine.statements
+use engine.wire
+use std.crypto.tls
+use std.crypto.x509
+use std.encoding.base64
+use std.lru
+use std.net
+use std.random
+use std.tasks
+use std.time
+
+// What connections are made with: the rights to the network, to tasks, to chance and to the clock.
+
+pub Client := (
+    net: &net.Net
+    tasks: &tasks.Tasks
+    source: &random.Entropy
+    clock: &time.SystemClock
+    // Who vouches for servers, as `x509.Roots.system(&sys.fs)` gives. TLS needs them.
+    roots: Option(&x509.Roots) = None
+) {
+    pub str := (&self) -> str { "a PostgreSQL client" }
+    // A connection to the server that an address names: `postgres://user@host/database`.
+    pub connect := (&self, address: str) -> Result(connection.Connection, errors.Error) {
+        self.open(options.Options.parse(&address)?)
+    }
+    // The same from its fields.
+    pub open := (
+        &self
+        to: options.Options
+    ) -> Result(connection.Connection, errors.Error) {
+        (wire, key) := self.session(&to)?
+        Ok(connection.new(self, to, key, wire))
+    }
+    // A pool of at most `most` connections, which opens them as they are asked for.
+    // `wait` is how long `lease` waits for one to come back, and one that lay idle for longer
+    // than `fresh` is first asked whether the server is still there.
+    pub pool := (
+        &self
+        to: options.Options
+        most: int = 10
+        wait: Option(int) = Some(30 * time.second)
+        fresh: int = time.second
+    ) -> pool.Pool {
+        pool.new(self, to, most, wait, fresh)
+    }
+
+    // A stream to the server, with TLS where it is asked for, and the hash that binds to it.
+    pub(engine) dial := (
+        &self
+        to: &options.Options
+    ) -> Result((link.Link, Option(List(u8))), errors.Error) {
+        wait := to.timeout.or(100 * 365 * time.day)
+        stream := {
+            to.socket is Some(dir) => self.net.unix("{dir}/.s.PGSQL.{to.port}").connect(wait)
+            self.net.host(to.host.copy(), to.port).connect(wait)
+        }.map_err((why) { errors.Io(why) })?
+        stream.set_timeout(to.timeout.copy(), to.timeout.copy()).map_err((why) { errors.Io(why) })?
+        to.socket is Some(_) or to.tls is Off => Ok((link.Link.Plain(stream), None))
+        Some(roots) := self.roots else => return Err(errors.Config(
+            "TLS is on and the client has no roots: give `roots = Some(&x509.Roots.system(&sys.fs)?)`, or `sslmode=disable`"
+        ))
+        // `SSLRequest`, answered by one byte. What came with it would be in the way of TLS, which
+        // refuses it: nobody can slip in bytes before the encryption begins.
+        stream.write(&[0, 0, 0, 8, 4, 210, 22, 47]).map_err((why) { errors.Io(why) })?
+        answer := stream.read(1).map_err((why) { errors.Io(why) })?
+        if answer != "S".bytes() {
+            why := {
+                answer == "N".bytes() =>
+                    "the server has no TLS: `sslmode=disable` if you mean to go without"
+                "the server answered the request for TLS with neither yes nor no"
+            }
+            return Err(errors.Config(why))
+        }
+        secured := tls.Client(
+            roots
+            self.source
+            self.clock
+            protocols = ["postgresql"]
+            timeout = wait
+        ).connect(stream, &to.host).map_err((why) { errors.Tls(why) })?
+        chain := secured.peer_certificates()
+        hash := { chain.len() == 0 => None, binding.of(&chain[0].der()) }
+        Ok((link.Link.Secure(secured), hash))
+    }
+    // A session that is signed in and ready.
+    pub(engine) session := (
+        &self
+        to: &options.Options
+    ) -> Result((wire.Wire(link.Link), startup.Key), errors.Error) {
+        (below, certificate) := self.dial(to)?
+        secure := below is Secure(_)
+        cache: lru.Cache(str, statements.Prepared) = lru.Cache.new(to.limits.statements)
+        mut out := wire.Wire(below, to.limits, cache)
+        login := startup.Login(
+            to.user.copy()
+            to.database.copy()
+            to.application.copy()
+            to.password.copy()
+            secure or to.socket is Some(_)
+            to.cleartext
+            certificate
+            secure
+            to.binding is Required
+            base64.print(&self.source.bytes(18))
+        )
+        key := out.begin_session!(&login)?
+        Ok((out, key))
+    }
+}

@@ -1,0 +1,38 @@
+pub(package, engine)
+
+use std.crypto.tls
+use std.io
+use std.net
+
+// The stream to the server, with TLS or without.
+
+pub Link := Plain(net.Stream) | Secure(tls.Stream(net.Stream)) {
+    pub read := (&self, most: int) -> Result(List(u8), io.Error) {
+        self is {
+            Plain(stream) => stream.read(most)
+            Secure(stream) => stream.read(most)
+        }
+    }
+    pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
+        self is {
+            Plain(stream) => stream.write(bytes)
+            Secure(stream) => stream.write(bytes)
+        }
+    }
+    pub set_timeout := (
+        &self
+        read: Option(int) = None
+        write: Option(int) = None
+    ) -> Result((), io.Error) {
+        self is {
+            Plain(stream) => stream.set_timeout(read, write)
+            Secure(stream) => stream.set_timeout(read, write)
+        }
+    }
+    pub timeouts := (&self) -> Result((Option(int), Option(int)), io.Error) {
+        self is {
+            Plain(stream) => stream.timeouts()
+            Secure(stream) => stream.timeouts()
+        }
+    }
+}

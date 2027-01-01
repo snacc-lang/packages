@@ -1,0 +1,68 @@
+pub(package, engine)
+
+use std.date
+
+// Times as the server counts them: days, or microseconds, since the first of January 2000.
+
+day := 86_400_000_000
+// Some 300_000 years either way, which is more than a column holds.
+most_days := 106_000_000
+
+// None for a date that is further off than a column holds. What is below a microsecond is cut.
+pub micros := (moment: &date.Date) -> Option(int) {
+    normal := moment.plus()
+    days := days(&normal)?
+    seconds := normal.hour * 3600 + normal.minute * 60 + normal.second
+    Some(days * day + seconds * 1_000_000 + normal.nanosecond / 1000)
+}
+pub days := (moment: &date.Date) -> Option(int) {
+    normal := moment.plus()
+    out := date.Date(2000, 1, 1).days_until(&normal)
+    out > most_days or out < -most_days => None
+    Some(out)
+}
+pub is_midnight := (moment: &date.Date) -> bool {
+    normal := moment.plus()
+    normal.hour == 0 and normal.minute == 0 and normal.second == 0 and normal.nanosecond == 0
+}
+// The day that is so many after the first of 2000. None beyond what a column holds, which is also
+// what `infinity` is sent as.
+pub from_days := (count: int) -> Option(date.Date) {
+    count > most_days or count < -most_days => None
+    Some(date.Date(2000, 1, 1).plus(days = count))
+}
+pub from_micros := (count: int) -> Option(date.Date) {
+    mut days := count / day
+    mut rest := count % day
+    if rest < 0 {
+        days -= 1
+        rest += day
+    }
+    on := from_days(days)?
+    seconds := rest / 1_000_000
+    Some(date.Date(
+        on.year
+        on.month
+        on.day
+        hour = seconds / 3600
+        minute = (seconds / 60) % 60
+        second = seconds % 60
+        nanosecond = (rest % 1_000_000) * 1000
+    ))
+}
+
+test "microseconds both ways" {
+    micros(&date.Date(2000, 1, 1)) == Some(0)
+    for moment in [
+        date.Date(2027, 1, 1, 13, 45, 59, 123_456_000)
+        date.Date(1969, 7, 20, 20, 17)
+        date.Date(1, 1, 1)
+        date.Date(9999, 12, 31, 23, 59, 59, 999_999_000)
+    ] {
+        from_micros(micros(&moment)?) == Some(moment.copy())
+    }
+    micros(&date.Date(2000, 1, 1, hour = 30)) == Some(day + 6 * 3_600_000_000)
+    from_micros(int.max()) == None and from_micros(int.min()) == None
+    days(&date.Date(2000, 3, 1)) == Some(60)
+    is_midnight(&date.Date(2000, 1, 1)) and not is_midnight(&date.Date(2000, 1, 1, second = 1))
+}
