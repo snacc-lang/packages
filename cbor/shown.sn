@@ -139,9 +139,9 @@ Shower := (src: &List(u8), at: int, left: int, depth: int, indent: int, out: Lis
                 "\r" => self.out.push_str!("\\r")
                 "\t" => self.out.push_str!("\\t")
                 _ => {
-                    // Those of the second block drive a terminal too.
-                    if code < 0x20 or (code >= 0x7F and code < 0xA0) {
-                        self.out.push_str!("\\u00{hex.print(&[u8(code)])}")
+                    // What drives a terminal, or turns the text around it in a log.
+                    if c.control_len(0) > 0 {
+                        self.out.push_str!("\\u{hex.print(&[u8(code / 256), u8(code % 256)])}")
                     } else {
                         self.out.push_str!(&c)
                     }

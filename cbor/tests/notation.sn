@@ -69,6 +69,11 @@ test "a text that is shown does nothing to the terminal" {
     text := cbor.print_diag(&bytes)?
     text == "\"\\\"\\\\\\n\\r\\t\\u0000\\u001b[2J\\u007f\\u009bé☃😀\""
     cbor.parse_diag(&text) == Ok(bytes)
+    // The marks that turn the direction of what follows.
+    turned := cbor.print(&"a\xE2\x80\xAEb\xE2\x81\xA6\xD8\x9C\xE2\x80\x8F")?
+    seen := cbor.print_diag(&turned)?
+    seen == "\"a\\u202eb\\u2066\\u061c\\u200f\""
+    cbor.parse_diag(&seen) == Ok(turned)
 }
 test "what somebody writes by hand" {
     for (text, bytes) in [
@@ -139,6 +144,12 @@ test "what is no notation says where and why" {
         ("\"abc", "1:1: unterminated string")
         ("\"\\x\"", "1:2: invalid escape")
         ("\"\\ud800\"", "1:2: lone surrogate")
+        ("\"\\u\{\"", "1:2: invalid escape")
+        ("\"\\u\{41\"", "1:2: invalid escape")
+        (
+            "(_ float'7e00')"
+            "1:4: expected pieces that are all bytes or all text, found another one"
+        )
         ("\"\\u12\"", "1:2: the escape needs 4 hex digits")
         ("\"\\u\{110000\}\"", "1:2: invalid escape")
         ("h'123'", "1:1: expected two digits of base 16 for each byte, found 123")

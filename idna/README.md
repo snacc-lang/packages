@@ -44,6 +44,7 @@ can_register := (name: str) -> bool { idna.ascii(&name, strict = True) is Ok(_) 
 
 - **Names can look alike.** `аpple.com` with a Cyrillic `а` is a good name and another one. Nothing here looks at that. Where it counts, show the form of `ascii`.
 - Compare two names in the form of `ascii`, and never as they were typed.
+- It takes a name and nothing around it. Cut off the blanks that somebody typed, and take an address such as `https://bücher.de/a` apart first.
 - It is for host names, and not for the part of a mail address in front of `@`.
 
 Every name, in one test:

@@ -78,7 +78,7 @@ Shape := NN | NK | XX | IK {
             begins
             begins
             False
-            x25519.PrivateKey.random(source)
+            Some(x25519.PrivateKey.random(source))
             own
             psks
             None
@@ -105,7 +105,8 @@ pub Handshake := priv (
     begins: bool
     is_mine: bool
     is_broken: bool
-    fresh: x25519.PrivateKey
+    // None once the handshake is over, as every secret here.
+    fresh: Option(x25519.PrivateKey)
     own: Option(x25519.PrivateKey)
     psks: List(Psk)
     // The keys of the other side, as they come.
@@ -212,7 +213,7 @@ pub Handshake := priv (
         for step in steps {
             step is {
                 E => {
-                    key := self.fresh.public().bytes()
+                    key := self.ephemeral().public().bytes()
                     self.public!(&key)
                     out.extend!(&key)
                 }
@@ -236,7 +237,21 @@ pub Handshake := priv (
         self.left.len() == 0 => Err(gcm.Unauthentic)
         is_due := not self.is_broken and not self.is_mine
         self.is_broken = True
-        not is_due or message.len() > stream.most => Err(gcm.Unauthentic)
+        got := {
+            not is_due or message.len() > stream.most => Err(gcm.Unauthentic)
+            self.take!(message)
+        }
+        if got is Ok(_) {
+            self.is_broken = False
+        } else {
+            // A key that came with a message that did not open proves nothing about who sent it.
+            self.known = None
+            self.forget!()
+        }
+        got
+    }
+    // `read!` for a message that is due.
+    take! := (&mut self, message: &List(u8)) -> Result(List(u8), Error) {
         self.needs(&self.left[0])
         steps := self.next!()
         agrees := steps.any((step) { step is EE | ES | SE | SS })
@@ -267,9 +282,15 @@ pub Handshake := priv (
                 }
             }
         }
-        out := self.state.open!(&message.slice(at, message.len()))?
-        self.is_broken = False
-        Ok(out)
+        self.state.open!(&message.slice(at, message.len()))
+    }
+    // Section 5.3: what led to the keys goes away with the handshake, so that nothing can make
+    // them again.
+    forget! := (&mut self) {
+        self.state.forget!()
+        self.fresh = None
+        self.own = None
+        self.psks = []
     }
     next! := (&mut self) -> List(Step) {
         self.is_mine = not self.is_mine
@@ -277,6 +298,9 @@ pub Handshake := priv (
     }
     mine := (&self) -> &x25519.PrivateKey {
         &self.own is { Some(key) => key, None => panic("no key of its own") }
+    }
+    ephemeral := (&self) -> &x25519.PrivateKey {
+        &self.fresh is { Some(key) => key, None => panic("the handshake is over") }
     }
     // None for a key of low order, with which everybody would have the same secret.
     secret := (&self, step: &Step) -> Option(keys.Key(32)) {
@@ -286,13 +310,13 @@ pub Handshake := priv (
         (is_fresh, is_heard) := { self.begins => (first, second), (second, first) }
         key := { is_heard => &self.heard, &self.known }
         key is Some(their) => {
-            is_fresh => self.fresh.shared(their)
+            is_fresh => self.ephemeral().shared(their)
             self.mine().shared(their)
         }
         None
     }
-    // The key of the other side, once it is known. **Look at it**: after XX, and for the responder
-    // of IK, anybody can be there.
+    // The key of the other side, once it is known, and None after a handshake that failed. **Look
+    // at it**: after XX, and for the responder of IK, anybody can be there.
     pub their := (&self) -> Option(x25519.PublicKey) { self.known.copy() }
     // What follows the handshake, once and only after its last message.
     pub finish! := (&mut self) -> Option(Session) {
@@ -300,6 +324,7 @@ pub Handshake := priv (
         // Two with the same keys would seal two messages with one number.
         self.is_broken = True
         (first, second) := self.state.split()
+        self.forget!()
         (sends, hears) := { self.begins => (first, second), (second, first) }
         Some(Session(
             Sender.new(sends)
@@ -323,6 +348,23 @@ bare := (
 Same := (byte: u8) {
     bytes := (&self, count: int) -> List(u8) { List.repeat(self.byte, count) }
     seed := (&self) -> u64 { 0 }
+}
+test "what led to the keys is gone after the handshake" {
+    shared := keys.Key.from(&List.repeat(7, 32))?
+    none: keys.Key(32) = keys.Key.from(&List.repeat(0, 32))?
+    mut first := Handshake.nn([Psk(0, Some(shared))], &Same(3))
+    mut second := Handshake.answer_nn([Psk(0)], &Same(4))
+    second.share!(0, keys.Key.from(&List.repeat(7, 32))?)
+    sent := first.write!()
+    second.read!(&sent) == Ok([])
+    first.read!(&second.write!()) == Ok([])
+    _ = first.finish!()?
+    first.fresh == None and first.psks.len() == 0 and first.state.keyed is None
+    first.state.chain == none
+    // And after one that failed.
+    mut third := Handshake.answer_nn([Psk(0, keys.Key.from(&List.repeat(8, 32)))], &Same(4))
+    third.read!(&sent) == Err(gcm.Unauthentic)
+    third.fresh == None and third.psks.len() == 0 and third.state.chain == none
 }
 // Somebody who has the shared key can send a fresh one of low order that opens. With nothing else
 // agreed in the first message, this side would only find out while it writes.

@@ -73,6 +73,9 @@ pub KeySet := (keys: List(Jwk), skipped: List((id: Option(str), why: Error)) = [
                     published := {
                         parts.kty == "oct" =>
                             Err(Member("kty", "is `oct`: a secret is not published"))
+                        // Whoever reads the set could sign with it.
+                        parts.private() is Some(name) =>
+                            Err(Member(name, "is of the private half, which is not published"))
                         parts.verifier()
                     }
                     (parts.kid.copy(), published)
@@ -133,6 +136,20 @@ Parts := (
     qi: Option(str)
     k: Option(str)
 ) {
+    // The first member that only the private key has.
+    private := (&self) -> Option(str) {
+        for (name, member) in [
+            ("d", &self.d)
+            ("p", &self.p)
+            ("q", &self.q)
+            ("dp", &self.dp)
+            ("dq", &self.dq)
+            ("qi", &self.qi)
+        ] {
+            if member is Some(_) { return Some(name) }
+        }
+        None
+    }
     // Whether its owner lets it do that, `sign` or `verify`.
     allows := (&self, what: str) -> Result((), Error) {
         self.purpose is Some(other) and other != "sig" => Err(Member("use", "is not `sig`"))
@@ -309,7 +326,16 @@ sized := (member: &Option(str), name: str, size: int) -> Result(List(u8), Error)
 }
 // Which hash an RSA key or a secret goes with.
 Size := Small | Middle | Large
-read := (text: &str) -> Result(Parts, Error) { json.parse(text.copy()).map_err(Unread) }
+// An error names what it came upon, which in a private key can be the secret.
+read := (text: &str) -> Result(Parts, Error) {
+    json.parse(text.copy()).map_err((why) {
+        mut out := why
+        if why.problem is Expected(what, _) {
+            out.problem = json.Problem.Expected(what, "something else")
+        }
+        Unread(out)
+    })
+}
 
 // The key of a JWK that checks tokens.
 pub verifier_of := (text: &str) -> Result(Verifier, Error) { read(text)?.verifier() }

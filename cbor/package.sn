@@ -196,6 +196,12 @@ test "input that nobody can trust" {
         got is Err(_)
     }
 }
+test "a key twice is named" {
+    names: Result(maps.Map(str, int), Error) = read_hex("a2616101616102")
+    why(names) == "byte 4: duplicate member a"
+    numbers: Result(maps.Map(int, int), Error) = read_hex("a207010702")
+    why(numbers) == "byte 3: duplicate member 7"
+}
 test "a date is tag 0 and its text" {
     day := date.Date(2026, 1, 2)
     made(&day).starts_with("c0") and round(&day) == Ok(day)

@@ -123,6 +123,11 @@ pub(handshake) State := (
         self.chain = chain
         self.keyed = Some(Keyed.new(self.cipher.copy(), key))
     }
+    // Wipes the keys. The hash stays: it is no secret.
+    pub(handshake) forget! := (&mut self) {
+        self.chain = keys.Key.from(&List.repeat(0, 32)).expect("32 bytes")
+        self.keyed = None
+    }
     // The keys for what the initiator and the responder say after the handshake.
     pub(handshake) split := (&self) -> (Keyed, Keyed) {
         both: keys.Key(64) = hkdf.of(sha2.Sha256.new, &[], self.chain.reveal(), &[])

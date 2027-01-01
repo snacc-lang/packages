@@ -15,7 +15,7 @@ use std.unicode
 about := package.About("snacc/idna", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
 
 // One label in Punycode, RFC 3492, without the `xn--` in front of it: any text in letters, digits
-// and `-`. No rule for names is looked at.
+// and `-`. None for more than 4096 bytes. No rule for names is looked at.
 pub encode_label := punycode.print
 pub decode_label := punycode.parse
 
@@ -82,7 +82,11 @@ pub ascii := (name: &str, strict: bool = False) -> Result(str, Error) {
         if label.bytes().all((c) { c < 128 }) {
             out.push!(label.copy())
         } else {
-            out.push!("xn--{punycode.print(label).or("")}")
+            // The mapping can make a label far longer than what was typed, and too long to encode.
+            Some(wire) := punycode.print(label) else => return Err(
+                Error(Some(out.len() + 1), LongLabel)
+            )
+            out.push!("xn--{wire}")
         }
         if out[out.len() - 1].len() > most { return Err(Error(Some(out.len()), LongLabel)) }
     }
@@ -90,8 +94,9 @@ pub ascii := (name: &str, strict: bool = False) -> Result(str, Error) {
     all.len() > whole + { all.ends_with(".") => 1, 0 } => Err(Error(None, LongName))
     Ok(all)
 }
-// The name as people read it, with the same rules. Two names can look alike: a program that shows
-// one to be trusted has to look at that.
+// The name as people read it, with the same rules, but for how long a label and a name are on the
+// wire: only `ascii` asks that. Two names can look alike: a program that shows one to be trusted
+// has to look at that.
 pub display := (name: &str, strict: bool = False) -> Result(str, Error) {
     Ok(labels(name, strict)?.join("."))
 }

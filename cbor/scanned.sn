@@ -199,7 +199,9 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
             start := inside.len()
             self.string!(&mut inside)?
             kind := int(inside[start]) / 32
-            if inside[start] % 32 == 31 or (major != 0 and kind != major) {
+            // `float''` is no string, though it is written as one.
+            is_string := kind == 2 or kind == 3
+            if not is_string or inside[start] % 32 == 31 or (major != 0 and kind != major) {
                 return Err(problem.Fault.new(
                     from
                     problem.Expected("pieces that are all bytes or all text", "another one")
@@ -315,7 +317,9 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
             't' => Ok(9)
             'u' => {
                 if self.peek() == '\{' {
-                    end := self.src.find("\}", self.at).or(self.at)
+                    Some(end) := self.src.find("\}", self.at) else => return Err(
+                        problem.Fault.new(at, problem.BadEscape)
+                    )
                     code: Option(int) = numbers.parse(self.src.view(self.at + 1, end).str(), 16)
                     self.at = end + 1
                     Some(found) := code else => return Err(problem.Fault.new(at, problem.BadEscape))

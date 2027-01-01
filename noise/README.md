@@ -19,7 +19,7 @@ call := (
     own: x25519.PrivateKey
     server: x25519.PublicKey
 ) -> Result(noise.Session) {
-    mut hand := noise.Handshake.ik(own, server, &sys.random).ok_or("no key of a server")?
+    mut hand := noise.Handshake.ik(own, server, &sys.random).ok_or("the key of the server is of low order, so it is none")?
     noise.send(stream, &hand.write!())?
     answer := noise.receive(stream)?.ok_or("the server hung up")?
     _ = hand.read!(&answer)?
@@ -41,7 +41,47 @@ serve := (
 }
 ```
 
-After that each message goes `session.sender.seal!`, `noise.send`, `noise.receive`, `session.receiver.open!`.
+Each side makes its key once and keeps it. The other one gets the public half beforehand, here as text:
+
+```
+use noise
+use std.crypto.x25519
+use std.encoding.hex
+use std.net
+
+// 32 bytes to keep as secret as a password: `x25519.PrivateKey.from` takes them back.
+make := (sys: &System) -> (x25519.PrivateKey, str) {
+    own := x25519.PrivateKey.random(&sys.random)
+    public := hex.print(&own.public().bytes())
+    (own, public)
+}
+ask := (sys: &System, own: x25519.PrivateKey, server: &str) -> Result(List(u8)) {
+    theirs := x25519.PublicKey.from(&hex.parse(server)?).ok_or("a public key has 32 bytes")?
+    stream := sys.net.host("127.0.0.1", 4433).connect()?
+    mut hand := noise.Handshake.ik(own, theirs, &sys.random).ok_or("no key of a server")?
+    noise.send(&stream, &hand.write!())?
+    _ = hand.read!(&noise.receive(&stream)?.ok_or("the server hung up")?)?
+    mut session := hand.finish!().ok_or("the handshake is not over")?
+    noise.send(&stream, &session.sender.seal!(&"ping".bytes()))?
+    sealed := noise.receive(&stream)?.ok_or("the server hung up")?
+    Ok(session.receiver.open!(&sealed)?)
+}
+answer := (sys: &System, own: x25519.PrivateKey) -> Result(()) {
+    door := sys.net.listen(4433)?
+    stream := door.accept()?
+    mut hand := noise.Handshake.answer(.IK, own, &sys.random)
+    _ = hand.read!(&noise.receive(&stream)?.ok_or("the client hung up")?)?
+    // Here a server looks at `hand.their()`, as `serve` above does.
+    noise.send(&stream, &hand.write!())?
+    mut session := hand.finish!().ok_or("the handshake is not over")?
+    sealed := noise.receive(&stream)?.ok_or("the client hung up")?
+    asked := session.receiver.open!(&sealed)?
+    noise.send(&stream, &session.sender.seal!(&asked))?
+    Ok(())
+}
+```
+
+The server listens on this machine only. For others it is `sys.net.listen(4433, "0.0.0.0")`.
 
 | Pattern | Who knows what | Messages | For |
 |---|---|---|---|
@@ -59,7 +99,7 @@ After that each message goes `session.sender.seal!`, `noise.send`, `noise.receiv
 | `share!(place, key)` | a shared key that was not there at the start |
 | `write!(&payload)` | the next message, with a payload when there is one |
 | `read!(&message)` | `Result(List(u8), Error)`, the payload. After an error, and for a message out of turn, the handshake has failed, and each further one is an error too |
-| `their()` | `Option(x25519.PublicKey)`, the key of the other side as soon as it is known |
+| `their()` | `Option(x25519.PublicKey)`, the key of the other side as soon as it is known, and `None` after a handshake that failed |
 | `finish!()` | `Option(Session)` after the last message, and only once |
 | `noise.send(&writer, &message)`, `noise.receive(&reader)` | a message of either kind on a stream such as TCP, with its length in two bytes. `receive` gives `None` when the stream ends between two |
 
@@ -103,6 +143,7 @@ start := (secret: keys.Key(32), source: &random.Source) -> noise.Handshake {
 
 - **Look at `their`.** `XX` and the responder of `IK` take everybody who has a key, and only the program knows which ones may come in.
 - **The payload of the first message can come twice.** Whoever records it can send it again, and whoever gets the key of the responder later can read it. Put nothing in it that does something. In `XX` everybody can read the first payload and change it: that only shows when the second message does not open.
+- With the wrong key of the server the first message does not open: the server gets `Unauthentic`, and the client only sees that it hung up.
 - A message has at most 65,535 bytes, and nothing in it says how many. Over TCP use `send` and `receive`.
 - In a session a message that is lost or changed does not open, and the receiver goes on waiting for it. Over UDP this does not work.
 - `write!` out of turn, and after an error, panics.

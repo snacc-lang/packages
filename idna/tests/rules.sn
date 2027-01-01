@@ -62,6 +62,10 @@ test "what a name may not be, and why" {
     }
     idna.ascii("a".repeat(64)) is Err(error)
         and error.str() == "label 1 has more than 63 bytes as it goes over the wire"
+    // U+3300 becomes four characters, so that this label is longer than what Punycode takes. It
+    // must not come out as `xn--`.
+    square := "\xE3\x8C\x80".repeat(400)
+    idna.ascii(&"{square}.com") == Err(idna.Error(Some(1), idna.Problem.LongLabel))
     name := "{"a".repeat(63)}.".repeat(4)
     idna.ascii(&name) is Err(error) and error.label == None
     idna.ascii(&name.slice(0, 253)) is Ok(_)

@@ -270,7 +270,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int, short: bool = Fal
         while self.more!(&mut left) {
             at := self.at
             key: K = self.read!()?
-            if out.has(&key) { return Err(self.fault(at, problem.Duplicate("{out.len()}"))) }
+            if out.has(&key) { return Err(self.fault(at, problem.Duplicate("{key}"))) }
             self.read!() is {
                 Ok(one) => { out.set!(&key, one) }
                 Err(fault) => return Err(fault.in_item(out.len()))

@@ -65,6 +65,16 @@ test "a message that nobody waits for" {
     early.read!(&sent) == Err(noise.Error.Unauthentic)
     early.finish!() is None
 }
+// The key of the initiator is the first thing that opens. Whoever knows the public key of the
+// responder can put that of another in there, and only what follows shows that it is not theirs.
+test "no key of a message that did not open" {
+    mut first := noise.Handshake.ik(made(1), made(2).public(), &Same(3))?
+    mut second := noise.Handshake.answer(.IK, made(2), &Same(4))
+    mut sent := first.write!()
+    sent[sent.len() - 1] = bits.xor(sent[sent.len() - 1], 1)
+    second.read!(&sent) == Err(noise.Error.Unauthentic)
+    second.their() == None
+}
 // 3: nothing longer than 65,535 bytes is a message of Noise.
 test "a message that is too long is not read" {
     mut first := made(1).public().bytes()

@@ -61,6 +61,17 @@ test "a secret is not published" {
     )?
     set.keys.len() == 0 and set.skipped[0].id == Some("s")
 }
+test "a private key is not one of a set" {
+    d := "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A"
+    for name in ["d", "p", "q", "dp", "dq", "qi"] {
+        set := jwt.KeySet.parse(&"\{\"keys\": [\{{edwards}, \"{name}\": \"{d}\"\}]\}")?
+        set.keys.len() == 0
+        set.skipped[0].why
+            .str() == "`{name}` of the JWK is of the private half, which is not published"
+    }
+    // Its owner can still take the public half from it.
+    jwt.Verifier.from_jwk(&"\{{edwards}, \"d\": \"{d}\"\}") is Ok(_)
+}
 test "what is no key says why" {
     for (jwk, word) in [
         ("3", "cannot be read")
@@ -105,4 +116,11 @@ test "a private key whose halves do not belong together" {
     jwt.Signer.from_jwk(&bad) is Err(why) and why.str().has("public half of another")
     // The public half alone does not sign.
     jwt.Signer.from_jwk(&"\{{edwards}\}") is Err(why) and why.str().has("`d` of the JWK is missing")
+}
+test "a secret that is written wrongly stays out of the error" {
+    said := jwt.Signer.from_jwk("\{\"kty\": \"oct\", \"k\": TOPSECRET\}") is {
+        Ok(_) => "a key"
+        Err(why) => why.str()
+    }
+    said == "the JWK cannot be read: 1:21: expected a value, found something else"
 }
