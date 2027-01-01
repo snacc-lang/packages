@@ -164,3 +164,17 @@ test "every signature gives its key back" {
     zero := secp256k1.Signature.from(&List.repeat(0, 64))?
     secp256k1.PublicKey.recover(&List.repeat(0, 32), &zero, 0) == None
 }
+// `A1` opens the public key, which this one cuts off right away.
+test "a private key with a broken tail is none" {
+    mut body: List(u8) = [2, 1, 1, 4, 32]
+    body.extend(&List.repeat(u8(7), 32))
+    body.extend(&[0xA0, 7, 6, 5, 0x2B, 0x81, 4, 0, 10])
+    tails: List(List(u8)) = [[], [0xA1, 0x7F], [0xA1, 0x85]]
+    for (i, tail) in tails.enumerate() {
+        mut all := body.copy()
+        all.extend(tail)
+        mut bytes: List(u8) = [0x30, u8(all.len())]
+        bytes.extend(&all)
+        (secp256k1.PrivateKey.from_der(&bytes) is Some(_)) == (i == 0)
+    }
+}
