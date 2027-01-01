@@ -24,14 +24,14 @@ again := (bytes: &List(u8)) -> Result(List(u8)) {
 | `first(&bytes, depth = 128)` | `Result(Option((T, int)), cbor.Error)`, the first item and its length, `None` when the bytes end inside of it. For a stream of items (RFC 8742): limit what you keep |
 | `print_diag(&bytes, indent = 0)` | `Result(str, cbor.Error)`, the bytes as somebody can read them |
 | `parse_diag(&text)` | `Result(List(u8), cbor.DiagError)`, and back |
-| `is_deterministic(&bytes)` | whether they are one item as `print` writes it |
+| `is_deterministic(&bytes)` | whether they are one item as `print` writes it, |
 
 An `Error` has `at`, the byte, `path`, the way through the value, and `problem`: `byte 12: [0].title: expected a text, found an integer`.
 
 - A record is a map with the names of its fields, a variant is its name or a map of one. `@json.Key`, `@json.Ignored` and `@json.Omitted` count here too, and are `@cbor.Key` and so on as well.
 - A `List(u8)` is a byte string, integers go up to `u64`, and a map can have `int` keys as well as `str`.
 - Input is not trusted: a length that the bytes cannot hold is refused before room is made for it, nothing stands deeper than `depth`, and a key that comes twice is an error.
-- `print` is deterministic, RFC 8949, 4.2: the shortest form of each number and length, and the pairs of a map in the order of the bytes of their keys. For records that order is worked out while compiling. `parse` also takes what is not so, open lengths too.
+- `print` is deterministic, RFC 8949, 4.2: the shortest form of each number and length, and the pairs of a map in the order of the bytes of their keys. For records that order is worked out while compiling. A bignum in a `Value` that has a shorter form is written in that one (earlier versions kept the bignum), so it reads back as an integer, and `is_deterministic` is false for the longer form. `parse` also takes what is not so, open lengths too.
 - A `date.Date` is tag 0 and its text. A type marked with `@record.Text`, such as `uuid.Uuid`, is its text. Other tags are passed over when a type is read.
 - `cbor.Value` holds any item, tags, `undefined` and simple values too, with `get(name)` and `at(place)`. Of a float that is no number it does not keep which one.
 - What `@cbor.Ignored` leaves out is not looked at, so a key that comes twice in there is no error.

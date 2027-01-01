@@ -188,10 +188,28 @@ write_value := (value: &Value, out: &mut Writer) {
             }
         }
         Tagged(tag, inner) => {
+            if (tag == 2 or tag == 3) and inner.value() is Bytes(digits) {
+                write_bignum(tag, digits, out)
+                return
+            }
             wire.put(&mut out.bytes, &Head.Label(tag))
             write_value(inner.value(), out)
         }
     }
+}
+// A bignum in its preferred form, RFC 8949, 3.4.3: an integer where one holds it, and no zero in
+// front. Tag 3 is -1 minus the digits, as a negative integer is.
+write_bignum := (tag: u64, digits: &List(u8), out: &mut Writer) {
+    mut from := 0
+    while from < digits.len() and digits[from] == 0 { from += 1 }
+    if digits.len() - from <= 8 {
+        mut n: u64 = 0
+        for i in from..digits.len() { n = n * 256 + u64(digits[i]) }
+        wire.put(&mut out.bytes, &{ tag == 2 => Head.Unsigned(n), Head.Negative(n) })
+        return
+    }
+    wire.put(&mut out.bytes, &Head.Label(tag))
+    wire.data(&mut out.bytes, &digits.slice(from, digits.len()))
 }
 // Puts the pairs that begin at `starts` and reach to the end in the order of their bytes, and gives
 // a key that is there twice. No key is the beginning of another one, so the values decide nothing.

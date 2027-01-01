@@ -53,9 +53,34 @@ test "a key that comes twice, whatever it is" {
     ])
     cbor.print(&twice) is Err(error) and error.str().has("duplicate member 1")
 }
+test "a bignum is written in its preferred form" {
+    for (bytes, written) in [
+        ("c240", "00")
+        ("c24101", "01")
+        ("c34101", "21")
+        ("c248ffffffffffffffff", "1bffffffffffffffff")
+        ("c348ffffffffffffffff", "3bffffffffffffffff")
+        ("c24a00010000000000000000", "c249010000000000000000")
+        ("c249010000000000000000", "c249010000000000000000")
+        // Something else under the tag stays.
+        ("c201", "c201")
+    ] {
+        cbor.print(&read(bytes)?) == Ok(hex.parse(written)?)
+    }
+}
 test "one form and no other" {
     for bytes in [
-        "00", "a0", "a201020203", "a2616100616201", "f97e00", "c101", "f93c00", "820102"
+        "00"
+        "a0"
+        "a201020203"
+        "a2616100616201"
+        "f97e00"
+        "c101"
+        "f93c00"
+        "820102"
+        // A number that no integer of CBOR holds.
+        "c249010000000000000000"
+        "c349010000000000000000"
     ] {
         cbor.is_deterministic(&hex.parse(bytes)?)
     }
@@ -72,6 +97,15 @@ test "one form and no other" {
         "f97e01"
         "580100"
         "d80101"
+        // One that an integer holds, and one with a zero in front: wherever it stands.
+        "c24101"
+        "c340"
+        "c248ffffffffffffffff"
+        "c24a00010000000000000000"
+        "81c24101"
+        "a1c2410100"
+        "a100c24101"
+        "c1c24101"
         "ff"
     ] {
         not cbor.is_deterministic(&hex.parse(bytes)?)

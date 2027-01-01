@@ -1,0 +1,55 @@
+use cbor
+use std.lists
+use std.testing
+
+// Properties that `snacc test --fuzz` searches: nothing panics, and what is written is read and
+// written again as it was.
+
+// Bytes are compared, since a NaN is not equal to itself.
+again(T) := (_of: &T, bytes: &List(u8)) -> bool {
+    back: Result(T, cbor.Error) = cbor.parse(bytes)
+    Ok(read) := back else => panic("{back}\nof {bytes}")
+    Ok(written) := cbor.print(&read) else => panic("what was read is not written: {read}")
+    written == bytes
+}
+
+Shape := Dot | Circle(int) | Rect(w: int, h: int)
+Record := (
+    id: u64
+    name: str
+    at: f64
+    small: f32
+    blob: List(u8) = []
+    shapes: List(Shape) = []
+    due: Option(i8)
+)
+
+test "any item comes back" {
+    testing.counterexample((item: &cbor.Value) {
+        // A text that is no UTF-8, a key twice and some simple values are not written.
+        Ok(bytes) := cbor.print(item) else => return True
+        again(item, &bytes)
+    }) == None
+}
+test "records come back" {
+    testing.counterexample((record: &Record) {
+        Ok(bytes) := cbor.print(record) else => return True
+        again(record, &bytes)
+    }) == None
+}
+test "any bytes are read or refused, and cut ones ask for more" {
+    testing.counterexample((bytes: &List(u8)) {
+        _ = cbor.is_deterministic(bytes)
+        got: Result(cbor.Value, cbor.Error) = cbor.parse(bytes)
+        _ = "{got}"
+        if got is Ok(_) {
+            for len in 0..bytes.len() {
+                part: Result(Option((cbor.Value, int)), cbor.Error) = cbor.first(
+                    &bytes.slice(0, len)
+                )
+                if part != Ok(None) { panic("{part} of {len} of {bytes}") }
+            }
+        }
+        True
+    }) == None
+}

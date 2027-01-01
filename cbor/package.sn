@@ -31,8 +31,9 @@ pub Error := problem.BinaryError
 pub DiagError := problem.Error
 
 // Deterministic, as RFC 8949 has it in 4.2: the shortest form of each number and length, and the
-// pairs of a map in the order of their bytes. An error is a text that is no UTF-8 or a date without
-// one, and `at` is how much was written before it.
+// pairs of a map in the order of their bytes. A `Value` with a bignum (tag 2 or 3) that an integer
+// holds is written as that integer, and one with zeros in front without them. An error is a text
+// that is no UTF-8 or a date without one, and `at` is how much was written before it.
 pub print(T) := (value: &T) -> Result(List(u8), Error) {
     mut out := write.Writer([], None)
     write.write(value, &mut out)
