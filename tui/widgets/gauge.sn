@@ -1,0 +1,45 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.layout
+use std.numbers
+use std.strings
+
+// How much of a whole is done, as a bar.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+
+pub Gauge := (
+    part: int
+    whole: int
+    // Stands behind the bar.
+    label: str = ""
+    style: Style = Style(fg = .Index(2))
+    // Of what is not yet done.
+    rest: Style = Style(dim = True)
+) {
+    // Draws the first row of `area`.
+    pub draw := (&self, frame: &mut Frame, area: &Rect) {
+        if area.height <= 0 { return }
+        tail := { self.label == "" => 0, layout.width(&self.label) + 1 }
+        room := numbers.max(area.width - tail, 0)
+        done := layout.bar(self.part, self.whole, room, ascii = frame.ascii)
+        used := frame.write!(area.x, area.y, &done, self.style, room)
+        left := { frame.ascii => "-", "─" }.repeat(room - used)
+        _ = frame.write!(area.x + used, area.y, &left, self.rest)
+        if tail > 0 {
+            _ = frame.write!(area.x + room + 1, area.y, &self.label, most = area.width - room - 1)
+        }
+    }
+}
+
+test "a bar and what stands behind it" {
+    mut one := Frame.new(8, 1)
+    Gauge(1, 2, "50%").draw(&mut one, &one.area())
+    one.str() == "██── 50%"
+    mut plain := Frame.new(4, 1, ascii = True)
+    Gauge(1, 4).draw(&mut plain, &plain.area())
+    plain.str() == "#---"
+}

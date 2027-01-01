@@ -1,0 +1,63 @@
+use dump
+use elf
+use elf.layout
+use elf.source
+use elf.symbols
+use errors
+use link
+use log
+use part
+use pattern
+use std.encoding.binary
+use std.package
+use tube
+
+// For who plays capture the flag: talks with programs and services, builds payloads, and reads ELF
+// files.
+
+about := package.About("snacc/ctf", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+// Talking.
+pub Tube := tube.Tube
+pub Options := tube.Options
+pub Found := tube.Found
+pub start := tube.start
+pub terminal := tube.terminal
+pub connect := tube.connect
+pub secure := tube.secure
+pub over := tube.over
+pub Log := log.Log
+pub Form := log.Form
+// What went wrong, and what was waited for.
+pub Error := errors.Error
+pub Wanted := errors.Wanted
+// What a tube can run over, for a type of your own.
+pub Stream := link.Stream
+pub End := link.End
+
+// Payloads.
+pub Part := part.Part
+pub At := part.At
+pub Order := binary.Order
+pub flat := part.flat
+pub pack := part.pack
+pub unpack := part.unpack
+pub address := part.address
+pub cyclic := pattern.cyclic
+pub cyclic_find := pattern.cyclic_find
+pub xor := dump.xor
+pub hexdump := dump.hexdump
+pub hexdiff := dump.hexdiff
+
+// Files.
+pub Elf := elf.Elf
+pub ElfError := source.Error
+pub Cpu := layout.Cpu
+pub Rights := layout.Rights
+pub Section := layout.Section
+pub Symbol := symbols.Symbol
+pub Kind := symbols.Kind
+pub Import := symbols.Import
+pub Protections := elf.Protections
+pub Relro := elf.Relro
+pub Text := elf.Text

@@ -1,0 +1,153 @@
+use ctf
+use must
+use std.crypto.tls
+use std.crypto.x509
+use std.process
+use std.strings
+use std.time
+
+// Tubes over what only a system has: programs, terminals and connections.
+
+pub programs := (sys: &System) -> Result {
+    sh := sys.process.program("/bin/sh")?
+    mut one := ctf.start(&sh)?
+    one.send_line!("echo out; echo err >&2; exit 3")?
+    must.same("both outputs", &one.rest!()?, &"out\nerr\n")?
+    must.same("its exit code", &one.status!()?, &Some(3))?
+    mut crash := ctf.start(&sh, ["-c", "printf last; kill -SEGV $$"])?
+    must.same("a crash", &crash.status!()?, &Some(139))?
+    must.same("its last words", &crash.rest!()?, &"last")?
+    must.hold("nobody is there to send to", crash.send!("x") is Err(ctf.Error.Io(_)))?
+
+    mut silent := ctf.start(&sh, ["-c", "printf so; exec sleep 60"])?
+    silent.options.timeout = 300 * time.millisecond
+    began := sys.clock.steady()
+    said := silent.until!("> ") is { Err(why) => why.str(), Ok(_) => "" }
+    must.same("a timeout", &said, &"waited 300 ms for \"> \", and this came: \"so\"")?
+    took := sys.clock.steady() - began
+    must.hold("it took {took} ns", took >= 300 * time.millisecond and took < 20 * time.second)?
+
+    patch := process.Patch(set = [("WORD", "given")])
+    mut asked := ctf.start(
+        &sh
+        ["-c", "echo $WORD"]
+        how = process.Options(env = patch, stdin = "")
+    )?
+    must.same("the environment", &asked.line!()?, &"given")
+}
+pub terminals := (sys: &System) -> Result {
+    sh := sys.process.program("/bin/sh")?
+    mut one := ctf.terminal(&sh, ["-c", "test -t 1 && stty size && cat"], size = (100, 30))?
+    must.same("the size", &one.line!()?, &"30 100")?
+    one.send_line!("twice")?
+    must.same("what is typed is shown", &one.line!()?, &"twice")?
+    must.same("and comes back", &one.line!()?, &"twice")?
+    must.same("its exit code", &one.status!()?, &Some(0))
+}
+// Somebody at a terminal, who types into this program, which hands it over to a shell.
+pub handed := (sys: &System) -> Result {
+    mut one := ctf.terminal(&sys.process.current()?, ["shell"])?
+    _ = one.until!("ready\r\n")?
+    one.send_line!("echo $((6 * 7))")?
+    _ = one.until!("42\r\n")?
+    one.send_line!("exit 5")?
+    must.same("a shell that ends", &one.rest!()?, &"exit 5\r\nended with Some(5)\r\n")?
+    mut other := ctf.terminal(&sys.process.current()?, ["shell"])?
+    _ = other.until!("ready\r\n")?
+    other.send!("\x04")?
+    must.hold("the end of the input", other.rest!()?.ends_with("ended with Some(0)\r\n"))?
+    // And from a file, where the answer comes after the end of the input.
+    got := sys.process.current()?.capture(
+        &["shell"]
+        process.Options(stdin = "sleep 0.1; echo late\n")
+    )?
+    must.same("input from a file", &got.stdout, &"ready\nlate\nended with Some(0)\n")
+}
+pub shell := (sys: &System) -> Result {
+    mut one := ctf.start(&sys.process.program("/bin/sh")?)?
+    sys.stdout.print("ready")
+    one.interactive!(&sys.stdin, &sys.stdout, &sys.tasks)?
+    sys.stdout.print("ended with {one.status!()?}")
+    Ok(())
+}
+// The log goes to a real stream, so a copy of this program writes it.
+pub logged := (sys: &System) -> Result {
+    got := sys.process.current()?.capture(&["log"])?
+    must.same("the log", &got.stderr.lines().strs(), &[
+        "> \"cat\\n\""
+        "> \"one\\n\""
+        "< \"one\\n\""
+        "> 3 bytes"
+        "00000000  61 00 0a                                          |a..|"
+        "< 3 bytes"
+        "00000000  61 00 0a                                          |a..|"
+    ])
+}
+pub log := (sys: &System) -> Result {
+    options := ctf.Options(log = Some(ctf.Log(&sys.stderr)))
+    mut one := ctf.start(&sys.process.program("/bin/sh")?, options = options)?
+    one.send_line!("cat")?
+    one.send_line!("one")?
+    _ = one.line!()?
+    one.options.log = Some(ctf.Log(&sys.stderr, .Hex))
+    one.send_line!("a\x00")?
+    _ = one.line!()?
+    Ok(())
+}
+
+// From the page of std.crypto.tls. Nobody else may trust it, since everybody has the key.
+chain :=
+    "-----BEGIN CERTIFICATE-----\nMIIBYDCCARKgAwIBAgIUPtfjvnJMcnQpkq0crWOMguzobwwwBQYDK2VwMBIxEDAO\nBgNVBAMMB2V4YW1wbGUwIBcNMjYxMjMwMTczNDM5WhgPMjEyNjEyMDYxNzM0Mzla\nMBIxEDAOBgNVBAMMB2V4YW1wbGUwKjAFBgMrZXADIQCNp5qJ4dRWB9KS0BKypP5s\nT76Q+9w+lVo0CSYqZvtOXqN4MHYwHQYDVR0OBBYEFGQd3bHbtJrnlg2CMtYUS9Ns\nkFtiMB8GA1UdIwQYMBaAFGQd3bHbtJrnlg2CMtYUS9NskFtiMBYGA1UdEQQPMA2C\nC2V4YW1wbGUub3JnMA4GA1UdDwEB/wQEAwIHgDAMBgNVHRMBAf8EAjAAMAUGAytl\ncANBAHOLXIhyvpWv1o7ABwdeqleVqpCi3fLXhKV8L8IY/V1gL8iXi0Zbb0QWPVGd\nOjFQAsuY0h1URhxTSohbgcCYFgk=\n-----END CERTIFICATE-----\n"
+key :=
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIPaR1oPLh60mHthlHgtaDVrqjqdxz4j4lYOoW2sPYoIL\n-----END PRIVATE KEY-----\n"
+Side := Serves | Asks
+// The same talk over TCP and over TLS.
+pub connections := (sys: &System) -> Result {
+    door := sys.net.listen(0)?
+    port := door.port()?
+    for done in sys.tasks.together(&[Serves, Asks], (side) -> Result {
+        side is {
+            Serves => {
+                serve(ctf.over(door.accept()?))?
+                identity := tls.Identity.from(&chain, &key).ok_or("no identity")?
+                server := tls.Server(&identity, &sys.random, &sys.clock)
+                serve(ctf.over(server.accept(door.accept()?)?))
+            }
+            Asks => {
+                host := sys.net.host("127.0.0.1", port)
+                asked(ctf.connect(&host)?).context("over TCP")?
+                roots := x509.Roots.from(&chain).ok_or("no root")?
+                client := tls.Client(&roots, &sys.random, &sys.clock)
+                asked(ctf.secure(&client, &host, "example.org")?).context("over TLS")
+            }
+        }
+    })? { done? }
+    must.hold(
+        "nobody is there"
+        {
+            free := { sys.net.listen(0)?.port()? }
+            ctf.connect(sys.net.host("127.0.0.1", free)) is Err(ctf.Error.Io(_))
+        }
+    )
+}
+serve(S: ctf.End) := (one: ctf.Tube(S)) -> Result {
+    mut line := one
+    line.send!("name: ")?
+    name := line.line!()?
+    line.send_line!("hello {name}")?
+    // It waits for the end of what is sent.
+    must.same("the rest", &line.rest!()?, &"bye")?
+    line.send!("the end")?
+    line.finish!()?
+    Ok(())
+}
+asked := (one: ctf.Tube) -> Result {
+    mut line := one
+    line.send_line!("ann", after = "name: ")?
+    must.same("the answer", &line.line!()?, &"hello ann")?
+    must.hold("silence", line.read!(Some(20 * time.millisecond)) is Err(ctf.Error.TimedOut(..)))?
+    line.send!("bye")?
+    line.finish!()?
+    must.same("what comes after that", &line.rest!()?, &"the end")?
+    must.same("no program", &line.status!()?, &None)
+}

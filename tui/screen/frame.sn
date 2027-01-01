@@ -1,0 +1,276 @@
+use screen.rect
+use screen.style
+use std.layout
+use std.numbers
+use std.strings
+
+// A picture of the screen: cells with their looks, and where the cursor stands.
+
+Rect := rect.Rect
+Style := style.Style
+
+// `rune` is 0 in the cells behind the first of a wide character.
+pub Cell := (rune: int = ' ', marks: str = "", style: Style = Style())
+
+// A glyph of a cell is a code point, or with this bit the place of a longer text in `odd`.
+long := 0x8000_0000
+
+// What is drawn into, and then shown. Without a terminal, `str` says what is on it. The cells are
+// two lists of numbers, so that a row is compared many at a time.
+pub Frame := (
+    width: int
+    height: int
+    priv glyphs: List(u32)
+    priv looks: List(u64)
+    // The texts of the cells that have more than one code point.
+    priv odd: List(str)
+    // The rows that have such a cell, whose numbers alone do not say what they show.
+    priv mixed: List(bool)
+    // Where the cursor is shown, and None for a hidden one.
+    cursor: Option((int, int)) = None
+    // Whether widgets draw with ASCII only.
+    ascii: bool = False
+) {
+    pub new := (width: int, height: int, ascii: bool = False) -> Frame {
+        (w, h) := (numbers.max(width, 0), numbers.max(height, 0))
+        blank := u32(' ')
+        Frame(
+            w
+            h
+            List.repeat(blank, w * h)
+            List.repeat(u64(0), w * h)
+            []
+            List.repeat(False, h)
+            None
+            ascii
+        )
+    }
+    pub area := (&self) -> Rect { Rect(0, 0, self.width, self.height) }
+    // The cell at a place, and a blank one outside.
+    pub cell := (&self, x: int, y: int) -> Cell {
+        not self.area().has(x, y) => Cell()
+        at := y * self.width + x
+        glyph := int(self.glyphs[at])
+        look := Style.unpacked(self.looks[at])
+        glyph < long => Cell(glyph, "", look)
+        text := &self.odd[glyph - long]
+        rune := text.rune(0).or(0xFFFD)
+        Cell(rune, text.slice(text.char(0).or("").len(), text.len()), look)
+    }
+    // Writes a line of text from a place on, in at most `most` cells and never past the edge. Gives
+    // how many cells it took. A tab is a blank, and a wide character that does not fit is too.
+    // Control characters come as U+FFFD, and those that turn the direction of a text are left out,
+    // so that a file name cannot command the terminal or disguise itself.
+    pub write! := (
+        &mut self
+        x: int
+        y: int
+        text: &str
+        style: Style = Style()
+        most: int = int.max()
+    ) -> int {
+        y < 0 or y >= self.height => 0
+        end := numbers.min(self.width, x + numbers.min(most, self.width + numbers.abs(x)))
+        look := style.packed()
+        row := y * self.width
+        mut at := x
+        mut from := 0
+        while at < end and from < text.len() {
+            // Printable bytes of ASCII, each its own cell.
+            byte := text[from]
+            if at >= 0 and is_plain(text, from) {
+                self.open!(row + at)
+                while at < end and from < text.len() and is_plain(text, from) {
+                    self.glyphs[row + at] = u32(text[from])
+                    self.looks[row + at] = look
+                    at += 1
+                    from += 1
+                }
+                self.close!(y, at)
+                continue
+            }
+            (to, cells) := layout.cluster(text, from)
+            code := text.rune(from).or(0xFFFD)
+            start := from
+            from = to
+            if is_turning(code) { continue }
+            control := is_control(code)
+            wide := { control => 1, numbers.max(cells, 1) }
+            if at >= 0 and at + wide <= end and byte != '\t' {
+                glyph := {
+                    control => u32(0xFFFD)
+                    // A mark with nothing in front of it stands on a blank.
+                    cells == 0 => self.kept!(y, "\x20{text.view(start, to)}")
+                    text.char(start).or("").len() == to - start => u32(code)
+                    self.kept!(y, text.slice(start, to))
+                }
+                self.put!(y, at, wide, glyph, look)
+            } else {
+                for i in numbers.max(at, 0)..numbers.min(at + wide, end) {
+                    self.put!(y, i, 1, u32(' '), look)
+                }
+            }
+            at += wide
+        }
+        numbers.max(numbers.min(at, end) - x, 0)
+    }
+    kept! := (&mut self, y: int, text: str) -> u32 {
+        self.mixed[y] = True
+        self.odd.push!(text)
+        u32(long + self.odd.len() - 1)
+    }
+    // One glyph of so many cells.
+    put! := (&mut self, y: int, x: int, cells: int, glyph: u32, look: u64) {
+        at := y * self.width + x
+        self.open!(at)
+        self.glyphs[at] = glyph
+        self.looks[at] = look
+        for i in 1..cells {
+            self.glyphs[at + i] = 0
+            self.looks[at + i] = look
+        }
+        self.close!(y, x + cells)
+    }
+    // Before a cell is written: blanks what is left of a wide character that it cuts in two.
+    open! := (&mut self, at: int) {
+        if self.glyphs[at] != 0 { return }
+        mut head := at
+        while head % self.width != 0 and self.glyphs[head] == 0 { head -= 1 }
+        for i in head..at { self.glyphs[i] = u32(' ') }
+    }
+    // After cells up to `x` were written: blanks the rest of a wide character.
+    close! := (&mut self, y: int, x: int) {
+        mut at := x
+        while at < self.width and self.glyphs[y * self.width + at] == 0 {
+            self.glyphs[y * self.width + at] = u32(' ')
+            at += 1
+        }
+    }
+    // Fills an area with one character of one cell.
+    pub fill! := (&mut self, area: &Rect, style: Style = Style(), sign: str = " ") {
+        inside := area.within(&self.area())
+        for y in inside.y..inside.y + inside.height {
+            for x in inside.x..inside.x + inside.width { _ = self.write!(x, y, &sign, style, 1) }
+        }
+    }
+    // Lays a style over what is there, as for the row that is selected.
+    pub paint! := (&mut self, area: &Rect, over: &Style) {
+        inside := area.within(&self.area())
+        top := over.packed()
+        for y in inside.y..inside.y + inside.height {
+            for x in inside.x..inside.x + inside.width {
+                at := y * self.width + x
+                self.looks[at] = style.laid(self.looks[at], top)
+            }
+        }
+    }
+    // The text of the rows without their looks, and without blanks at their ends.
+    pub str := (&self) -> str {
+        mut out: List(str) = []
+        for y in 0..self.height {
+            mut line: List(u8) = []
+            for x in 0..self.width { self.spell(&mut line, y * self.width + x) }
+            out.push!(str.from(&line).trim_end())
+        }
+        out.join("\n")
+    }
+    // Adds what stands in a cell: nothing for one behind a wide character.
+    pub(screen) spell := (&self, out: &mut List(u8), at: int) {
+        glyph := int(self.glyphs[at])
+        if glyph == 0 { return }
+        if glyph < 128 {
+            out.push!(u8(glyph))
+        } else if glyph < long {
+            _ = out.push_rune!(glyph)
+        } else {
+            out.push_str!(&self.odd[glyph - long])
+        }
+    }
+    // Whether a row looks the same in both, which have the same size.
+    pub(screen) is_row_of := (&self, other: &Frame, y: int) -> bool {
+        self.mixed[y] or other.mixed[y] => False
+        from := y * self.width
+        end := from + self.width
+        mut at := from
+        while at + 8 <= end {
+            mine: Simd(u32, 8) = Simd.load(&self.glyphs, at)
+            theirs: Simd(u32, 8) = Simd.load(&other.glyphs, at)
+            if mine != theirs { return False }
+            looks: Simd(u64, 8) = Simd.load(&self.looks, at)
+            others: Simd(u64, 8) = Simd.load(&other.looks, at)
+            if looks != others { return False }
+            at += 8
+        }
+        while at < end {
+            if self.glyphs[at] != other.glyphs[at] or self.looks[at] != other.looks[at] {
+                return False
+            }
+            at += 1
+        }
+        True
+    }
+    // How many cells the glyph at this place takes, in a row that ends at `end`.
+    pub(screen) span := (&self, at: int, end: int) -> int {
+        mut to := at + 1
+        while to < end and self.glyphs[to] == 0 { to += 1 }
+        to - at
+    }
+    // Whether both have the same at this place, over so many cells.
+    pub(screen) is_cell_of := (&self, other: &Frame, at: int, cells: int) -> bool {
+        for i in at..at + cells {
+            if self.glyphs[i] != other.glyphs[i] or self.looks[i] != other.looks[i] { return False }
+        }
+        glyph := int(self.glyphs[at])
+        glyph < long => True
+        self.odd[glyph - long] == other.odd[glyph - long]
+    }
+    pub(screen) look := (&self, at: int) -> u64 { self.looks[at] }
+    // Whether terminals may differ in how wide they draw what stands here.
+    pub(screen) is_doubtful := (&self, at: int) -> bool { int(self.glyphs[at]) >= 0x1F000 }
+}
+
+// A byte that is a cell of its own: printable ASCII with no mark behind it.
+is_plain := (text: &str, at: int) -> bool {
+    text[at] >= 0x20 and text[at] < 0x7F and (at + 1 >= text.len() or text[at + 1] < 0x80)
+}
+is_control := (code: int) -> bool {
+    code < 0x20 or (code >= 0x7F and code < 0xA0) or code == 0x2028 or code == 0x2029
+}
+// The marks and overrides of the bidirectional algorithm.
+is_turning := (code: int) -> bool {
+    code == 0x61C
+        or code == 0x200E
+        or code == 0x200F
+        or (code >= 0x202A and code <= 0x202E)
+        or (code >= 0x2066 and code <= 0x2069)
+}
+
+test "text stands in cells, and is cut at the edge" {
+    mut one := Frame.new(6, 2)
+    one.write!(0, 0, "ab語cd") == 6
+    one.write!(3, 1, "x語語") == 3
+    one.str() == "ab語cd\n   x語"
+    // Half of a wide character is none.
+    one.write!(3, 0, "!") == 1
+    one.str() == "ab !cd\n   x語"
+    one.write!(0, 0, "語語語", most = 3) == 3
+    one.write!(-1, 1, "語b") == 3
+    one.str() == "語 !cd\n b x語"
+}
+test "no text reaches the terminal as a command" {
+    mut one := Frame.new(8, 1)
+    _ = one.write!(0, 0, "a\x1B]0;\x07\tb")
+    one.str() == "a\xEF\xBF\xBD]0;\xEF\xBF\xBD b"
+    one.write!(0, 0, "a\xE2\x80\xAEb\x1B[2J") == 6
+}
+test "what is drawn as one stands in one cell" {
+    mut one := Frame.new(12, 1)
+    // A woman, a joiner and a microscope, a flag, a shade of skin and a Thai vowel.
+    one.write!(0, 0, "👩\xE2\x80\x8D🔬🇨🇭👍🏽\xE0\xB8\x81\xE0\xB8\xB1e\xCC\x81") == 8
+    one.str() == "👩\xE2\x80\x8D🔬🇨🇭👍🏽\xE0\xB8\x81\xE0\xB8\xB1e\xCC\x81"
+    one.cell(0, 0).marks == "\xE2\x80\x8D🔬" and one.cell(1, 0).rune == 0
+    // A mark alone stands on a blank.
+    mut two := Frame.new(3, 1)
+    two.write!(0, 0, "\xCC\x81a") == 2
+    two.cell(0, 0) == Cell(' ', "\xCC\x81")
+}

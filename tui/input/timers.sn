@@ -1,0 +1,75 @@
+use std.lists
+use std.numbers
+
+// Timers of one loop. They know no clock: each call says what time it is.
+
+Timer := (id: int, due: int, period: Option(int))
+
+// A moment `wait` after `now`, and the last one there is where that is past it.
+pub later := (now: int, wait: int) -> int { numbers.add(now, numbers.max(wait, 0)).or(int.max()) }
+
+pub Timers := (priv all: List(Timer), priv last: int) {
+    pub new := () -> Timers { Timers([], 0) }
+    // Adds one that is due after `wait`, and then after each `period`.
+    pub add! := (&mut self, now: int, wait: int, period: Option(int)) -> int {
+        self.last += 1
+        self.all.push!(Timer(self.last, later(now, wait), period.copy()))
+        self.last
+    }
+    pub cancel! := (&mut self, id: int) {
+        for i in 0..self.all.len() {
+            if self.all[i].id == id {
+                _ = self.all.remove!(i)
+                return
+            }
+        }
+    }
+    // The timer that is longest due. One that repeats and was missed more than once comes once.
+    pub due! := (&mut self, now: int) -> Option(int) {
+        mut found: Option(int) = None
+        for (i, one) in self.all.enumerate() {
+            if one.due > now { continue }
+            if found is Some(at) and self.all[at].due <= one.due { continue }
+            found = Some(i)
+        }
+        at := found?
+        id := self.all[at].id
+        if self.all[at].period is Some(period) {
+            next := later(self.all[at].due, period)
+            self.all[at].due = { next > now => next, later(now, period) }
+        } else {
+            _ = self.all.remove!(at)
+        }
+        Some(id)
+    }
+    // How long until the next one is due.
+    pub wait := (&self, now: int) -> Option(int) {
+        mut out: Option(int) = None
+        for one in &self.all {
+            left := numbers.max(one.due - now, 0)
+            out = Some(numbers.min(left, out.or(left)))
+        }
+        out
+    }
+}
+
+test "a wait without end is one" {
+    mut all := Timers.new()
+    _ = all.add!(5, int.max(), Some(int.max()))
+    all.due!(1000) == None
+}
+test "timers come in the order they are due" {
+    mut all := Timers.new()
+    often := all.add!(0, 10, Some(10))
+    once := all.add!(0, 15, None)
+    all.wait(0) == Some(10)
+    all.due!(5) == None
+    all.due!(20) == Some(often)
+    all.due!(20) == Some(once)
+    all.due!(20) == None
+    // Missed many times: once, and then as before.
+    all.due!(100) == Some(often)
+    all.wait(100) == Some(10)
+    all.cancel!(often)
+    all.wait(100) == None
+}

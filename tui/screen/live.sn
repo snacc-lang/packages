@@ -1,0 +1,128 @@
+use input.event
+use input.timers
+use screen.frame
+use screen.patch
+use screen.style
+use std.ansi
+use std.io
+use std.lists
+use std.numbers
+use std.process
+use std.terminal
+use std.time
+
+// The terminal of a program: frames go out and events come in.
+
+Frame := frame.Frame
+
+// Takes the whole screen until the `Screen` is gone. What was there comes back then, and also when
+// the program ends by a panic, `exit` or a signal.
+//
+// With `mouse` clicks and the wheel come as events.
+pub open(C: time.Clock) := (
+    input: &io.Input
+    output: &io.Output
+    env: &process.Env
+    clock: &C
+    mouse: bool = False
+) -> Result(Screen(C), io.Error) {
+    keys := terminal.open(input, output, screen = True, mouse = mouse)?
+    colors := ansi.detect(env, True)
+    Ok(Screen(
+        keys
+        output
+        clock
+        style.depth(env, colors.on)
+        colors.ascii
+        Frame.new(0, 0)
+        timers.Timers.new()
+        False
+    ))
+}
+size := (output: &io.Output) -> (int, int) {
+    output.dimensions() is { Some(it) => (it.width, it.height), None => (80, 24) }
+}
+
+// `shown` is what stands on the terminal now.
+pub Screen(C: time.Clock) := priv (
+    keys: terminal.Terminal
+    output: &io.Output
+    clock: &C
+    depth: style.Depth
+    ascii: bool
+    shown: Frame
+    timers: timers.Timers
+    // Whether the last event was a timer, so that input comes before the next one.
+    ticked: bool
+) {
+    // An empty frame as large as the screen, to draw into.
+    pub frame := (&self) -> Frame {
+        (width, height) := size(self.output)
+        Frame.new(width, height, self.ascii)
+    }
+    // Puts a frame on the screen. Only what differs from the one before is written.
+    pub show! := (&mut self, frame: Frame) -> Result((), io.Error) {
+        // The marks around all of it make a terminal that knows them show it at once.
+        mut out := "\x1B[?2026h".bytes()
+        anew := frame.width != self.shown.width or frame.height != self.shown.height
+        if anew {
+            out.push_str!("\x1B[0m\x1B[2J")
+            self.shown = Frame.new(frame.width, frame.height)
+        }
+        changes := patch.patch(&self.shown, &frame, &self.depth)
+        not anew and changes.len() == 0 and frame.cursor == self.shown.cursor => Ok(())
+        out.push_str!("\x1B[?25l")
+        out.extend!(&changes)
+        if frame.cursor is Some((x, y)) { out.push_str!("\x1B[{y + 1};{x + 1}H\x1B[?25h") }
+        out.push_str!("\x1B[?2026l")
+        self.output.write(&out)?
+        self.shown = frame
+        Ok(())
+    }
+    // Writes all of the next frame, after something else wrote to the terminal.
+    pub redraw! := (&mut self) { self.shown = Frame.new(0, 0) }
+    // A timer that fires after each `period` nanoseconds. Gives the number of its events.
+    pub every! := (&mut self, period: int) -> int {
+        if period <= 0 { panic("a timer every {period} ns: the period has to be more than 0") }
+        self.timers.add!(self.clock.steady(), period, Some(period))
+    }
+    // A timer that fires once, after `wait` nanoseconds.
+    pub after! := (&mut self, wait: int) -> int {
+        self.timers.add!(self.clock.steady(), numbers.max(wait, 0), None)
+    }
+    pub cancel! := (&mut self, id: int) { self.timers.cancel!(id) }
+    // The next event. None when there was none within `timeout` nanoseconds.
+    pub next! := (&mut self, timeout: Option(int) = None) -> Result(Option(event.Event), io.Error) {
+        until := timeout.map((wait) { timers.later(self.clock.steady(), wait) })
+        while {
+            if not self.ticked and self.timers.due!(self.clock.steady()) is Some(id) {
+                self.ticked = True
+                return Ok(Some(.Timer(id)))
+            }
+            // Without a timer or a limit it waits until the terminal has something.
+            mut wait := self.timers.wait(self.clock.steady())
+            if until is Some(end) {
+                left := numbers.max(end - self.clock.steady(), 0)
+                wait = Some(numbers.min(left, wait.or(left)))
+            }
+            if self.ticked { wait = Some(0) }
+            self.ticked = False
+            if self.keys.next!(wait)? is Some(one) { return Ok(Some(self.told!(one))) }
+            if until is Some(end) and end <= self.clock.steady() {
+                // A timer that is due at the same moment still counts.
+                return Ok(self.timers.due!(self.clock.steady()).map(event.Event.Timer))
+            }
+        }
+    }
+    told! := (&mut self, one: terminal.Event) -> event.Event {
+        one is {
+            Typed(press) => .Typed(press)
+            Mouse(pointer) => .Mouse(pointer)
+            Resized(width, height) => {
+                // A terminal moves what it shows as it likes, so all is written again.
+                self.redraw!(),
+                .Resized(width, height)
+            }
+        }
+    }
+}

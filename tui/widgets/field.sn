@@ -1,0 +1,140 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.layout
+use std.numbers
+use std.strings
+use std.terminal
+use std.terminal.editing
+
+// One line that somebody types and changes with the keys of a shell, drawn in a frame. What each
+// key does to the text is `std.terminal.editing`'s.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+
+// `at` is the byte where the next character goes, and `cut` what was cut last.
+pub Field := (text: str = "", at: int = 0, cut: str = "") {
+    // With the cursor behind the text.
+    pub new := (text: str = "") -> Field { Field(text, text.len()) }
+    // Changes the text by a key or a paste. Whether it was one for a field: Enter, Escape, Tab, Up
+    // and Down are the program's.
+    pub press! := (&mut self, press: &terminal.Press) -> bool {
+        not is_own(press, self.text == "") => False
+        &press.key is {
+            terminal.Paste(it) => self.insert!(it)
+            _ => {
+                mut edit := self.editing()
+                _ = edit.press!(press, (_) { True })
+                self.keep!(edit)
+            }
+        }
+        True
+    }
+    // Puts text in at the cursor. A field has one line, so a line break becomes a blank.
+    pub insert! := (&mut self, more: &str) {
+        mut edit := self.editing()
+        edit.insert!(&more.replace("\r\n", " ").replace("\n", " ").replace("\r", " "))
+        self.keep!(edit)
+    }
+    editing := (&self) -> editing.Editing {
+        editing.Editing([], self.text.copy(), self.at, self.cut.copy())
+    }
+    keep! := (&mut self, edit: editing.Editing) {
+        self.text = edit.text.copy()
+        self.at = edit.at
+        self.cut = edit.cut.copy()
+    }
+    // Takes the text out, and leaves the field empty.
+    pub take! := (&mut self) -> str {
+        out := self.text
+        self.text = ""
+        self.at = 0
+        out
+    }
+    // Draws the first row of `area`, moved so that the cursor is seen. With `focused` the cursor of
+    // the terminal is put there.
+    pub draw := (
+        &self
+        frame: &mut Frame
+        area: &Rect
+        style: Style = Style()
+        placeholder: str = ""
+        focused: bool = True
+    ) {
+        if area.width <= 0 or area.height <= 0 { return }
+        before := layout.width(&self.text.slice(0, self.at))
+        // The cursor needs a cell of its own.
+        gone := numbers.max(before - area.width + 1, 0)
+        if self.text == "" {
+            _ = frame.write!(area.x, area.y, &placeholder, Style(dim = True), area.width)
+        } else {
+            mut skipped := 0
+            mut start := 0
+            while skipped < gone and start < self.text.len() {
+                (to, cells) := layout.cluster(&self.text, start)
+                skipped += cells
+                start = to
+            }
+            rest := self.text.view(start, self.text.len())
+            _ = frame.write!(area.x, area.y, &rest, style, area.width)
+            if focused { frame.cursor = Some((area.x + before - skipped, area.y)) }
+            return
+        }
+        if focused { frame.cursor = Some((area.x, area.y)) }
+    }
+}
+// Whether a key changes a field. Ctrl-D only does in a text, so that an empty field leaves it to
+// the program.
+is_own := (press: &terminal.Press, is_empty: bool) -> bool {
+    press.ctrl => {
+        &press.key is {
+            terminal.Char(it) => {
+                it == "a"
+                    or it == "b"
+                    or it == "e"
+                    or it == "f"
+                    or it == "k"
+                    or it == "u"
+                    or it == "w"
+                    or it == "y"
+                    or (it == "d" and not is_empty)
+            }
+            _ => False
+        }
+    }
+    &press.key is {
+        terminal.Char(it) => not press.alt or it == "b" or it == "f" or it == "d"
+        terminal.Backspace | terminal.Left | terminal.Right => True
+        terminal.Paste(_) | terminal.Delete | terminal.Home | terminal.End => not press.alt
+        _ => False
+    }
+}
+
+after := (text: &str, all: &List(terminal.Press)) -> (str, int) {
+    mut out := Field.new(text.copy())
+    for press in all { _ = out.press!(press) }
+    (out.text.copy(), out.at)
+}
+test "keys change the text" {
+    left := terminal.Press(terminal.Left)
+    after("ab", &[left.copy(), terminal.Press(terminal.Char("x"))]) == ("axb", 2)
+    after("ae\xCC\x81", &[terminal.Press(terminal.Backspace)]) == ("a", 1)
+    after("one two ", &[terminal.Press(terminal.Char("w"), ctrl = True)]) == ("one ", 4)
+    after("", &[terminal.Press(terminal.Paste("a\r\nb"))]) == ("a b", 3)
+    mut one := Field.new("x")
+    not one.press!(&terminal.Press(terminal.Enter))
+    one.take!() == "x" and one.text == "" and one.at == 0
+}
+test "a long text moves with the cursor" {
+    mut one := Frame.new(5, 1)
+    Field.new("abcdefg").draw(&mut one, &one.area())
+    one.str() == "defg"
+    one.cursor == Some((4, 0))
+    Field("abcdefg", 1).draw(&mut one, &one.area())
+    one.cursor == Some((1, 0))
+    mut none := Frame.new(8, 1)
+    Field().draw(&mut none, &none.area(), placeholder = "name")
+    none.str() == "name" and none.cursor == Some((0, 0))
+}

@@ -1,0 +1,118 @@
+use std.io
+use std.process
+use std.strings
+use std.terminal
+use std.time
+use tui
+
+// What only a terminal can show, which this program gets by starting itself in one: keys, the
+// mouse, timers, and that it is as before after each way to end. Windows starts no program in a
+// terminal of its own.
+
+main := (sys: System) -> Result((), io.Error) {
+    sys.args().get(0) is {
+        Some("child") => child(&sys, False)
+        Some("mouse") => child(&sys, True)
+        _ => {
+            process.system == "windows" => Ok(())
+            all(&sys)
+        }
+    }
+}
+
+// Collects what happens until `q`, and says it when the terminal is given back. `p` panics.
+child := (sys: &System, mouse: bool) -> Result((), io.Error) {
+    mut seen: List(str) = []
+    {
+        mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse)?
+        // Faster than std waits for the rest of an escape sequence, and an escape still comes.
+        _ = screen.every!(10 * time.millisecond)
+        mut ticks := 0
+        while {
+            mut frame := screen.frame()
+            _ = frame.write!(0, 0, "ready")
+            screen.show!(frame)?
+            Some(event) := screen.next!()? else => continue
+            event is {
+                Timer(_) => {
+                    ticks += 1
+                    if ticks == 5 { seen.push!("ticked") }
+                }
+                Typed(press) => press.key is {
+                    terminal.Char("q") => break
+                    terminal.Char("p") => panic("asked to")
+                    _ => seen.push!("{press.key}")
+                }
+                Mouse(pointer) => seen.push!("{pointer.act} {pointer.x} {pointer.y}")
+                Resized(width, height) => seen.push!("{width} by {height}")
+            }
+        }
+    }
+    sys.stdout.print("saw {seen.join(", ")}.")
+    Ok(())
+}
+
+End := Quit(str) | Panic | Signal
+
+all := (sys: &System) -> Result((), io.Error) {
+    me := sys.process.current()?
+    keys := run(sys, &me, "child", Quit("a\x1B"))?
+    expect(&keys, "a\"), Escape.")
+    expect(&keys, "saw ticked, ")
+    expect(&keys, "50 by 12, ")
+    given_back(&keys)
+    pointer := run(sys, &me, "mouse", Quit("\x1B[<0;3;4M\x1B[<65;1;1Mx\x1B"))?
+    expect(&pointer, "Click(Primary) 2 3, WheelDown 0 0, Char(\"x\"), Escape.")
+    expect(&pointer, "\x1B[?1000l")
+    given_back(&pointer)
+    panicked := run(sys, &me, "mouse", Panic)?
+    expect(&panicked, "\x1B[?1000l")
+    given_back(&panicked)
+    given_back(&run(sys, &me, "mouse", Signal)?)
+    sys.stdout.print("✓ keys, the mouse, a new size, timers, a panic and a signal")
+    Ok(())
+}
+expect := (got: &str, part: &str) {
+    if got.find(part) is None { panic("no {[part.copy()]} in {[got.copy()]}") }
+}
+// The alternate screen was left, and the cursor is shown, after the last frame.
+given_back := (got: &str) {
+    Some(frame) := got.find_last("ready") else => panic("nothing was drawn: {[got.copy()]}")
+    rest := got.slice(frame, got.len())
+    expect(&rest, "\x1B[?25h")
+    expect(&rest, "\x1B[?1049l")
+}
+
+// All that the program wrote.
+run := (sys: &System, me: &process.Program, part: str, end: End) -> Result(str, io.Error) {
+    child := me.terminal(
+        &[part]
+        (40, 10)
+        process.Options(timeout = Some(20 * time.second))
+    )?
+    mut out := ""
+    while out.find("ready") is None { out = "{out}{str.from(&child.read(4096)?)}" }
+    // The first timers, so that the keys come while more of them do.
+    sys.clock.sleep(200 * time.millisecond)?
+    // All of the screen is written again at a new size.
+    child.resize((50, 12))?
+    mut again := ""
+    while again.find("ready") is None { again = "{again}{str.from(&child.read(4096)?)}" }
+    out = "{out}{again}"
+    end is {
+        Quit(typed) => {
+            child.write(&typed.bytes())?
+            // An escape is a key only when nothing follows it soon.
+            sys.clock.sleep(300 * time.millisecond)?
+            child.write(&"q".bytes())?
+        }
+        Panic => child.write(&"p".bytes())?
+        Signal => child.signal(process.Terminate)?
+    }
+    while {
+        bytes := child.read(4096)?
+        if bytes.len() == 0 { break }
+        out = "{out}{str.from(&bytes)}"
+    }
+    Ok(out)
+}

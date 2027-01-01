@@ -1,0 +1,79 @@
+use screen.rect
+use std.numbers
+use std.terminal
+
+// Which row of a list is selected, and how far it is scrolled. The program keeps it between two
+// pictures.
+
+Rect := rect.Rect
+
+// `at` is the selected row and `top` the first that is shown. `rows` is where the last picture had
+// them, which says how long a page is and what a click is on.
+pub Selection := (at: int = 0, top: int = 0, rows: Rect = Rect(0, 0, 0, 0)) {
+    // Up, Down, PageUp, PageDown, Home and End in a list of `len` rows. Whether it was one of them.
+    pub press! := (&mut self, press: &terminal.Press, len: int) -> bool {
+        press.ctrl or press.alt => False
+        &press.key is {
+            terminal.Up => self.move!(-1, len)
+            terminal.Down => self.move!(1, len)
+            terminal.PageUp => self.move!(-numbers.max(self.rows.height, 1), len)
+            terminal.PageDown => self.move!(numbers.max(self.rows.height, 1), len)
+            terminal.Home => self.move!(-len, len)
+            terminal.End => self.move!(len, len)
+            _ => return False
+        }
+        True
+    }
+    // The wheel scrolls, and a click selects. Whether the pointer was on the rows.
+    pub click! := (&mut self, pointer: &terminal.Pointer, len: int) -> bool {
+        not self.rows.has(pointer.x, pointer.y) => False
+        &pointer.act is {
+            WheelUp => self.move!(-3, len)
+            WheelDown => self.move!(3, len)
+            Click(button) and button == .Primary => {
+                row := self.top + pointer.y - self.rows.y
+                if row < len { self.at = row }
+            }
+            _ => ()
+        }
+        True
+    }
+    pub move! := (&mut self, by: int, len: int) {
+        self.at = numbers.clamp(self.at + by, 0, numbers.max(len - 1, 0))
+    }
+    // Keeps both inside a list of `len` rows that is drawn in `rows`, with the selected one in
+    // sight. A widget calls it when it is drawn.
+    pub reveal! := (&mut self, len: int, rows: &Rect) {
+        self.rows = rows.copy()
+        room := numbers.max(rows.height, 1)
+        self.move!(0, len)
+        self.top = numbers.clamp(self.top, self.at - room + 1, self.at)
+        self.top = numbers.clamp(self.top, 0, numbers.max(len - room, 0))
+    }
+}
+
+test "the selected row stays in sight" {
+    rows := Rect(0, 0, 10, 3)
+    mut one := Selection()
+    one.reveal!(10, &rows)
+    one.press!(&terminal.Press(terminal.PageDown), 10)
+    one.reveal!(10, &rows)
+    (one.at, one.top) == (3, 1)
+    one.press!(&terminal.Press(terminal.End), 10)
+    one.reveal!(10, &rows)
+    (one.at, one.top) == (9, 7)
+    // The list became shorter.
+    one.reveal!(2, &rows)
+    (one.at, one.top) == (1, 0)
+    one.reveal!(0, &rows)
+    (one.at, one.top) == (0, 0)
+    not one.press!(&terminal.Press(terminal.Enter), 2)
+}
+test "a click selects what it is on" {
+    mut one := Selection(top = 2, rows = Rect(0, 5, 10, 3))
+    one.click!(&terminal.Pointer(1, 6, .Click(.Primary)), 10)
+    one.at == 3
+    not one.click!(&terminal.Pointer(1, 9, .Click(.Primary)), 10)
+    one.click!(&terminal.Pointer(1, 6, .WheelDown), 10)
+    one.at == 6
+}

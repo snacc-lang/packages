@@ -1,0 +1,76 @@
+use screen.frame
+use screen.style
+
+// What to write so that a terminal that shows one frame shows the next. Only what differs is
+// written.
+
+// Both frames have the same size. Empty when nothing differs.
+pub patch := (old: &frame.Frame, new: &frame.Frame, depth: &style.Depth) -> List(u8) {
+    mut out: List(u8) = []
+    // Where the terminal will write next, and how it is set to look.
+    mut at: Option((int, int)) = None
+    mut look: Option(u64) = None
+    for y in 0..new.height {
+        if new.is_row_of(old, y) { continue }
+        // Whether the terminal may have drawn the cell before wider than its cells, over this one.
+        mut spilled := False
+        end := (y + 1) * new.width
+        mut x := 0
+        while x < new.width {
+            here := y * new.width + x
+            cells := new.span(here, end)
+            same := new.is_cell_of(old, here, cells)
+            if same and not spilled {
+                x += cells
+                continue
+            }
+            doubtful := new.is_doubtful(here)
+            spilled = not same and (doubtful or old.is_doubtful(here))
+            if at != Some((x, y)) { out.push_str!("\x1B[{y + 1};{x + 1}H") }
+            wanted := new.look(here)
+            if look != Some(wanted) {
+                out.push_str!(&style.Style.unpacked(wanted).codes(depth))
+                look = Some(wanted)
+            }
+            // Terminals differ in how wide they draw what is made of several characters. So its
+            // cells are emptied first, and the place of the cursor is said anew afterwards.
+            if doubtful and cells > 1 {
+                for _ in 0..cells { out.push!(' ') }
+                out.push_str!("\x1B[{y + 1};{x + 1}H")
+            }
+            new.spell(&mut out, here)
+            x += cells
+            at = { doubtful => None, Some((x, y)) }
+        }
+    }
+    if look is Some(_) { out.push_str!("\x1B[0m") }
+    out
+}
+shown := (old: &str, new: &str) -> str {
+    mut one := frame.Frame.new(8, 1)
+    mut two := frame.Frame.new(8, 1)
+    _ = one.write!(0, 0, old)
+    _ = two.write!(0, 0, new)
+    str.from(&patch(&one, &two, &style.Depth.Full))
+}
+test "only what differs is written" {
+    shown("abc", "abc") == ""
+    shown("abcdef", "abXdef") == "\x1B[1;3H\x1B[0mX\x1B[0m"
+    shown("ab", "xy") == "\x1B[1;1H\x1B[0mxy\x1B[0m"
+    shown("a.c.", "x.y.") == "\x1B[1;1H\x1B[0mx\x1B[1;3Hy\x1B[0m"
+}
+test "a wide character goes and comes as one" {
+    // Both of its cells are written again when a narrow one takes its place.
+    shown("語", "a") == "\x1B[1;1H\x1B[0ma \x1B[0m"
+    shown("ab", "語") == "\x1B[1;1H\x1B[0m語\x1B[0m"
+    shown("語x", "語y") == "\x1B[1;3H\x1B[0my\x1B[0m"
+    // One that moves by a cell.
+    shown("語", " 語") == "\x1B[1;1H\x1B[0m 語\x1B[0m"
+}
+test "after what terminals draw differently the place is said again" {
+    shown("", "👍x") == "\x1B[1;1H\x1B[0m  \x1B[1;1H👍\x1B[1;3Hx\x1B[0m"
+    // A heart shown as a picture takes two, and a terminal may draw it as one.
+    shown("ax", "\xE2\x9D\xA4\xEF\xB8\x8Fx")
+        == "\x1B[1;1H\x1B[0m  \x1B[1;1H\xE2\x9D\xA4\xEF\xB8\x8F\x1B[1;3Hx\x1B[0m"
+    shown("", "e\xCC\x81x") == "\x1B[1;1H\x1B[0me\xCC\x81\x1B[1;2Hx\x1B[0m"
+}

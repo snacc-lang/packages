@@ -1,0 +1,26 @@
+use ctf
+
+// Finds the numbers that the service of guess.c thinks of, each by halves:
+// cc -O1 guess.c -o guess && ./guess, and then: snacc run . PORT
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    args.len() != 1 => Err("usage: snacc run . PORT")
+    port := int.parse(args[0]).ok_or("{args[0]} is no port")?
+    mut service := ctf.connect(sys.net.host("127.0.0.1", port))?
+    for _ in 0..5 {
+        mut low := 0
+        mut high := 999_999
+        while {
+            middle := (low + high) / 2
+            service.send_line!(middle.str(), after = "guess: ")?
+            service.line!()? is {
+                "higher" => low = middle + 1
+                "lower" => high = middle - 1
+                _ => break
+            }
+        }
+    }
+    sys.stdout.print(service.rest!()?)
+    Ok(())
+}

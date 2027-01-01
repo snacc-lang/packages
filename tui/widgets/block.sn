@@ -1,0 +1,100 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.layout
+use std.numbers
+use std.strings
+
+// A box with a border and a title, and the bar that says how far something is scrolled.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+
+pub Border := Rounded | Plain | Thick | Double
+
+pub Block := (
+    title: str = ""
+    border: Border = .Rounded
+    // Of the lines, and of the title.
+    style: Style = Style()
+    heading: Style = Style(bold = True)
+    // Blank columns between the border and what is inside.
+    pad: int = 1
+) {
+    // Draws the box, and gives the room inside of it.
+    pub draw := (&self, frame: &mut Frame, area: &Rect) -> Rect {
+        area.width < 2 or area.height < 2 => area.inner(area.width, area.height)
+        signs := self.signs(frame.ascii)
+        (right, bottom) := (area.x + area.width - 1, area.y + area.height - 1)
+        across := signs[4].repeat(area.width - 2)
+        _ = frame.write!(area.x, area.y, &"{signs[0]}{across}{signs[1]}", self.style)
+        _ = frame.write!(area.x, bottom, &"{signs[2]}{across}{signs[3]}", self.style)
+        for y in area.y + 1..bottom {
+            _ = frame.write!(area.x, y, &signs[5], self.style)
+            _ = frame.write!(right, y, &signs[5], self.style)
+        }
+        room := area.width - 4
+        if self.title != "" and room > 0 {
+            used := numbers.min(layout.width(&self.title), room)
+            _ = frame.write!(area.x + 1, area.y, " ", self.style)
+            _ = frame.write!(area.x + 2, area.y, &self.title, self.heading, used)
+            _ = frame.write!(area.x + 2 + used, area.y, " ", self.style)
+        }
+        area.inner(1, 1).inner(self.pad, 0)
+    }
+    // The four corners, the line across and the line down.
+    signs := (&self, ascii: bool) -> List(str) {
+        ascii => ["+", "+", "+", "+", "-", "|"]
+        &self.border is {
+            Rounded => ["╭", "╮", "╰", "╯", "─", "│"]
+            Plain => ["┌", "┐", "└", "┘", "─", "│"]
+            Thick => ["┏", "┓", "┗", "┛", "━", "┃"]
+            Double => ["╔", "╗", "╚", "╝", "═", "║"]
+        }
+    }
+}
+
+// A bar of one column at the right of `area`, which shows that `shown` of `total` rows are seen,
+// the first of them `top`. Nothing is drawn when all are.
+pub scrollbar := (
+    frame: &mut Frame
+    area: &Rect
+    top: int
+    total: int
+    style: Style = Style(dim = True)
+) {
+    rows := area.height
+    if rows <= 0 or total <= rows { return }
+    size := numbers.max(rows * rows / total, 1)
+    at := numbers.clamp(top, 0, total - rows) * (rows - size) / (total - rows)
+    sign := { frame.ascii => "#", "┃" }
+    for i in 0..size {
+        _ = frame.write!(area.x + area.width - 1, area.y + at + i, sign, style)
+    }
+}
+
+test "a box with a title, and one without room for it" {
+    mut one := Frame.new(10, 3)
+    Block("ab").draw(&mut one, &one.area()) == Rect(2, 1, 6, 1)
+    one.str() == "╭ ab ────╮\n│        │\n╰────────╯"
+    mut small := Frame.new(6, 2, ascii = True)
+    _ = Block("long", pad = 0).draw(&mut small, &small.area())
+    small.str() == "+ lo +\n+----+"
+    // Too small for a box.
+    mut none := Frame.new(1, 1)
+    _ = Block().draw(&mut none, &none.area())
+    none.str() == ""
+}
+test "where a scrollbar stands" {
+    at := (top: int) -> str {
+        mut one := Frame.new(1, 4)
+        scrollbar(&mut one, &one.area(), top, 16)
+        one.str()
+    }
+    at(0) == "┃\n\n\n"
+    at(12) == "\n\n\n┃"
+    mut all := Frame.new(1, 4)
+    scrollbar(&mut all, &all.area(), 0, 4)
+    all.str() == "\n\n\n"
+}

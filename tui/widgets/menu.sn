@@ -1,0 +1,39 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.numbers
+use widgets.selection
+use widgets.text
+
+// Rows of which one is selected, and the same in columns with headings.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+Span := text.Span
+Selection := selection.Selection
+
+// A list to choose from.
+pub Menu := (
+    items: List(Span)
+    // How the selected row differs.
+    chosen: Style = Style(reverse = True)
+    // What stands where there is no item.
+    empty: str = ""
+) {
+    pub draw := (&self, frame: &mut Frame, area: &Rect, selection: &mut Selection) {
+        selection.reveal!(self.items.len(), area)
+        if self.items.len() == 0 {
+            _ = frame.write!(area.x, area.y, &self.empty, Style(dim = True), area.width)
+        }
+        shown := numbers.min(area.height, self.items.len() - selection.top)
+        for row in 0..shown {
+            i := selection.top + row
+            item := &self.items[i]
+            _ = frame.write!(area.x, area.y + row, &item.text, item.style, area.width)
+            if i == selection.at {
+                frame.paint!(&Rect(area.x, area.y + row, area.width, 1), &self.chosen)
+            }
+        }
+    }
+}

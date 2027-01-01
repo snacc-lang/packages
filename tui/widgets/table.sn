@@ -1,0 +1,89 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.layout
+use std.lists
+use std.numbers
+use widgets.selection
+use widgets.text
+
+// Rows in columns, each column as wide as its constraint says.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+Span := text.Span
+Selection := selection.Selection
+
+// `side` and `cut` are those of the tables of `std.layout`.
+pub Column := (
+    name: str = ""
+    size: rect.Size = .Fill(1)
+    side: layout.Side = layout.Left
+    cut: layout.Cut = layout.End
+)
+
+// Every row has one piece for each column.
+pub Table := (
+    columns: List(Column)
+    rows: List(List(Span))
+    chosen: Style = Style(reverse = True)
+    heading: Style = Style(bold = True)
+    empty: str = ""
+) {
+    // With a heading row when a column has a name.
+    pub draw := (&self, frame: &mut Frame, area: &Rect, selection: &mut Selection) {
+        named := self.columns.any((one) { one.name != "" })
+        top := { named => 1, 0 }
+        body := Rect(area.x, area.y + top, area.width, numbers.max(area.height - top, 0))
+        cells := area.columns(&self.columns.map((one) { one.size.copy() }), gap = 1)
+        if named and area.height > 0 {
+            for (i, column) in self.columns.enumerate() {
+                self.put(frame, &cells[i], area.y, &Span(column.name, self.heading), column, False)
+            }
+        }
+        selection.reveal!(self.rows.len(), &body)
+        if self.rows.len() == 0 and body.height > 0 {
+            _ = frame.write!(body.x, body.y, &self.empty, Style(dim = True), body.width)
+        }
+        for row in 0..numbers.min(body.height, self.rows.len() - selection.top) {
+            i := selection.top + row
+            if self.rows[i].len() != self.columns.len() {
+                panic(
+                    "row {i} has {self.rows[i].len()} cells in a table of {self.columns.len()} columns"
+                )
+            }
+            for (c, column) in self.columns.enumerate() {
+                self.put(frame, &cells[c], body.y + row, &self.rows[i][c], column, frame.ascii)
+            }
+            if i == selection.at {
+                frame.paint!(&Rect(body.x, body.y + row, body.width, 1), &self.chosen)
+            }
+        }
+    }
+    put := (
+        &self
+        frame: &mut Frame
+        cell: &Rect
+        y: int
+        span: &Span
+        column: &Column
+        ascii: bool
+    ) {
+        mark := { ascii => "...", "…" }
+        short := layout.shorten(span.text, cell.width, column.cut, mark)
+        free := numbers.max(cell.width - layout.width(&short), 0)
+        left := { column.side == layout.Right => free, 0 }
+        _ = frame.write!(cell.x + left, y, &short, span.style, cell.width - left)
+    }
+}
+
+test "columns with headings, and a selected row" {
+    mut one := Frame.new(12, 4)
+    mut at := Selection(at = 1)
+    columns := [Column("name"), Column("size", .Fixed(4), layout.Right)]
+    rows := [[Span("a"), Span("7")], [Span("a long name"), Span("120")]]
+    Table(columns, rows).draw(&mut one, &one.area(), &mut at)
+    one.str() == "name    size\na          7\na long…  120\n"
+    one.cell(0, 2).style.reverse and not one.cell(0, 1).style.reverse
+}

@@ -1,0 +1,26 @@
+use files
+use std.process
+use talks
+
+// What needs a system and a C compiler: run by `server.sh`, which builds the files.
+// `sh tests/server.sh snacc run tests`
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    args.len() != 1 => Err("run this through tests/server.sh")
+    // This program starts itself for what it has to see from outside.
+    args[0] is {
+        "shell" => return talks.shell(&sys)
+        "log" => return talks.log(&sys)
+        _ => ()
+    }
+    sys.stdout.print("{files.all(&sys.fs.dir(args[0])?)?} files: done")
+    talks.programs(&sys)?
+    talks.terminals(&sys)?
+    talks.handed(&sys)?
+    talks.logged(&sys)?
+    sys.stdout.print("programs on {process.system}: done")
+    talks.connections(&sys)?
+    sys.stdout.print("connections: done")
+    Ok(())
+}

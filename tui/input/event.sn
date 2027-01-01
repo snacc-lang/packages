@@ -1,0 +1,12 @@
+use std.terminal
+
+// What happens while a program waits.
+
+pub Event :=
+    // A key or a paste.
+    Typed(terminal.Press) |
+    // Only with `mouse`.
+    Mouse(terminal.Pointer) |
+    Resized(width: int, height: int) |
+    // The timer that `every!` or `after!` gave this number.
+    Timer(int)

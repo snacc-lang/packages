@@ -6,6 +6,7 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 |---|---|
 | [base58](base58) | keys and addresses as Bitcoin writes them |
 | [cbor](cbor) | CBOR, to and from any type |
+| [ctf](ctf) | capture the flag: talking with challenges, payloads and ELF files |
 | [idna](idna) | host names in every script |
 | [image](image) | pictures, and PNG, JPEG, GIF, QOI, BMP and PPM |
 | [jwt](jwt) | signed tokens |
@@ -17,6 +18,7 @@ Packages for [snacc](https://github.com/snacc-lang/snacc), made by the people wh
 | [ristretto255](ristretto255) | a group to build protocols from |
 | [secp256k1](secp256k1) | ECDSA and Schnorr signatures of Bitcoin |
 | [sqlite](sqlite) | SQLite, through the library your system has |
+| [tui](tui) | terminal interfaces: lists, inputs and live views |
 | [tzdata](tzdata) | time zones where the system has none, like Windows |
 | [xml](xml) | XML 1.0 with namespaces, to and from any type |
 | [yaml](yaml) | YAML 1.2, to and from any type |

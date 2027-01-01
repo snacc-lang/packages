@@ -1,0 +1,226 @@
+use std.ansi
+use std.lists
+use std.numbers
+use std.process
+use std.strings
+
+// How a cell looks, and how much of that a terminal can show.
+
+// `Index` is one of the 256 colors of a terminal. The first 16 are as its owner chose them.
+pub Color := Default | Index(u8) | Rgb(r: u8, g: u8, b: u8) {
+    // 0 for the default, and else the kind above 24 bits of value.
+    packed := (&self) -> int {
+        self is {
+            Default => 0
+            Index(n) => 0x100_0000 + int(n)
+            Rgb(r, g, b) => 0x200_0000 + int(r) * 0x1_0000 + int(g) * 0x100 + int(b)
+        }
+    }
+    unpacked := (all: int) -> Color {
+        all >= 0x200_0000 => {
+            .Rgb(u8((all / 0x1_0000) % 0x100), u8((all / 0x100) % 0x100), u8(all % 0x100))
+        }
+        all >= 0x100_0000 => .Index(u8(all % 0x100)),
+        .Default
+    }
+    // `base` is 30 for the text and 40 for what is behind it.
+    code := (&self, depth: &Depth, base: int) -> str {
+        depth == Mono => ""
+        self is {
+            Default => ""
+            Index(n) => indexed(int(n), depth, base)
+            Rgb(r, g, b) => depth is {
+                Full => ";{base + 8};2;{r};{g};{b}"
+                _ => indexed(cube(int(r), int(g), int(b)), depth, base)
+            }
+        }
+    }
+}
+
+color_bits := u64(0x3FF_FFFF)
+// One packed look with another on top: its colors where it names one, and the flags of both.
+pub(screen) laid := (under: u64, over: u64) -> u64 {
+    mut out := bits.or(under, bits.and(over, bits.shl(u64(31), 52)))
+    for shift in [0, 26] {
+        mine := bits.shl(color_bits, shift)
+        color := bits.and(over, mine)
+        if color != 0 { out = bits.or(bits.and(out, bits.not(mine)), color) }
+    }
+    out
+}
+
+pub black := Color.Index(0)
+pub red := Color.Index(1)
+pub green := Color.Index(2)
+pub yellow := Color.Index(3)
+pub blue := Color.Index(4)
+pub magenta := Color.Index(5)
+pub cyan := Color.Index(6)
+pub white := Color.Index(7)
+pub gray := Color.Index(8)
+
+// The color of `std.ansi` with this name.
+pub named := (color: ansi.Color) -> Color {
+    color is {
+        ansi.Red => red
+        ansi.Green => green
+        ansi.Yellow => yellow
+        ansi.Blue => blue
+        ansi.Magenta => magenta
+        ansi.Cyan => cyan
+        ansi.Gray => gray
+    }
+}
+
+pub Style := (
+    fg: Color = .Default
+    bg: Color = .Default
+    bold: bool = False
+    dim: bool = False
+    italic: bool = False
+    underline: bool = False
+    reverse: bool = False
+) {
+    // The codes of this style, from a terminal without any.
+    pub codes := (&self, depth: &Depth) -> str {
+        mut out := "\x1B[0"
+        if self.bold { out = "{out};1" }
+        if self.dim { out = "{out};2" }
+        if self.italic { out = "{out};3" }
+        if self.underline { out = "{out};4" }
+        if self.reverse { out = "{out};7" }
+        "{out}{self.fg.code(depth, 30)}{self.bg.code(depth, 40)}m"
+    }
+    // All of it in one number, which frames keep: 26 bits for each color, and a bit for each flag
+    // above them. A style that says nothing is 0.
+    pub(screen) packed := (&self) -> u64 {
+        flags := [self.bold, self.dim, self.italic, self.underline, self.reverse]
+        mut out := bits.or(u64(self.fg.packed()), bits.shl(u64(self.bg.packed()), 26))
+        for (i, set) in flags.enumerate() {
+            if set { out = bits.or(out, bits.shl(u64(1), 52 + i)) }
+        }
+        out
+    }
+    pub(screen) unpacked := (look: u64) -> Style {
+        set := (bit: int) -> bool { bits.and(bits.shr(look, 52 + bit), 1) == 1 }
+        Style(
+            fg = Color.unpacked(int(bits.and(look, color_bits)))
+            bg = Color.unpacked(int(bits.and(bits.shr(look, 26), color_bits)))
+            bold = set(0)
+            dim = set(1)
+            italic = set(2)
+            underline = set(3)
+            reverse = set(4)
+        )
+    }
+    // This one with what `over` says on top of it.
+    pub under := (&self, over: &Style) -> Style {
+        Style.unpacked(laid(self.packed(), over.packed()))
+    }
+}
+
+// How many colors there are. `Mono` still has bold, underline and reverse.
+pub Depth := Mono | Basic | Palette | Full
+
+// Follows NO_COLOR and FORCE_COLOR as `ansi.detect` does, then COLORTERM and TERM.
+pub depth := (env: &process.Env, colors: bool) -> Depth {
+    not colors => Mono
+    env.get("COLORTERM") is Some("truecolor" | "24bit") => Full
+    // Windows sets no TERM, and its consoles have shown all colors since 2017.
+    term := env.get("TERM").or("")
+    process.system == "windows" and term == "" => Full
+    term.ends_with("-direct") => Full
+    term.find("256color") is Some(_) => Palette
+    Basic
+}
+
+indexed := (n: int, depth: &Depth, base: int) -> str {
+    n < 8 => ";{base + n}"
+    n < 16 => ";{base + 60 + n - 8}"
+    depth == Basic => {
+        (r, g, b) := parts(n)
+        indexed(nearest(r, g, b), depth, base)
+    }
+    ";{base + 8};5;{n}"
+}
+// The values of the six steps of the color cube.
+steps := [0, 95, 135, 175, 215, 255]
+
+// The index of 16 to 255 that is closest: of the cube of colors or of the row of grays.
+cube := (r: int, g: int, b: int) -> int {
+    step := (v: int) -> int {
+        mut best := 0
+        for i in 1..6 {
+            if numbers.abs(steps[i] - v) < numbers.abs(steps[best] - v) { best = i }
+        }
+        best
+    }
+    (x, y, z) := (step(r), step(g), step(b))
+    gray := numbers.clamp(((r + g + b) / 3 - 3) / 10, 0, 23)
+    level := 8 + 10 * gray
+    distance(r, g, b, level, level, level) < distance(r, g, b, steps[x], steps[y], steps[z]) => {
+        232 + gray
+    }
+    16 + 36 * x + 6 * y + z
+}
+// What xterm shows for an index from 16 on.
+parts := (n: int) -> (int, int, int) {
+    if n >= 232 {
+        level := 8 + 10 * (n - 232)
+        return (level, level, level)
+    }
+    at := n - 16
+    (steps[at / 36], steps[(at / 6) % 6], steps[at % 6])
+}
+distance := (r: int, g: int, b: int, x: int, y: int, z: int) -> int {
+    (r - x) * (r - x) + (g - y) * (g - y) + (b - z) * (b - z)
+}
+// The 16 colors of xterm.
+basic := [
+    (0, 0, 0)
+    (205, 0, 0)
+    (0, 205, 0)
+    (205, 205, 0)
+    (0, 0, 238)
+    (205, 0, 205)
+    (0, 205, 205)
+    (229, 229, 229)
+    (127, 127, 127)
+    (255, 0, 0)
+    (0, 255, 0)
+    (255, 255, 0)
+    (92, 92, 255)
+    (255, 0, 255)
+    (0, 255, 255)
+    (255, 255, 255)
+]
+nearest := (r: int, g: int, b: int) -> int {
+    mut best := 0
+    mut least := int.max()
+    for (i, (x, y, z)) in basic.enumerate() {
+        far := distance(r, g, b, x, y, z)
+        if far < least { best = i, least = far }
+    }
+    best
+}
+
+test "a terminal gets the colors that it has" {
+    orange := Style(fg = Color.Rgb(255, 135, 0), bg = red, bold = True)
+    orange.codes(&Full) == "\x1B[0;1;38;2;255;135;0;41m"
+    orange.codes(&Palette) == "\x1B[0;1;38;5;208;41m"
+    orange.codes(&Basic) == "\x1B[0;1;33;41m"
+    orange.codes(&Mono) == "\x1B[0;1m"
+    Style(fg = gray, bg = Color.Index(15)).codes(&Basic) == "\x1B[0;90;107m"
+    Style(bg = Color.Index(244)).codes(&Palette) == "\x1B[0;48;5;244m"
+}
+test "a style comes out of its number as it went in" {
+    for one in [
+        Style()
+        Style(fg = Color.Rgb(1, 2, 3), bg = Color.Index(244), bold = True, reverse = True)
+        Style(bg = Color.Rgb(255, 255, 255), dim = True, italic = True, underline = True)
+    ] {
+        Style.unpacked(one.packed()) == one
+    }
+    Style(fg = red, bold = True).under(&Style(bg = blue)) == Style(fg = red, bg = blue, bold = True)
+    Style(fg = red).under(&Style(fg = green, dim = True)) == Style(fg = green, dim = True)
+}

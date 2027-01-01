@@ -1,0 +1,208 @@
+use std.fs
+use std.io
+use std.layout
+use std.lists
+use std.paths
+use std.sort
+use std.strings
+use std.terminal
+use std.testing
+use std.time
+use tui
+
+// A file browser below one directory, which it cannot leave and can only read. Run it with
+// `snacc run . -- DIRECTORY` here, with `--mouse` for the mouse, and test it with
+// `snacc test main.sn`.
+
+// So much of a file is shown.
+most := 64 * 1024
+
+Item := (name: str, is_dir: bool, size: int)
+
+Browser := (
+    // Below the directory that it was given.
+    path: str = ""
+    items: List(Item) = []
+    picked: tui.Selection = tui.Selection()
+    preview: str = ""
+    // Why something could not be read.
+    wrong: Option(str) = None
+) {
+    // Reads the directory again, and stays on the same name.
+    load!(D: fs.Reader) := (&mut self, dir: &D) {
+        name := self.items.get(self.picked.at).map((one) { one.name.copy() })
+        dir.list({ self.path == "" => ".", self.path.copy() }) is {
+            Ok(entries) => {
+                self.wrong = None
+                self.items = entries.map((entry) {
+                    size := dir.stat(&paths.join(&self.path, &entry.name)) is {
+                        Ok(stat) => stat.size
+                        // A link that leads nowhere has none.
+                        Err(_) => 0
+                    }
+                    Item(entry.name.copy(), entry.is_dir, size)
+                })
+                self.items.sort_on!((one) { ({ one.is_dir => 0, 1 }, one.name.copy()) })
+            }
+            Err(why) => {
+                self.items = []
+                self.wrong = Some("{why}")
+            }
+        }
+        if name is Some(old) {
+            for (i, one) in self.items.enumerate() { if one.name == old { self.picked.at = i } }
+        }
+        self.picked.move!(0, self.items.len())
+        self.look!(dir)
+    }
+    // Reads what is selected for the right side.
+    look!(D: fs.Reader) := (&mut self, dir: &D) {
+        Some(item) := self.items.get(self.picked.at) else => {
+            self.preview = ""
+            return
+        }
+        path := paths.join(&self.path, &item.name)
+        self.preview = {
+            item.is_dir => dir.list(&path) is {
+                Ok(inside) => inside.map((one) { one.name.copy() }).join("\n")
+                Err(why) => "{why}"
+            }
+            head(dir, &path) is {
+                Ok(bytes) => {
+                    bytes.has(&0) => "binary file"
+                    str.from(&bytes)
+                }
+                Err(why) => "{why}"
+            }
+        }
+    }
+    update!(D: fs.Reader) := (&mut self, dir: &D, event: &tui.Event) -> bool {
+        before := self.picked.at
+        event is {
+            Typed(press) => {
+                _ = self.picked.press!(press, self.items.len())
+                &press.key is {
+                    terminal.Escape => return False
+                    terminal.Char(c) and (c == "q" or (c == "c" and press.ctrl)) => return False
+                    terminal.Enter | terminal.Right => self.enter!(dir)
+                    terminal.Backspace | terminal.Left => self.leave!(dir)
+                    _ => ()
+                }
+            }
+            Mouse(pointer) => { _ = self.picked.click!(pointer, self.items.len()) }
+            // The directory can change while it is looked at.
+            Timer(_) => self.load!(dir)
+            Resized(_, _) => ()
+        }
+        if self.picked.at != before { self.look!(dir) }
+        True
+    }
+    enter!(D: fs.Reader) := (&mut self, dir: &D) {
+        Some(item) := self.items.get(self.picked.at) else => return
+        if not item.is_dir { return }
+        self.path = paths.join(&self.path, &item.name)
+        self.items = []
+        self.picked = tui.Selection()
+        self.load!(dir)
+    }
+    leave!(D: fs.Reader) := (&mut self, dir: &D) {
+        if self.path == "" { return }
+        name := paths.name(&self.path)
+        self.path = paths.dir(&self.path)
+        self.items = []
+        self.picked = tui.Selection()
+        self.load!(dir)
+        for (i, one) in self.items.enumerate() { if one.name == name { self.picked.at = i } }
+        self.look!(dir)
+    }
+    view! := (&mut self, frame: &mut tui.Frame) {
+        parts := frame.area().rows(&[.Fill(1), .Fixed(1)])
+        sides := parts[0].columns(&[.Percent(45), .Fill(1)])
+        look := tui.Style(fg = tui.gray)
+        here := "./{self.path}"
+        list := tui.Block(here, style = look).draw(frame, &sides[0])
+        rows := self.items.map((one) {
+            one.is_dir => [
+                tui.Span("{one.name}/", tui.Style(fg = tui.blue, bold = True))
+                tui.Span("")
+            ]
+            [tui.Span(one.name.copy()), tui.Span(layout.bytes(one.size), tui.Style(dim = True))]
+        })
+        columns := [
+            tui.Column(cut = layout.Middle)
+            tui.Column(size = .Fixed(7), side = layout.Right)
+        ]
+        tui.Table(columns, rows, empty = "nothing here").draw(frame, &list, &mut self.picked)
+        tui.scrollbar(frame, &sides[0].inner(0, 1), self.picked.top, self.items.len())
+        title := self.items.get(self.picked.at).map((one) { one.name.copy() }).or("")
+        inside := tui.Block(title, style = look).draw(frame, &sides[1])
+        _ = tui.Text(self.preview, wrap = False).draw(frame, &inside)
+        hint := "enter open  backspace back  q quit"
+        foot := self.wrong is {
+            Some(why) => tui.Text(why, tui.Style(fg = tui.red), wrap = False)
+            None => tui.Text(hint, tui.Style(dim = True), wrap = False)
+        }
+        _ = foot.draw(frame, &parts[1].inner())
+    }
+}
+// The first bytes of a file.
+head(D: fs.Reader) := (dir: &D, path: &str) -> Result(List(u8), io.Error) {
+    file := dir.reader(path, 0)?
+    file.read(most)
+}
+
+main := (sys: System) -> Result((), io.Error) {
+    mut start := "."
+    mut mouse := False
+    for arg in &sys.args() {
+        if arg == "--mouse" { mouse = True } else { start = arg.copy() }
+    }
+    dir := sys.fs.dir(&start)?
+    mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse)?
+    _ = screen.every!(2 * time.second)
+    mut browser := Browser()
+    browser.load!(&dir)
+    while {
+        mut frame := screen.frame()
+        browser.view!(&mut frame)
+        screen.show!(frame)?
+        Some(event) := screen.next!()? else => continue
+        if not browser.update!(&dir, &event) { return Ok(()) }
+    }
+}
+
+typed := (key: terminal.Key) -> tui.Event { .Typed(tui.Press(key)) }
+
+test "into a directory and back" {
+    dir := testing.dir([
+        ("src/main.sn", "main := () \{ \}")
+        ("notes.txt", "hello")
+        ("a.bin", "\x00")
+    ])
+    mut browser := Browser()
+    browser.load!(&dir)
+    browser.items.map((one) { one.name.copy() }) == ["src", "a.bin", "notes.txt"]
+    browser.preview == "main.sn"
+    browser.update!(&dir, &typed(terminal.Down))
+    browser.preview == "binary file"
+    browser.update!(&dir, &typed(terminal.Up))
+    browser.update!(&dir, &typed(terminal.Enter))
+    browser.path == "src" and browser.preview == "main := () \{ \}"
+    mut frame := tui.Frame.new(50, 6)
+    browser.view!(&mut frame)
+    frame.str() == use "screen.txt"
+    browser.update!(&dir, &typed(terminal.Backspace))
+    browser.path == "" and browser.picked.at == 0
+    not browser.update!(&dir, &typed(terminal.Char("q")))
+}
+test "no window is too small" {
+    dir := testing.dir([("a/b", "語語語"), ("c", "x")])
+    mut browser := Browser()
+    browser.load!(&dir)
+    for width in 0..12 {
+        for height in 0..6 {
+            mut frame := tui.Frame.new(width, height)
+            browser.view!(&mut frame)
+        }
+    }
+}

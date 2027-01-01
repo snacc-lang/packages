@@ -1,0 +1,207 @@
+use elf.layout
+use elf.source
+use elf.stubs
+use elf.symbols
+use part
+use std.bytes
+use std.lists
+use std.strings
+use text
+
+// Reads programs and libraries in the format ELF, as Linux has them.
+
+// What makes an overflow harder to use. `nx` is a stack that holds no code, `pie` a program that is
+// loaded at another address each time, and `canary` a secret in front of the return address, which
+// is checked before a function returns.
+pub Protections := (nx: bool, pie: bool, relro: Relro, canary: bool) {
+    pub str := (&self) -> str {
+        relro := self.relro is {
+            No => "no RELRO"
+            Partial => "partial RELRO"
+            Full => "full RELRO"
+        }
+        "{has(self.nx, "NX")}, {has(self.pie, "PIE")}, {relro}, {has(self.canary, "canary")}"
+    }
+}
+has := (is_there: bool, what: str) -> str { { is_there => what, "no {what}" } }
+// Whether the GOT can be written once the program runs: always, only where functions are, or not.
+pub Relro := No | Partial | Full
+// A piece of text, and where it stands.
+pub Text := (address: u64, text: str)
+
+// An ELF file. `base` is added to each address that its methods give and take: 0 is right for a
+// program without PIE, and for any other it is where the file was loaded, as a leak says it.
+pub Elf := (
+    priv src: source.Source
+    priv layout: layout.Layout
+    priv dynamic: List((u64, u64))
+    // Without the `base`, as all in lists.
+    symbols: List(symbols.Symbol)
+    imports: (got: List(symbols.Import), plt: List(symbols.Import))
+    base: u64 = 0
+) {
+    // From the bytes of the file.
+    pub parse := (bytes: List(u8)) -> Result(Elf, source.Error) {
+        src := layout.open(bytes)?
+        of := layout.read(&src)?
+        dynamic := tags(&src, &of)?
+        got := symbols.got(&src, &of)?
+        plt := stubs.find(&src, &of, &got, value(&dynamic, 3))
+        all := symbols.defined(&src, &of)?
+        Ok(Elf(src, of, dynamic, all, (got = got, plt = plt)))
+    }
+    pub cpu := (&self) -> layout.Cpu { self.layout.cpu }
+    // 64 or 32.
+    pub bits := (&self) -> int { self.src.step() * 8 }
+    // Where it starts.
+    pub entry := (&self) -> u64 { self.layout.entry +% self.base }
+    pub sections := (&self) -> &List(layout.Section) { &self.layout.sections }
+
+    // The address of a function or a variable.
+    pub symbol := (&self, name: str) -> Result(u64, source.Error) {
+        self.symbols.find((one) { one.name == name }) is {
+            Some(i) => Ok(self.symbols[i].address +% self.base)
+            None => Err(missing("symbol", name, &self.symbols.map((one) { one.name })))
+        }
+    }
+    // The address of the word that leads to a function of another file, which holds the address of
+    // that function once it was called.
+    pub got := (&self, name: str) -> Result(u64, source.Error) {
+        self.import(&self.imports.got, name, "GOT entry")
+    }
+    // The address of the code that calls a function of another file. Known for x86 and for ARM of
+    // 64 bits.
+    pub plt := (&self, name: str) -> Result(u64, source.Error) {
+        self.import(&self.imports.plt, name, "PLT entry")
+    }
+    import := (
+        &self
+        all: &List(symbols.Import)
+        name: str
+        what: str
+    ) -> Result(u64, source.Error) {
+        all.find((one) { one.name == name }) is {
+            Some(i) => Ok(all[i].address +% self.base)
+            None => Err(missing(what, name, &all.map((one) { one.name })))
+        }
+    }
+    // The address of a section.
+    pub section := (&self, name: str) -> Result(u64, source.Error) {
+        all := &self.layout.sections
+        all.find((one) { one.name == name }) is {
+            Some(i) => Ok(all[i].address +% self.base)
+            None => Err(missing("section", name, &all.map((one) { one.name })))
+        }
+    }
+
+    // The first address at which these bytes are loaded. With `code` only where they can be
+    // executed.
+    pub find := (&self, what: &part.Part, code: bool = False) -> Result(u64, source.Error) {
+        bytes := part.pack(what)
+        self.search(&bytes, code, 1).get(0).ok_or(source.NotFound(text.last(&bytes)))
+    }
+    // All of them.
+    pub find_all := (&self, what: &part.Part, code: bool = False) -> List(u64) {
+        self.search(&part.pack(what), code, int.max())
+    }
+    search := (&self, what: &str, code: bool, most: int) -> List(u64) {
+        mut out: List(u64) = []
+        what == "" => out
+        for one in &self.loaded() {
+            if code and not one.rights.execute { continue }
+            end := one.offset + one.size
+            mut from := one.offset
+            while out.len() < most and bytes.find(&self.src.bytes, what, from, end) is Some(at) {
+                out.push!(one.address +% u64(at - one.offset) +% self.base)
+                from = at + 1
+            }
+        }
+        out
+    }
+    // So many bytes from an address on, as the file has them. None where not all are loaded from
+    // it.
+    pub read := (&self, address: u64, count: int) -> Option(str) {
+        place := address -% self.base
+        for one in &self.loaded() {
+            far := place -% one.address
+            if count >= 0 and far <= u64(one.size) and u64(count) <= u64(one.size) - far {
+                at := one.offset + int(far)
+                return Some(str.from_slice(&self.src.bytes, at, at + count))
+            }
+        }
+        None
+    }
+    // What can be read by people in what is loaded: signs of ASCII, at least so many in a row.
+    pub strings := (&self, least: int = 4) -> List(Text) {
+        mut out: List(Text) = []
+        for one in &self.loaded() {
+            mut from := one.offset
+            for at in one.offset..=one.offset + one.size {
+                is_over := at == one.offset + one.size
+                if not is_over and text.is_shown(self.src.bytes[at]) { continue }
+                if at > from and at - from >= least {
+                    place := one.address +% u64(from - one.offset) +% self.base
+                    out.push!(Text(place, str.from_slice(&self.src.bytes, from, at)))
+                }
+                from = at + 1
+            }
+        }
+        out
+    }
+    // The segments that are loaded, as far as the file has them.
+    loaded := (&self) -> List(layout.Segment) {
+        len := self.src.bytes.len()
+        self.layout.segments.filter((one) {
+            one.kind == layout.load and one.offset <= len and one.size <= len - one.offset
+        })
+    }
+
+    // What the program was built with. Without a word about the stack, `nx` is false, as older
+    // systems take it.
+    pub protections := (&self) -> Protections {
+        all := &self.layout.segments
+        nx := all.any((one) { one.kind == layout.stack and not one.rights.execute })
+        // The tags `BIND_NOW`, `FLAGS` and `FLAGS_1`.
+        is_early := value(&self.dynamic, 24) is Some(_)
+            or has_flag(&self.dynamic, 30, 8)
+            or has_flag(&self.dynamic, 0x6FFF_FFFB, 1)
+        relro := {
+            not all.any((one) { one.kind == layout.relro }) => No
+            is_early => Full
+            Partial
+        }
+        guard := "__stack_chk_fail"
+        canary := self.symbols.any((one) { one.name == guard }) or self.imports.got.any((one) {
+            one.name == guard
+        })
+        Protections(nx, self.layout.moves, relro, canary)
+    }
+    pub str := (&self) -> str {
+        "an ELF file for {self.layout.cpu}, {self.bits()} bits, {self.protections()}"
+    }
+}
+missing := (what: str, name: str, all: &List(str)) -> source.Error {
+    source.Missing(what, name, name.nearest(all))
+}
+
+// What the file tells the loader, each a number that says what it is, and its value.
+tags := (src: &source.Source, of: &layout.Layout) -> Result(List((u64, u64)), source.Error) {
+    what := "what the loader reads"
+    Some(i) := of.segments.find((one) { one.kind == layout.dynamic }) else => return Ok([])
+    one := &of.segments[i]
+    step := src.step()
+    mut out: List((u64, u64)) = []
+    for at in &src.table(one.offset, one.size / (step * 2), step * 2, what)? {
+        pair := (src.wide_word(at, what)?, src.wide_word(at + step, what)?)
+        if pair == (0, 0) { break }
+        out.push!(pair)
+    }
+    Ok(out)
+}
+value := (all: &List((u64, u64)), tag: u64) -> Option(u64) {
+    for (one, value) in all { if one == tag { return Some(value) } }
+    None
+}
+has_flag := (all: &List((u64, u64)), tag: u64, flag: u64) -> bool {
+    value(all, tag) is Some(flags) and bits.and(flags, flag) != 0
+}

@@ -1,0 +1,136 @@
+use ctf
+use must
+use std.fs
+use std.lists
+use std.strings
+use std.testing
+
+// ELF files that a C compiler made, beside what binutils say of them.
+
+pub all := (dir: &fs.Dir) -> Result(int) {
+    mut count := 0
+    for entry in dir.list(".")? {
+        Some(name) := entry.name.strip_suffix(".elf") else => continue
+        bytes := dir.read(entry.name)?
+        elf := ctf.Elf.parse(bytes.copy()).context(entry.name)?
+        named(dir, name, &elf).context(entry.name)?
+        places(&elf).context(entry.name)?
+        protected(name, &elf).context(entry.name)?
+        broken(&bytes)
+        count += 1
+    }
+    must.hold("at least three files", count >= 3)?
+    plain := ctf.Elf.parse(dir.read("plain.elf")?)?
+    missing(&plain)?
+    Ok(count)
+}
+
+// Each line of a note is an address and a name.
+noted := (dir: &fs.Dir, file: str) -> Result(List((str, u64))) {
+    mut out: List((str, u64)) = []
+    for line in fs.read_str(dir, file)?.lines() {
+        Some((place, name)) := line.cut(" ") else => return Err("{file}: {line}")
+        out.push!((name.copy(), ctf.address(place)?))
+    }
+    Ok(out)
+}
+named := (dir: &fs.Dir, name: &str, elf: &ctf.Elf) -> Result {
+    for (one, place) in noted(dir, "{name}.symbols")? {
+        must.hold(
+            "{one} at {place}"
+            elf.symbols.any((it) {
+                it.name == one and it.address == place
+            })
+        )?
+    }
+    got := noted(dir, "{name}.got")?
+    must.hold("a GOT", got.len() > 0)?
+    must.same(
+        "the GOT"
+        &elf.imports.got.map((it) { (it.name, it.address) })
+        &got
+    )?
+    for (i, (one, place)) in got.enumerate() {
+        if got.find((it) { (other, _) := it.copy(), other == one }) == Some(i) {
+            must.same("the GOT of {one}", &elf.got(one)?, &place)?
+        }
+    }
+    plt := noted(dir, "{name}.plt")?
+    for (one, place) in plt { must.same("the PLT of {one}", &elf.plt(one)?, &place)? }
+    must.same("how large the PLT is", &elf.imports.plt.len(), &plt.len())
+}
+places := (elf: &ctf.Elf) -> Result {
+    mut moved := elf.copy()
+    moved.base = 0x10_0000
+    for one in elf.symbols.filter((it) { it.kind is Function and it.size >= 16 }) {
+        bytes := elf.read(one.address, 16).ok_or("{one.name} is not loaded")?
+        found := elf.find_all(bytes, code = True)
+        must.hold("{one.name} is found", found.has(&one.address))?
+        must.same(
+            "the same, moved"
+            &moved.find_all(bytes, code = True)
+            &found.map((at) {
+                at + 0x10_0000
+            })
+        )?
+        must.same("{one.name}, moved", &moved.read(one.address + 0x10_0000, 16), &Some(bytes))?
+    }
+    must.same("the start, moved", &moved.entry(), &(elf.entry() + 0x10_0000))?
+    must.hold(
+        "strings"
+        elf.strings().all((it) { elf.read(it.address, it.text.len()) == Some(it.text) })
+    )?
+    if elf.symbol("answer") is Ok(answer) {
+        must.hold("42 is found", elf.find_all(u32(42)).has(&answer))?
+        must.hold("and is no code", not elf.find_all(u32(42), code = True).has(&answer))?
+    }
+    must.same("nothing is loaded there", &elf.read(u64.max() - 3, 8), &None)
+}
+protected := (name: &str, elf: &ctf.Elf) -> Result {
+    wanted := name is {
+        "plain" => "NX, no PIE, partial RELRO, no canary"
+        "hard" => "NX, PIE, full RELRO, canary"
+        "soft" => "no NX, PIE, no RELRO, no canary"
+        // How a file without a program in it is protected says nothing.
+        _ => return Ok(())
+    }
+    must.same("how it is protected", &elf.protections().str(), &wanted)
+}
+missing := (elf: &ctf.Elf) -> Result {
+    must.same(
+        "a mistyped name"
+        &elf.symbol("wim").map_err((why) { why.str() })
+        &Err("no symbol `wim`, did you mean `win`?")
+    )?
+    must.same(
+        "no such string"
+        &elf.find("no such thing").map_err((why) { why.str() })
+        &Err("\"no such thing\" is nowhere in what is loaded")
+    )?
+    must.hold("the strings of the program", elf.strings().any((it) { it.text == "your name: " }))?
+    must.same("its string", &elf.read(elf.find("your name: ")?, 9), &Some("your name"))
+}
+// Whatever a file says, it is an error and no panic.
+broken := (bytes: &List(u8)) {
+    for i in 0..200 { tried(bytes.slice(0, bytes.len() * i / 200)) }
+    chance := testing.entropy(1)
+    for i in 0..3000 {
+        mut changed := bytes.copy()
+        drawn := chance.bytes(12)
+        // Most of them in the headers, and the others in the tables behind everything else.
+        for j in 0..1 + i % 3 {
+            far := int(drawn[j * 4]) * 256 + int(drawn[j * 4 + 1])
+            at := { i % 2 == 0 => far % 1024, changed.len() - 1 - far % 4096 }
+            changed[at] = { drawn[j * 4 + 2] < 100 => 0xFF, drawn[j * 4 + 3] }
+        }
+        tried(changed)
+    }
+}
+tried := (bytes: List(u8)) {
+    if ctf.Elf.parse(bytes) is Ok(elf) {
+        _ = elf.strings().len()
+        _ = elf.find_all("\xC3").len()
+        _ = elf.read(elf.entry(), 16)
+        _ = "{elf} {elf.sections().len()}"
+    }
+}

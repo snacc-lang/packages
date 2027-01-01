@@ -1,0 +1,96 @@
+use std.crypto.tls
+use std.io
+use std.net
+use std.numbers
+use std.process
+
+// What a tube runs over: a program, or a connection.
+
+// What came of one wait.
+pub Came := Piece(List(u8)) | Quiet | Ended
+
+// The far side of a tube. No wait takes longer than `timeout`, in nanoseconds.
+pub End := interface {
+    receive: (&self, most: int, timeout: int) -> Result(Came, io.Error)
+    send: (&self, bytes: &List(u8), timeout: int) -> Result((), io.Error)
+    // Says that nothing more is sent.
+    finish!: (&mut self) -> Result((), io.Error)
+    // Waits for the end of a program and gives its exit code. None for a connection.
+    status!: (&mut self) -> Result(Option(int), io.Error)
+}
+
+// A connection, as `net.Stream`, `tls.Stream` and `testing.Pipe` are.
+pub Stream := interface {
+    read: (&self, most: int) -> Result(List(u8), io.Error)
+    write: (&self, bytes: &List(u8)) -> Result((), io.Error)
+    shutdown: (&self) -> Result((), io.Error)
+    set_timeout: (&self, read: Option(int), write: Option(int)) -> Result((), io.Error)
+}
+pub Over(S: Stream) := (stream: S) {
+    pub receive := (&self, most: int, timeout: int) -> Result(Came, io.Error) {
+        self.within(timeout)?
+        came(self.stream.read(most))
+    }
+    pub send := (&self, bytes: &List(u8), timeout: int) -> Result((), io.Error) {
+        self.within(timeout)?
+        self.stream.write(bytes)
+    }
+    pub finish! := (&mut self) -> Result((), io.Error) { self.stream.shutdown() }
+    pub status! := (&mut self) -> Result(Option(int), io.Error) { Ok(None) }
+    // Both, since one that is left out would have none.
+    within := (&self, timeout: int) -> Result((), io.Error) {
+        most := numbers.max(timeout, 1)
+        self.stream.set_timeout(Some(most), Some(most))
+    }
+}
+// A service that crashed resets its connection, which is an end like any other.
+came := (got: Result(List(u8), io.Error)) -> Result(Came, io.Error) {
+    { got } is {
+        Ok(bytes) => Ok({ bytes.len() == 0 => Ended, Piece(bytes) })
+        Err(why) and why.kind == io.TimedOut => Ok(Quiet)
+        Err(why) and why.kind == io.Closed => Ok(Ended)
+        Err(why) => Err(why)
+    }
+}
+
+// What `start`, `terminal`, `connect` and `secure` talk with.
+pub Link :=
+        Piped(process.Stream) |
+        Terminal(process.Stream) |
+        Plain(Over(net.Stream)) |
+        Secure(Over(tls.Stream(net.Stream))) {
+    pub receive := (&self, most: int, timeout: int) -> Result(Came, io.Error) {
+        self is {
+            Piped(stream) | Terminal(stream) => {
+                not stream.ready(numbers.max(timeout, 0))? => Ok(Quiet)
+                came(stream.read(most))
+            }
+            Plain(over) => over.receive(most, timeout)
+            Secure(over) => over.receive(most, timeout)
+        }
+    }
+    pub send := (&self, bytes: &List(u8), timeout: int) -> Result((), io.Error) {
+        self is {
+            Piped(stream) | Terminal(stream) => stream.write(bytes)
+            Plain(over) => over.send(bytes, timeout)
+            Secure(over) => over.send(bytes, timeout)
+        }
+    }
+    pub finish! := (&mut self) -> Result((), io.Error) {
+        &mut self is {
+            Piped(stream) => { stream.close_stdin!(), Ok(()) }
+            // A terminal stays open, and this key ends its input.
+            Terminal(stream) => stream.write(&[end_of_input])
+            Plain(over) => over.finish!()
+            Secure(over) => over.finish!()
+        }
+    }
+    pub status! := (&mut self) -> Result(Option(int), io.Error) {
+        &mut self is {
+            Piped(stream) | Terminal(stream) => Ok(Some(stream.status!()?))
+            _ => Ok(None)
+        }
+    }
+}
+// Ctrl-D.
+end_of_input: u8 = 4

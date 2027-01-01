@@ -1,0 +1,129 @@
+use errors
+use pattern
+use std.encoding.binary
+use std.numbers
+use std.strings
+use std.testing
+
+// What a payload is made of.
+
+// A piece of a payload. An `int` is none: its width is not what anybody means by it, so an address
+// is a `u64` or a `u32`.
+pub Part := interface {
+    // Adds its bytes behind those that are there.
+    put: (&self, out: &mut List(u8), order: binary.Order) -> ()
+}
+
+str {
+    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push_str!(self) }
+}
+Piece := View(str)
+Piece {
+    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push_str!(self) }
+}
+u8 {
+    pub put := (&self, out: &mut List(u8), _order: binary.Order) { out.push!(self) }
+}
+u16 {
+    pub put := (&self, out: &mut List(u8), order: binary.Order) { binary.push(out, self, order) }
+}
+u32 {
+    pub put := (&self, out: &mut List(u8), order: binary.Order) { binary.push(out, self, order) }
+}
+u64 {
+    pub put := (&self, out: &mut List(u8), order: binary.Order) { binary.push(out, self, order) }
+}
+i8 {
+    pub put := (&self, out: &mut List(u8), order: binary.Order) { binary.push(out, self, order) }
+}
+i16 {
+    pub put := (&self, out: &mut List(u8), order: binary.Order) { binary.push(out, self, order) }
+}
+i32 {
+    pub put := (&self, out: &mut List(u8), order: binary.Order) { binary.push(out, self, order) }
+}
+List(T: Part) {
+    pub put := (&self, out: &mut List(u8), order: binary.Order) {
+        for one in self { one.put(out, order) }
+    }
+}
+
+// The next part begins at this offset of the payload. What is in between is filled with the
+// pattern of `cyclic`, so that a crash in there says where it was. Panics when more than that is
+// there already.
+pub At := (offset: int) {
+    pub put := (&self, out: &mut List(u8), _order: binary.Order) {
+        if out.len() > self.offset {
+            panic("the payload has {out.len()} bytes before the part at {self.offset}")
+        }
+        filling := pattern.cyclic(self.offset)
+        out.push_slice!(filling, out.len(), self.offset)
+    }
+}
+
+// The bytes of the parts, one behind the other.
+pub flat := (parts: &List(any Part), order: binary.Order = .Little) -> str {
+    mut out: List(u8) = []
+    for one in parts { one.put(&mut out, order) }
+    str.from(&out)
+}
+// The bytes of one part.
+pub bytes := (part: &Part, order: binary.Order = .Little) -> List(u8) {
+    mut out: List(u8) = []
+    part.put(&mut out, order)
+    out
+}
+// The bytes of one part, as a string that goes into another one.
+pub pack := (part: &Part, order: binary.Order = .Little) -> str { str.from(&bytes(part, order)) }
+// The integer in these bytes. Fewer than its type has are its low ones and the rest is 0, as what
+// is left of an address that was printed as a string. More of them, or none, are an error.
+pub unpack(T: Integer) := (text: &str, order: binary.Order = .Little) -> Result(T, errors.Error) {
+    size := pack_size(T.max())
+    text.len() == 0 or text.len() > size => Err(errors.Unread("1 to {size} bytes", text.copy()))
+    Ok(T.truncate(binary.read_uint(&text.bytes(), 0, text.len(), order)))
+}
+pack_size(T: Integer) := (one: T) -> int {
+    mut out: List(u8) = []
+    binary.push(&mut out, one)
+    out.len()
+}
+// The number in a text such as `0x7ffd10`, as `%p` prints it, with or without `0x` and with blanks
+// around it.
+pub address := (text: &str) -> Result(u64, errors.Error) {
+    digits := text.trim()
+    plain := digits.strip_prefix("0x").or(digits)
+    numbers.parse(plain, 16).ok_or(errors.Unread("a hexadecimal number", text.copy()))
+}
+
+test "parts one behind the other" {
+    flat([u8(1), u16(2), u32(3)]) == "\x01\x02\x00\x03\x00\x00\x00"
+    flat([u16(2), i32(-2)], .Big) == "\x00\x02\xFF\xFF\xFF\xFE"
+    flat([i8(-1), i16(-1), "ab", " c ".trim().copy(), [u8(1), u8(2)], [u16(3)]])
+        == "\xFF\xFF\xFFabc\x01\x02\x03\x00"
+    flat([]) == ""
+}
+test "a part at its place" {
+    flat([At(6), "XY", At(12), u8(0)]) == "aaaabaXYcaaa\x00"
+    flat([At(0), "X"]) == "X"
+    testing.panics(() { _ = flat(["abc", At(2)]) })
+        == Some("the payload has 3 bytes before the part at 2")
+}
+test "an integer and its bytes" {
+    pack(u64(0x401136)) == "\x36\x11\x40\x00\x00\x00\x00\x00"
+    pack(u32(1), .Big) == "\x00\x00\x00\x01"
+    leak: u64 = unpack("\x10\x20\xFD\xFF\xFF\x7F")?
+    leak == 0x7FFF_FFFD_2010
+    short: u16 = unpack("\x01\x02", .Big)?
+    short == 0x0102
+    low: i16 = unpack("\xFF\xFF")?
+    low == -1
+    long: Result(u32, errors.Error) = unpack("12345")
+    long is Err(why) and why.str() == "expected 1 to 4 bytes, found \"12345\""
+    none: Result(u64, errors.Error) = unpack("")
+    none is Err(_)
+}
+test "an address in a text" {
+    address("0x7ffd10") == Ok(0x7FFD10) and address(" 401136\n") == Ok(0x401136)
+    address("(nil)") is Err(why) and why.str() == "expected a hexadecimal number, found \"(nil)\""
+    address("0x") is Err(_) and address("") is Err(_)
+}

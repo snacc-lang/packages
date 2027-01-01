@@ -1,0 +1,100 @@
+use std.io
+use std.lists
+use std.process
+use std.sort
+use std.strings
+use std.time
+use tui
+
+// The same frames as `ratatui.rs`, 200 by 60: every cell changes, or one does. `run.sh` builds both
+// and gives the other's path, and this program runs each in a terminal of its own and counts what
+// it writes. With `child` it is the one that draws.
+
+main := (sys: System) -> Result((), io.Error) {
+    sys.args().get(0) is {
+        Some("child") => child(&sys)
+        Some(other) => {
+            me := sys.process.current()?
+            their := sys.process.program(other)?
+            for round in 1..4 {
+                measure(&sys, round, "tui", &me, &["child"])?
+                measure(&sys, round, "ratatui", &their, &[])?
+            }
+            Ok(())
+        }
+        None => Err(io.Error("give the program of ratatui", io.NotFound))
+    }
+}
+
+// Runs one of the two and says its bytes and its times.
+measure := (
+    sys: &System
+    round: int
+    who: &str
+    program: &process.Program
+    args: &List(str)
+) -> Result((), io.Error) {
+    screen := program.terminal(args, (200, 60))?
+    mut said: List(u8) = []
+    while {
+        piece := screen.read(65536)?
+        if piece.len() == 0 { break }
+        said.extend!(&piece)
+    }
+    mut rest := str.from(&said)
+    for what in ["full", "cell"] {
+        (_, from) := rest.cut("\x1B]0;from\x07").expect("where {what} begins")
+        (frames, after) := from.cut("\x1B]0;{what}\x07").expect("where {what} ends")
+        sys.stdout.print("{round} {who} {what} bytes {frames.len() / counted}")
+        rest = after.copy()
+    }
+    for line in rest.lines() {
+        if line.cut("times ") is Some((_, times)) { sys.stdout.print("{round} {who} {times}") }
+    }
+    Ok(())
+}
+
+// So many frames are measured, after some that warm it up.
+warm := 10
+counted := 300
+
+// Every row a letter further than the one above, in one of six colors.
+fill := (frame: &mut tui.Frame, turn: int) {
+    for y in 0..frame.height {
+        mut line: List(u8) = []
+        for x in 0..frame.width { line.push!(u8.truncate('a' + ((x + y + turn) % 26))) }
+        _ = frame.write!(0, y, &str.from(&line), tui.Style(fg = .Index(u8(1 + y % 6))))
+    }
+}
+
+child := (sys: &System) -> Result((), io.Error) {
+    mut said: List(str) = []
+    {
+        mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock)?
+        for (what, is_whole) in [("full", True), ("cell", False)] {
+            mut drawn: List(int) = []
+            mut shown: List(int) = []
+            for turn in 0..warm + counted {
+                if turn == warm { sys.stdout.write(&"\x1B]0;from\x07".bytes())? }
+                began := sys.clock.steady()
+                mut frame := screen.frame()
+                fill(&mut frame, { is_whole => turn, 0 })
+                if not is_whole { _ = frame.write!(100, 30, { turn % 2 == 0 => "X", "Y" }) }
+                middle := sys.clock.steady()
+                screen.show!(frame)?
+                ended := sys.clock.steady()
+                if turn >= warm {
+                    drawn.push!(middle - began)
+                    shown.push!(ended - middle)
+                }
+            }
+            drawn.sort!()
+            shown.sort!()
+            half := counted / 2
+            said.push!("times {what} draw {drawn[half] / 1000} us show {shown[half] / 1000} us")
+            sys.stdout.write(&"\x1B]0;{what}\x07".bytes())?
+        }
+    }
+    sys.stdout.print(said.join("\n"))
+    Ok(())
+}

@@ -1,0 +1,72 @@
+use part
+use std.lists
+use std.numbers
+use std.strings
+use std.testing
+
+// A pattern in which each few bytes stand only once, so that what a crash shows of it says where
+// in the payload it was. It is the sequence of de Bruijn that pwntools and `cyclic` of pwndbg make.
+
+letters := "abcdefghijklmnopqrstuvwxyz"
+// Whoever needs to find a piece looks no further than this: a payload is shorter.
+farthest := 1024 * 1024
+
+// The first `count` bytes of the pattern, in which each `size` bytes stand once. Panics when there
+// are not so many: 26 letters make 456_976 for a `size` of 4. With 8, as in the registers of 64
+// bits, they never end.
+pub cyclic := (count: int, size: int = 4, letters: &str = letters) -> str {
+    out := made(count, size, letters)
+    if out.len() < count {
+        panic("only {out.len()} bytes have no {size} twice, and {count} are asked for")
+    }
+    str.from(&out)
+}
+// Where this piece of the pattern stands, such as the `u64` or `u32` that an address became, or the
+// string itself. None when it is no piece of the first MiB, or shorter than `size`.
+pub cyclic_find := (piece: &part.Part, size: int = 4, letters: &str = letters) -> Option(int) {
+    what := part.pack(piece)
+    what.len() < size => None
+    str.from(&made(farthest, size, letters)).find(what)
+}
+
+// The words of Lyndon in their order, of which those whose length divides `size` make the
+// sequence: Duval's algorithm, without a stack.
+made := (count: int, size: int, letters: &str) -> List(u8) {
+    if size < 1 or letters.len() < 2 {
+        panic("a pattern takes a size from 1 and two letters, not {size} and {letters.len()}")
+    }
+    mut out: List(u8) = []
+    mut word := [0]
+    while out.len() < count {
+        if size % word.len() == 0 {
+            for one in numbers_of(&word, count - out.len()) { out.push!(letters[one]) }
+        }
+        period := word.len()
+        for i in period..size { word.push!(word[i - period]) }
+        while word.len() > 0 and word[word.len() - 1] == letters.len() - 1 { _ = word.pop!() }
+        if word.len() == 0 { break }
+        word[word.len() - 1] += 1
+    }
+    out
+}
+numbers_of := (word: &List(int), most: int) -> List(int) {
+    word.slice(0, numbers.min(most, word.len()))
+}
+
+test "the pattern of pwntools" {
+    cyclic(20) == "aaaabaaacaaadaaaeaaa"
+    cyclic(20, 8) == "aaaaaaaabaaaaaaacaaa"
+    cyclic(8, 3) == "aaabaaca"
+    cyclic(8, 3, "01") == "00010111"
+    cyclic(0) == ""
+    testing.panics(() { _ = cyclic(9, 3, "01") })
+        == Some("only 8 bytes have no 3 twice, and 9 are asked for")
+}
+test "each piece stands where it was" {
+    whole := cyclic(4000)
+    for at in [0, 1, 71, 72, 3000] { cyclic_find(whole.slice(at, at + 4)) == Some(at) }
+    cyclic_find(u32(0x6161_6162)) == Some(4) and cyclic_find(u64(0x6161_6163_6161_6162)) == Some(4)
+    cyclic_find(cyclic(300, 8).slice(200, 208), 8) == Some(200)
+    cyclic_find("aa") == None and cyclic_find("ABCD") == None
+    cyclic(456_976).len() == 456_976
+}

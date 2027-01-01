@@ -1,0 +1,129 @@
+use elf.source
+use std.encoding.binary
+use std.lists
+use std.ranges
+
+// The header of an ELF file, and its two tables: segments, which are loaded, and sections, which
+// tools read.
+
+// The processor that the file is for. `Other` has the number of the format.
+pub Cpu := I386 | Amd64 | Arm | Aarch64 | Riscv | Other(int) {
+    from := (number: int) -> Cpu {
+        number is {
+            3 => I386
+            40 => Arm
+            62 => Amd64
+            183 => Aarch64
+            243 => Riscv
+            _ => Other(number)
+        }
+    }
+}
+// What may be done with the bytes of a segment or a section.
+pub Rights := (write: bool, execute: bool)
+// A piece that the system loads. `size` is how much of it is in the file.
+pub Segment := (kind: int, offset: int, address: u64, size: int, rights: Rights)
+// A piece that tools know by a name. `size` is how much of it is in memory, and for `.bss` none of
+// that is in the file.
+pub Section := (
+    name: str
+    address: u64
+    offset: int
+    size: int
+    rights: Rights
+    priv kind: int
+    priv link: int
+    priv entry: int
+) {
+    pub(elf) code := (&self) -> int { self.kind }
+    // The number of the section that this one needs, such as the one with its names.
+    pub(elf) linked := (&self) -> int { self.link }
+    // How many bytes an entry of it has.
+    pub(elf) stride := (&self) -> int { self.entry }
+}
+// What kinds there are.
+pub load := 1
+pub dynamic := 2
+pub stack := 0x6474_E551
+pub relro := 0x6474_E552
+pub symbol_table := 2
+pub relocations_with := 4
+pub nothing := 8
+pub relocations := 9
+pub dynamic_symbols := 11
+
+pub Layout := (
+    cpu: Cpu
+    // Whether it is loaded wherever there is room.
+    moves: bool
+    entry: u64
+    segments: List(Segment)
+    sections: List(Section)
+)
+
+// Begins the reading: 64 or 32 bits, and the order of the bytes.
+pub open := (bytes: List(u8)) -> Result(source.Source, source.Error) {
+    bytes.len() < 16 or bytes.slice(0, 4) != [0x7F, 'E', 'L', 'F'] => Err(source.NotElf)
+    wide := bytes[4] is { 1 => False, 2 => True, _ => return Err(source.NotElf) }
+    order := bytes[5] is { 1 => binary.Little, 2 => binary.Big, _ => return Err(source.NotElf) }
+    Ok(source.Source(bytes, wide, order))
+}
+pub read := (src: &source.Source) -> Result(Layout, source.Error) {
+    header := "the header"
+    small := (wide: int, narrow: int) -> Result(int, source.Error) {
+        src.count(src.place(wide, narrow), 2, header)
+    }
+    machine := src.count(18, 2, header)?
+    shared := 3
+    moves := src.count(16, 2, header)? == shared
+    entry := src.wide_word(24, header)?
+    programs := src.count(src.place(32, 28), src.step(), header)?
+    mut segments: List(Segment) = []
+    for at in &src.table(programs, small(56, 44)?, small(54, 42)?, "the table of segments")? {
+        segments.push!(segment(src, at)?)
+    }
+    Ok(Layout(Cpu.from(machine), moves, entry, segments, sections(src)?))
+}
+segment := (src: &source.Source, at: int) -> Result(Segment, source.Error) {
+    what := "a segment"
+    flags := src.count(at + src.place(4, 24), 4, what)?
+    Ok(Segment(
+        src.count(at, 4, what)?
+        src.count(at + src.place(8, 4), src.step(), what)?
+        src.wide_word(at + src.place(16, 8), what)?
+        src.count(at + src.place(32, 16), src.step(), what)?
+        Rights(bits.and(flags, 2) != 0, bits.and(flags, 1) != 0)
+    ))
+}
+sections := (src: &source.Source) -> Result(List(Section), source.Error) {
+    header := "the header"
+    from := src.count(src.place(40, 32), src.step(), header)?
+    // A file can do without.
+    from == 0 => Ok([])
+    what := "the table of sections"
+    step := src.count(src.place(58, 46), 2, header)?
+    mut count := src.count(src.place(60, 48), 2, header)?
+    mut names := src.count(src.place(62, 50), 2, header)?
+    // What does not fit into the header stands in the first section.
+    if count == 0 { count = src.count(from + src.place(32, 20), src.step(), what)? }
+    if names == 0xFFFF { names = src.count(from + src.place(40, 24), 4, what)? }
+    places := src.table(from, count, step, what)?
+    Some(own) := places.get(names) else => return Ok([])
+    texts := src.count(own + src.place(24, 16), src.step(), what)?
+    mut out: List(Section) = []
+    for at in &places {
+        flags := src.count(at + 8, src.step(), what)?
+        name := texts + src.count(at, 4, what)?
+        out.push!(Section(
+            src.text(name, "the name of a section")?
+            src.wide_word(at + src.place(16, 12), what)?
+            src.count(at + src.place(24, 16), src.step(), what)?
+            src.count(at + src.place(32, 20), src.step(), what)?
+            Rights(bits.and(flags, 1) != 0, bits.and(flags, 4) != 0)
+            src.count(at + 4, 4, what)?
+            src.count(at + src.place(40, 24), 4, what)?
+            src.count(at + src.place(56, 36), src.step(), what)?
+        ))
+    }
+    Ok(out)
+}

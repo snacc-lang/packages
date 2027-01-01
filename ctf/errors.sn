@@ -1,0 +1,61 @@
+use std.crypto.tls
+use std.io
+use std.time
+use text
+
+// What goes wrong while a program or a connection is talked with.
+
+// What a call waited for.
+pub Wanted := Mark(str) | Pattern | Bytes(int) | Anything | End {
+    pub str := (&self) -> str {
+        self is {
+            Mark(mark) => "{text.quoted(mark)}"
+            Pattern => "a match of the pattern"
+            Bytes(1) => "a byte"
+            Bytes(count) => "{count} bytes"
+            Anything => "anything"
+            End => "the end"
+        }
+    }
+}
+
+// TimedOut: nothing came for so many nanoseconds. Ended: the other side has ended or closed.
+// TooMuch: so many bytes came without what was waited for. `got` is what came so far, and all of it
+// stays in the tube for the next call. Unread: a text that is not what was expected.
+pub Error :=
+        TimedOut(wanted: Wanted, after: int, got: str) |
+        Ended(wanted: Wanted, got: str) |
+        TooMuch(wanted: Wanted, most: int, got: str) |
+        Io(io.Error) |
+        Tls(tls.Error) |
+        Unread(wanted: str, got: str) {
+    pub str := (&self) -> str {
+        self is {
+            TimedOut(wanted, after, got) => "waited {lasted(after)} for {wanted}, {so_far(got)}"
+            Ended(wanted, got) => "it ended before {wanted}, {so_far(got)}"
+            TooMuch(wanted, most, got) =>
+                "{most} bytes came without {wanted}, the last of them {text.last(got)}"
+            Io(why) => "{why}"
+            Tls(why) => "{why}"
+            Unread(wanted, got) => "expected {wanted}, found {text.last(got)}"
+        }
+    }
+}
+so_far := (got: &str) -> str {
+    got == "" => "and nothing came"
+    "and this came: {text.last(got)}"
+}
+lasted := (nanoseconds: int) -> str {
+    for (unit, name) in [(time.second, "s"), (time.millisecond, "ms")] {
+        if nanoseconds % unit == 0 { return "{nanoseconds / unit} {name}" }
+    }
+    "{nanoseconds} ns"
+}
+
+test "what is said" {
+    TimedOut(Mark("> "), 2 * time.second, "hello\n").str()
+        == "waited 2 s for \"> \", and this came: \"hello\\n\""
+    TimedOut(Bytes(8), time.millisecond, "").str() == "waited 1 ms for 8 bytes, and nothing came"
+    Ended(Pattern, "").str() == "it ended before a match of the pattern, and nothing came"
+    TooMuch(End, 3, "abc").str() == "3 bytes came without the end, the last of them \"abc\""
+}

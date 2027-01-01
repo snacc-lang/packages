@@ -1,0 +1,104 @@
+use part
+use std.encoding.hex
+use std.lists
+use std.numbers
+use std.strings
+use std.testing
+use text
+
+// Bytes side by side as hexadecimal numbers and as signs, and what one key makes of them.
+
+row := 16
+
+// Sixteen bytes on each line, behind the address of the first, which is `from` for the first of
+// all. Lines that repeat the one above are one `*`.
+pub hexdump := (data: &part.Part, from: u64 = 0) -> str {
+    src := part.bytes(data)
+    mut out: List(str) = []
+    mut before: List(u8) = []
+    mut is_repeated := False
+    for at in starts(src.len()) {
+        here := src.slice(at, numbers.min(at + row, src.len()))
+        if here == before and at + row < src.len() {
+            if not is_repeated { out.push!("*") }
+            is_repeated = True
+            continue
+        }
+        is_repeated = False
+        out.push!(line(from + u64(at), &here.map((c) { Some(c.copy()) })))
+        before = here
+    }
+    out.join("\n")
+}
+// What differs: lines of `one` that are the same in `other` begin with a blank, and where they
+// differ the one with `-` stands above that of `other` with `+`, which has only the bytes that are
+// not the same. Empty when nothing differs.
+pub hexdiff := (one: &part.Part, other: &part.Part, from: u64 = 0) -> str {
+    (left, right) := (part.bytes(one), part.bytes(other))
+    left == right => ""
+    mut out: List(str) = []
+    for at in starts(numbers.max(left.len(), right.len())) {
+        first := List.generate(row, (i) { left.get(at + i) })
+        second := List.generate(row, (i) { right.get(at + i) })
+        place := from + u64(at)
+        if first == second {
+            out.push!("  {line(place, &first)}")
+            continue
+        }
+        if first.any((c) { c is Some(_) }) { out.push!("- {line(place, &first)}") }
+        changed := List.generate(row, (i) { { second[i] == first[i] => None, second[i].copy() } })
+        if changed.any((c) { c is Some(_) }) { out.push!("+ {line(place, &changed)}") }
+    }
+    out.join("\n")
+}
+starts := (len: int) -> List(int) {
+    List.generate(numbers.div_ceil(len, row), (i) { i * row })
+}
+line := (place: u64, cells: &List(Option(u8))) -> str {
+    mut digits := ""
+    mut signs := ""
+    for (i, one) in cells.enumerate() {
+        (shown, sign) := one is {
+            Some(c) => (hex.print(&[c]), { text.is_shown(c) => str.from(&[c]), "." })
+            None => ("  ", " ")
+        }
+        digits = "{digits}{ i > 0 and i % 8 == 0 => "  ", " " }{shown}"
+        signs = "{signs}{sign}"
+    }
+    "{numbers.print(place, 16).pad_start(8, "0")} {digits.pad_end(row * 3 + 1)}  |{signs}|"
+}
+
+// Each byte with that of the key under it, which begins again at its end. An empty key panics.
+pub xor := (data: &part.Part, key: &part.Part) -> str {
+    (left, right) := (part.bytes(data), part.bytes(key))
+    if right.len() == 0 { panic("the key of xor is empty") }
+    mut out := left
+    for i in 0..out.len() { out[i] = bits.xor(out[i], right[i % right.len()]) }
+    str.from(&out)
+}
+
+test "sixteen on each line" {
+    hexdump("") == ""
+    hexdump("hello\n") == "00000000  68 65 6c 6c 6f 0a                                 |hello.|"
+    hexdump("{"A".repeat(56)}é", 0x1000).lines() == [
+        "00001000  41 41 41 41 41 41 41 41  41 41 41 41 41 41 41 41  |AAAAAAAAAAAAAAAA|"
+        "*"
+        "00001030  41 41 41 41 41 41 41 41  c3 a9                    |AAAAAAAA..|"
+    ]
+    hexdump(u64(0x401136)).starts_with("00000000  36 11 40 00")
+}
+test "only what differs" {
+    hexdiff("same", "same") == ""
+    hexdiff("{"A".repeat(16)}abc", "{"A".repeat(16)}aXcd").lines() == [
+        "  00000000  41 41 41 41 41 41 41 41  41 41 41 41 41 41 41 41  |AAAAAAAAAAAAAAAA|"
+        "- 00000010  61 62 63                                          |abc             |"
+        "+ 00000010     58    64                                       | X d            |"
+    ]
+    hexdiff("a", "").starts_with("- ")
+}
+test "a key that repeats" {
+    xor("abcd", "\x01\x02") == "``bf"
+    xor(xor("a secret", "key"), "key") == "a secret"
+    xor("ab", u8(0x20)) == "AB"
+    testing.panics(() { _ = xor("a", "") }) == Some("the key of xor is empty")
+}

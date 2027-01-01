@@ -1,0 +1,342 @@
+use errors.(Error, Wanted)
+use link
+use log
+use part
+use std.bytes
+use std.crypto.tls
+use std.io
+use std.lists
+use std.net
+use std.numbers
+use std.process
+use std.random
+use std.regex
+use std.strings
+use std.tasks
+use std.time
+
+// One way to talk with a program and with a connection.
+
+// How a tube behaves. `timeout` is how many nanoseconds the other side may say nothing while a call
+// waits, `most` how many bytes may come before what it waits for, and `newline` the end of a line.
+pub Options := (
+    timeout: int = 10 * time.second
+    newline: str = "\n"
+    most: int = 64 * 1024 * 1024
+    log: Option(log.Log) = None
+)
+
+// A way to talk with something, which keeps what came and was not asked for yet. An error takes
+// nothing out of it. When it is dropped the connection is closed, and the program is ended.
+pub Tube(S: link.End = link.Link) := (
+    priv far: S
+    // What came, of which all before `at` was given away.
+    priv came: List(u8)
+    priv at: int
+    priv is_over: bool
+    // These can be changed at any time.
+    options: Options
+) {
+    // What comes before this mark. The mark itself is taken too, and not given.
+    pub until! := (
+        &mut self
+        mark: &str
+        timeout: Option(int) = None
+    ) -> Result(str, Error) {
+        mut from := 0
+        while {
+            if bytes.find(&self.came, mark, self.at + from) is Some(place) {
+                out := self.take!(place - self.at)
+                self.at += mark.len()
+                return Ok(out)
+            }
+            // The mark can have begun already.
+            from = numbers.max(self.waiting() - mark.len() + 1, 0)
+            self.wait!(Mark(mark.copy()), &timeout)?
+        }
+    }
+    // The next line, without its end. With the usual `newline` a `\r` in front of it goes too.
+    pub line! := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
+        newline := self.options.newline
+        out := self.until!(newline, timeout)?
+        newline == "\n" => Ok(out.strip_suffix("\r").or(out))
+        Ok(out)
+    }
+    // Exactly so many bytes.
+    pub exact! := (&mut self, count: int, timeout: Option(int) = None) -> Result(str, Error) {
+        if count < 0 { panic("{count} bytes are asked for") }
+        while self.waiting() < count { self.wait!(Bytes(count), &timeout)? }
+        Ok(self.take!(count))
+    }
+    // What is there, or the next that comes, however much it is.
+    pub read! := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
+        if self.waiting() == 0 { self.wait!(Anything, &timeout)? }
+        Ok(self.take!(self.waiting()))
+    }
+    // All that comes until the other side ends.
+    pub rest! := (&mut self, timeout: Option(int) = None) -> Result(str, Error) {
+        while not self.is_over {
+            self.wait!(End, &timeout) is {
+                Err(Ended(..)) => break
+                other => other?
+            }
+        }
+        Ok(self.take!(self.waiting()))
+    }
+    // All that comes until nothing came for so many nanoseconds, or the other side ended.
+    pub drain! := (&mut self, silence: int = 50 * time.millisecond) -> Result(str, Error) {
+        while {
+            self.wait!(Anything, &Some(silence)) is {
+                Err(Ended(..) | TimedOut(..)) => break
+                other => other?
+            }
+        }
+        Ok(self.take!(self.waiting()))
+    }
+    // What comes up to the first byte with which the pattern is found, however the bytes came. So
+    // `\d+` is one digit, and `(\d+)\n` is a number.
+    pub find! := (
+        &mut self
+        pattern: &regex.Regex
+        timeout: Option(int) = None
+    ) -> Result(Found, Error) {
+        mut tried := 0
+        while {
+            src := str.from_slice(&self.came, self.at, self.came.len())
+            if pattern.is_match(src) {
+                // It is found with the first `high` bytes and not with the first `tried`.
+                mut low := tried
+                mut high := src.len()
+                while low < high {
+                    middle := low + (high - low) / 2
+                    if pattern.is_match(src.slice(0, middle)) {
+                        high = middle
+                    } else {
+                        low = middle + 1
+                    }
+                }
+                whole := src.slice(0, high)
+                out := Found.of(pattern, &whole).expect("it was found in these bytes")
+                self.at += high
+                return Ok(out)
+            }
+            tried = src.len()
+            self.wait!(Pattern, &timeout)?
+        }
+    }
+
+    // Sends this, after the other side said `after`. What came up to there is gone: ask with
+    // `until!` to have it.
+    pub send! := (
+        &mut self
+        data: &part.Part
+        after: str = ""
+        timeout: Option(int) = None
+    ) -> Result((), Error) {
+        self.put!(part.bytes(data), after, timeout)
+    }
+    // The same with the end of a line behind it.
+    pub send_line! := (
+        &mut self
+        data: &part.Part
+        after: str = ""
+        timeout: Option(int) = None
+    ) -> Result((), Error) {
+        mut all := part.bytes(data)
+        all.push_str!(self.options.newline)
+        self.put!(all, after, timeout)
+    }
+    put! := (
+        &mut self
+        all: List(u8)
+        after: str
+        timeout: Option(int)
+    ) -> Result((), Error) {
+        _ = self.until!(after, timeout.copy())?
+        if self.options.log is Some(log) { log.sent(&all) }
+        self.far.send(&all, timeout.or(self.options.timeout)).map_err(Io)
+    }
+    // Says that nothing more is sent: the input of a program ends, and a connection is half closed.
+    pub finish! := (&mut self) -> Result((), Error) { self.far.finish!().map_err(Io) }
+
+    // What came and was not asked for yet. Waits for nothing.
+    pub held := (&self) -> str { str.from_slice(&self.came, self.at, self.came.len()) }
+    // Ends the input of the program, waits until it ends, and gives its exit code: 128 and the
+    // signal where one ended it, so 139 is a segmentation fault. What it still says can be read
+    // after that. None for a connection.
+    pub status! := (&mut self, timeout: Option(int) = None) -> Result(Option(int), Error) {
+        // One that has ended already takes no end of its input, and its code is there all the same.
+        if not self.is_over { _ = self.finish!() }
+        while not self.is_over {
+            self.wait!(End, &timeout) is {
+                Err(Ended(..)) => break
+                other => other?
+            }
+        }
+        self.far.status!().map_err(Io)
+    }
+
+    // Hands over to whoever sits at the terminal: what is typed is sent, and what comes is shown,
+    // until the other side ends. When the input ends, by Ctrl-D or since it was a file, the other
+    // side is told, and what still comes is shown until it ends or says nothing for the timeout.
+    pub interactive! := (
+        &mut self
+        input: &io.Reader
+        output: &io.Writer
+        tasks: &tasks.Tasks
+    ) -> Result((), Error) {
+        output.write(&self.held().bytes()).map_err(Io)?
+        self.at = self.came.len()
+        self.is_over => Ok(())
+        far := &self.far
+        timeout := self.options.timeout
+        mut is_ended := False
+        for done in tasks.together(&[Typing, Showing], (side) {
+            side is {
+                Typing => typed(input, far, timeout)
+                Showing => shown(far, output)
+            }
+        }).map_err(Io)? {
+            is_ended = done? is Showing
+            break
+        }
+        if is_ended {
+            self.is_over = True
+            return Ok(())
+        }
+        self.finish!()?
+        while {
+            self.read!() is {
+                Ok(piece) => output.write(&piece.bytes()).map_err(Io)?
+                Err(Ended(..) | TimedOut(..)) => return Ok(())
+                Err(why) => return Err(why)
+            }
+        }
+    }
+
+    // How many bytes are there.
+    waiting := (&self) -> int { self.came.len() - self.at }
+    take! := (&mut self, count: int) -> str {
+        out := str.from_slice(&self.came, self.at, self.at + count)
+        self.at += count
+        out
+    }
+    // Waits for more, and says what of it is there when nothing comes.
+    wait! := (&mut self, wanted: Wanted, timeout: &Option(int)) -> Result((), Error) {
+        self.is_over => Err(Ended(wanted, self.held()))
+        self.waiting() >= self.options.most => Err(TooMuch(wanted, self.waiting(), self.held()))
+        // What was given away makes room, and not at each call, which would move the rest again.
+        if self.at > self.waiting() {
+            self.came = self.came.slice(self.at, self.came.len())
+            self.at = 0
+        }
+        most := timeout.copy().or(self.options.timeout)
+        self.far.receive(chunk, most).map_err(Io)? is {
+            Piece(bytes) => {
+                if self.options.log is Some(log) { log.came(&bytes) }
+                self.came.extend!(&bytes)
+                Ok(())
+            }
+            Quiet => Err(TimedOut(wanted, most, self.held()))
+            Ended => {
+                self.is_over = True
+                Err(Ended(wanted, self.held()))
+            }
+        }
+    }
+}
+chunk := 64 * 1024
+
+Side := Typing | Showing
+// Sends what is typed until the input ends, or nobody is there to take it.
+typed(S: link.End) := (from: &io.Reader, far: &S, timeout: int) -> Result(Side, Error) {
+    while {
+        piece := from.read(chunk).map_err(Io)?
+        piece.len() == 0 => return Ok(Typing)
+        far.send(&piece, timeout) is {
+            Ok(_) => ()
+            // The other side has ended, which the one that shows notices.
+            Err(why) and why.kind == io.Closed => return Ok(Typing)
+            Err(why) => return Err(Io(why))
+        }
+    }
+}
+// Shows what comes until the end.
+shown(S: link.End) := (far: &S, to: &io.Writer) -> Result(Side, Error) {
+    while {
+        far.receive(chunk, time.minute).map_err(Io)? is {
+            Piece(bytes) => to.write(&bytes).map_err(Io)?
+            Quiet => ()
+            Ended => return Ok(Showing)
+        }
+    }
+}
+
+// What `find!` gives: what came before the match, and the groups of the match, of which 0 is all
+// of it.
+pub Found := (before: str, groups: List(Option(str)), names: List(Option(str))) {
+    of := (pattern: &regex.Regex, src: &str) -> Option(Found) {
+        all := pattern.captures(src)?
+        place := all.span(0)?
+        mut groups: List(Option(str)) = []
+        mut names: List(Option(str)) = []
+        for i in 0..pattern.groups() {
+            groups.push!(all.get(i))
+            names.push!(pattern.name(i))
+        }
+        Some(Found(src.slice(0, place.start), groups, names))
+    }
+    // What a group matched, by its number. None where it took no part, or there is no such group.
+    pub get := (&self, number: int) -> Option(str) {
+        self.groups.get(number) is { Some(one) => one, None => None }
+    }
+    // The same by its name.
+    pub named := (&self, name: str) -> Option(str) {
+        for (i, one) in self.names.enumerate() { if one == Some(name) { return self.get(i) } }
+        None
+    }
+}
+
+new(S: link.End) := (far: S, options: Options) -> Tube(S) { Tube(far, [], 0, False, options) }
+
+// What `start` gives a program: its errors come with the rest of what it says.
+pub merged := process.Options(merged = True)
+// Starts a program and talks with its input and output. Most programs hold back what they print
+// until they ask for input or 4 KiB are together, unless they are at a `terminal`.
+pub start := (
+    program: &process.Program
+    args: &List(str) = &[]
+    options: Options = Options()
+    how: process.Options = merged.copy()
+) -> Result(Tube, Error) {
+    Ok(new(link.Link.Piped(program.stream(args, how).map_err(Io)?), options))
+}
+// The same at a terminal of this size. It shows what is sent to it again, ends each line with
+// `\r\n`, and takes some bytes as keys: 3 is Ctrl-C and 4 the end of the input.
+pub terminal := (
+    program: &process.Program
+    args: &List(str) = &[]
+    size: (width: int, height: int) = (80, 24)
+    options: Options = Options()
+    how: process.Options = merged.copy()
+) -> Result(Tube, Error) {
+    Ok(new(link.Link.Terminal(program.terminal(args, size, how).map_err(Io)?), options))
+}
+// Talks with a service over TCP.
+pub connect := (host: &net.Host, options: Options = Options()) -> Result(Tube, Error) {
+    Ok(new(link.Link.Plain(link.Over(host.connect(options.timeout).map_err(Io)?)), options))
+}
+// The same over TLS. The certificate has to be for `name`, signed by one that `client` trusts.
+pub secure(R: random.Source, C: time.Clock) := (
+    client: &tls.Client(R, C)
+    host: &net.Host
+    name: &str
+    options: Options = Options()
+) -> Result(Tube, Error) {
+    stream := host.connect(options.timeout).map_err(Io)?
+    Ok(new(link.Link.Secure(link.Over(client.connect(stream, name).map_err(Tls)?)), options))
+}
+// Talks over a stream that the program brings, such as one that a listener accepted.
+pub over(S: link.Stream) := (stream: S, options: Options = Options()) -> Tube(link.Over(S)) {
+    new(link.Over(stream), options)
+}

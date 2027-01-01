@@ -1,0 +1,73 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.layout
+use std.numbers
+use std.strings
+
+// Text in an area, wrapped between words, aligned and scrolled.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+
+pub Align := Start | Center | End
+
+// A piece of a line with its look.
+pub Span := (text: str, style: Style = Style())
+
+pub Text := (
+    text: str
+    style: Style = Style()
+    align: Align = .Start
+    // Without it a long line is cut at the edge.
+    wrap: bool = True
+    // The first line that is shown.
+    top: int = 0
+) {
+    // Gives how many lines there are at this width, to scroll by.
+    pub draw := (&self, frame: &mut Frame, area: &Rect) -> int {
+        lines := self.lines(area.width)
+        from := numbers.clamp(self.top, 0, lines.len())
+        for y in 0..numbers.min(area.height, lines.len() - from) {
+            line := &lines[from + y]
+            free := numbers.max(area.width - layout.width(line), 0)
+            left := self.align is { Start => 0, Center => free / 2, End => free }
+            _ = frame.write!(area.x + left, area.y + y, line, self.style, area.width - left)
+        }
+        lines.len()
+    }
+    // The lines as they are at this width.
+    pub lines := (&self, width: int) -> List(str) {
+        // A tab would count as one cell here and as several in a terminal.
+        plain := self.text.replace("\r\n", "\n").replace("\t", "    ")
+        layout.wrap(&plain, { self.wrap => width, 0 })
+    }
+}
+
+// Writes pieces behind each other in one row of `area`.
+pub spans := (frame: &mut Frame, area: &Rect, row: int, all: &List(Span)) {
+    if row < 0 or row >= area.height { return }
+    mut used := 0
+    for one in all {
+        used += frame.write!(area.x + used, area.y + row, &one.text, one.style, area.width - used)
+    }
+}
+
+test "text is wrapped, aligned and scrolled" {
+    mut one := Frame.new(7, 3)
+    Text("one two three").draw(&mut one, &one.area()) == 2
+    one.str() == "one two\nthree\n"
+    mut two := Frame.new(7, 2)
+    _ = Text("ab\ncd\nef", align = .End, top = 1).draw(&mut two, &two.area())
+    two.str() == "     cd\n     ef"
+    mut cut := Frame.new(4, 1)
+    _ = Text("a long line", wrap = False, align = .Center).draw(&mut cut, &cut.area())
+    cut.str() == "a lo"
+}
+test "pieces follow each other and stop at the edge" {
+    mut one := Frame.new(5, 2)
+    spans(&mut one, &one.area(), 1, &[Span("ab"), Span("cdefg", Style(bold = True))])
+    one.str() == "\nabcde"
+    one.cell(2, 1).style.bold
+}

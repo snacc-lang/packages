@@ -1,0 +1,118 @@
+use elf.layout
+use elf.source
+use std.lists
+use std.maps
+use std.strings
+
+// Names and where they stand: symbols, and the words of the GOT.
+
+pub Kind := Function | Object | Other
+// A name of the file and its address, without the `base`.
+pub Symbol := (name: str, address: u64, size: u64, kind: Kind)
+// A function of another file, and the word or the code that leads to it.
+pub Import := (name: str, address: u64)
+
+// What the file defines. The names that it exports come last, and are mostly those of before.
+pub defined := (src: &source.Source, of: &layout.Layout) -> Result(List(Symbol), source.Error) {
+    mut out: List(Symbol) = []
+    mut seen: maps.Map((str, u64), ()) = maps.Map.new()
+    for wanted in [layout.symbol_table, layout.dynamic_symbols] {
+        for table in &of.sections {
+            if table.code() != wanted { continue }
+            names := texts(of, table)
+            for at in &entries(src, table, src.place(24, 16))? {
+                one := symbol(src, at, names)? is { Some(one) => one, None => continue }
+                if seen.has((one.name, one.address)) { continue }
+                seen.set!((one.name, one.address), ())
+                out.push!(one)
+            }
+        }
+    }
+    Ok(out)
+}
+what := "a symbol"
+// None for one that has no name or no address in this file.
+symbol := (
+    src: &source.Source
+    at: int
+    names: int
+) -> Result(Option(Symbol), source.Error) {
+    about := src.count(at + src.place(4, 12), 1, what)? % 16
+    kind := about is {
+        1 => Object
+        // Of these the second is a function that picks one.
+        2 | 10 => Function
+        0 => Kind.Other
+        // A section, a file, or a place in the memory of each thread.
+        _ => return Ok(None)
+    }
+    section := src.count(at + src.place(6, 14), 2, what)?
+    section == 0 => Ok(None)
+    full := name_of(src, at, names)?
+    // A linker writes `stdout@GLIBC_2.2.5` for what has a version.
+    name := full.cut("@") is { Some((name, _)) => name.copy(), None => full }
+    name == "" => Ok(None)
+    Ok(Some(Symbol(
+        name
+        src.wide_word(at + src.place(8, 4), what)?
+        src.wide_word(at + src.place(16, 8), what)?
+        kind
+    )))
+}
+name_of := (src: &source.Source, at: int, names: int) -> Result(str, source.Error) {
+    src.text(names + src.count(at, 4, what)?, "the name of a symbol")
+}
+// Where the names of a table begin.
+texts := (of: &layout.Layout, table: &layout.Section) -> int {
+    of.sections.get(table.linked()) is { Some(names) => names.offset, None => 0 }
+}
+entries := (
+    src: &source.Source
+    table: &layout.Section
+    usual: int
+) -> Result(List(int), source.Error) {
+    step := { table.stride() > 0 => table.stride(), usual }
+    src.table(table.offset, table.size / step, step, "the table `{table.name}`")
+}
+
+// The words that the loader fills with the addresses of other files. A function can have two: the
+// one that calls go through comes first, and the one of its address when that is taken behind it.
+pub got := (src: &source.Source, of: &layout.Layout) -> Result(List(Import), source.Error) {
+    (call, data) := filled(&of.cpu)
+    mut out: List(Import) = []
+    mut others: List(Import) = []
+    for table in &of.sections {
+        kind := table.code()
+        if kind != layout.relocations and kind != layout.relocations_with { continue }
+        Some(symbols) := of.sections.get(table.linked()) else => continue
+        if symbols.code() != layout.dynamic_symbols { continue }
+        names := texts(of, symbols)
+        with := { kind == layout.relocations_with => 1, 0 }
+        for at in &entries(src, table, src.step() * (2 + with))? {
+            about := src.wide_word(at + src.step(), "a relocation")?
+            shift := src.place(32, 8)
+            number := bits.shr(about, shift)
+            type := int(about -% bits.shl(number, shift))
+            is_call := call == Some(type)
+            if number == 0 or not (is_call or data.has(&type)) { continue }
+            place := symbols.offset + int(number) * src.place(24, 16)
+            name := name_of(src, place, names)?
+            if name == "" { continue }
+            one := Import(name, src.wide_word(at, "a relocation")?)
+            if is_call { out.push!(one) } else { others.push!(one) }
+        }
+    }
+    out.extend!(&others)
+    Ok(out)
+}
+// The numbers of the relocations that fill a word of the GOT, for each processor: for calls, and
+// for addresses.
+filled := (cpu: &layout.Cpu) -> (Option(int), List(int)) {
+    cpu is {
+        I386 | Amd64 => (Some(7), [6])
+        Arm => (Some(22), [21])
+        Aarch64 => (Some(1026), [1025])
+        Riscv => (Some(5), [1, 2])
+        Other(_) => (None, [])
+    }
+}

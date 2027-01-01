@@ -1,0 +1,84 @@
+use elf.layout
+use elf.source
+use elf.symbols
+use std.encoding.binary
+use std.lists
+use std.strings
+
+// The PLT: a few instructions for each function of another file, which jump to where its word of
+// the GOT points. Nothing in the file names them, so they are found by the word that they read.
+
+// `table` is where the processor finds the GOT, which code for 32 bits that moves counts from.
+pub find := (
+    src: &source.Source
+    of: &layout.Layout
+    got: &List(symbols.Import)
+    table: Option(u64)
+) -> List(symbols.Import) {
+    mut out: List(symbols.Import) = []
+    for section in &of.sections {
+        // `.plt`, `.plt.sec` and `.plt.got`.
+        if not section.name.starts_with(".plt") or not section.rights.execute { continue }
+        if section.offset + section.size > src.bytes.len() { continue }
+        found := of.cpu is {
+            Amd64 | I386 => intel(src, section, &table)
+            Aarch64 => arm(src, section)
+            _ => []
+        }
+        for (place, word) in &found {
+            if got.find((one) { one.address == word }) is Some(i) {
+                out.push!(symbols.Import(got[i].name, place))
+            }
+        }
+    }
+    out
+}
+
+// Each slot has a `jmp` through a word: at an address, or counted from the next instruction, or
+// from `ebx`, which has the address of the GOT. Gives where each slot is, and its word.
+intel := (
+    src: &source.Source
+    of: &layout.Section
+    table: &Option(u64)
+) -> List((u64, u64)) {
+    mut out: List((u64, u64)) = []
+    // Linkers say 4 for the slots of `.plt` in 32 bits, which have 16 bytes as all others.
+    step := { of.stride() >= 8 => of.stride(), 16 }
+    for i in 0..of.size / step {
+        for at in i * step..(i + 1) * step - 5 {
+            place := of.offset + at
+            if src.bytes[place] != 0xFF { continue }
+            far: i32 = binary.read(&src.bytes, place + 2)
+            distance := u64.truncate(far)
+            word := src.bytes[place + 1] is {
+                0x25 and src.wide => of.address +% u64(at + 6) +% distance
+                0x25 => bits.and(distance, 0xFFFF_FFFF)
+                0xA3 and table is Some(from) => bits.and(from +% distance, 0xFFFF_FFFF)
+                _ => continue
+            }
+            out.push!((of.address +% u64(i * step), word))
+            break
+        }
+    }
+    out
+}
+// `adrp x16, page` and `ldr x17, [x16, offset]`, where a `bti c` in front belongs to the slot.
+arm := (src: &source.Source, of: &layout.Section) -> List((u64, u64)) {
+    mut out: List((u64, u64)) = []
+    op := (i: int) -> u32 { binary.read(&src.bytes, of.offset + i * 4) }
+    for i in 0..of.size / 4 - 1 {
+        (page, load) := (op(i), op(i + 1))
+        if bits.and(page, 0x9F00_001F) != 0x9000_0010 { continue }
+        if bits.and(load, 0xFFC0_03FF) != 0xF940_0211 { continue }
+        here := of.address +% u64(i * 4)
+        low := bits.and(bits.shr(page, 29), 3)
+        high := bits.and(bits.shr(page, 5), 0x7_FFFF)
+        // 21 bits with a sign.
+        pages := bits.sar(bits.shl(u64(high) * 4 + u64(low), 43), 43)
+        from := bits.and(here, u64.max() - 0xFFF) +% bits.shl(pages, 12)
+        offset := u64(bits.and(bits.shr(load, 10), 0xFFF)) * 8
+        is_marked := i > 0 and op(i - 1) == 0xD503_245F
+        out.push!((here -% { is_marked => 4, 0 }, from +% offset))
+    }
+    out
+}

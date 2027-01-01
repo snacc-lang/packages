@@ -1,0 +1,106 @@
+use std.lists
+use std.numbers
+
+// Rectangles of cells, and how one is split by constraints.
+
+// How much of a row or a column a part gets.
+pub Size :=
+    // So many cells.
+    Fixed(int) |
+    // So many of a hundred of the whole.
+    Percent(int) |
+    // A share of what is left, by weight.
+    Fill(int) |
+    // So many cells at least, and a share of what is left.
+    Least(int)
+
+// Columns and rows count from 0 at the top left.
+pub Rect := (x: int, y: int, width: int, height: int) {
+    // Parts below each other, with `gap` rows between them.
+    pub rows := (&self, sizes: &List(Size), gap: int = 0) -> List(Rect) {
+        mut out: List(Rect) = []
+        mut at := self.y
+        for height in divide(self.height, sizes, gap) {
+            out.push!(Rect(self.x, numbers.min(at, self.y + self.height), self.width, height))
+            at += height + gap
+        }
+        out
+    }
+    // Parts beside each other, with `gap` columns between them.
+    pub columns := (&self, sizes: &List(Size), gap: int = 0) -> List(Rect) {
+        mut out: List(Rect) = []
+        mut at := self.x
+        for width in divide(self.width, sizes, gap) {
+            out.push!(Rect(numbers.min(at, self.x + self.width), self.y, width, self.height))
+            at += width + gap
+        }
+        out
+    }
+    // Without `across` cells at the left and right, and `down` at the top and bottom.
+    pub inner := (&self, across: int = 1, down: int = 0) -> Rect {
+        width := numbers.max(self.width - 2 * across, 0)
+        height := numbers.max(self.height - 2 * down, 0)
+        Rect(self.x + across, self.y + down, width, height)
+    }
+    // A rectangle of at most this size in the middle, for a dialog.
+    pub middle := (&self, width: int, height: int) -> Rect {
+        (w, h) := (numbers.min(width, self.width), numbers.min(height, self.height))
+        Rect(self.x + (self.width - w) / 2, self.y + (self.height - h) / 2, w, h)
+    }
+    // The part of this one that is inside of `other`.
+    pub within := (&self, other: &Rect) -> Rect {
+        x := numbers.max(self.x, other.x)
+        y := numbers.max(self.y, other.y)
+        right := numbers.min(self.x + self.width, other.x + other.width)
+        bottom := numbers.min(self.y + self.height, other.y + other.height)
+        Rect(x, y, numbers.max(right - x, 0), numbers.max(bottom - y, 0))
+    }
+    pub has := (&self, x: int, y: int) -> bool {
+        x >= self.x and x < self.x + self.width and y >= self.y and y < self.y + self.height
+    }
+}
+
+// Cells that are asked for come first, in order, and are cut where the room ends. What is left is
+// shared by weight, and the cells that do not divide go to the last parts.
+divide := (whole: int, sizes: &List(Size), gap: int) -> List(int) {
+    mut left := numbers.max(whole - gap * numbers.max(sizes.len() - 1, 0), 0)
+    room := left
+    mut out: List(int) = []
+    mut weights := 0
+    for size in sizes {
+        (asked, weight) := &size is {
+            Fixed(n) => (n, 0)
+            Percent(n) => (room * n / 100, 0)
+            Fill(n) => (0, n)
+            Least(n) => (n, 1)
+        }
+        given := numbers.clamp(asked, 0, left)
+        left -= given
+        weights += numbers.max(weight, 0)
+        out.push!(given)
+    }
+    mut shared := left
+    for (i, size) in sizes.enumerate() {
+        weight := &size is { Fill(n) => numbers.max(n, 0), Least(_) => 1, _ => 0 }
+        if weights == 0 or weight == 0 { continue }
+        share := shared * weight / weights
+        out[i] += share
+        shared -= share
+        weights -= weight
+    }
+    out
+}
+
+test "what is asked for comes first, and the rest is shared" {
+    all := Rect(0, 0, 20, 10)
+    all.rows(&[Fixed(3), Fill(1), Fixed(1)])
+        .map((r) { (r.y, r.height) }) == [(0, 3), (3, 6), (9, 1)]
+    all.columns(&[Percent(25), Fill(1), Fill(2)]).map((r) { r.width }) == [5, 5, 10]
+    all.columns(&[Least(15), Fill(1)]).map((r) { r.width }) == [17, 3]
+    all.columns(&[Fill(1), Fill(1), Fill(1)], gap = 1)
+        .map((r) { (r.x, r.width) }) == [(0, 6), (7, 6), (14, 6)]
+    // No room, and no part outside.
+    all.rows(&[Fixed(8), Fixed(8), Fill(1)]).map((r) { r.height }) == [8, 2, 0]
+    Rect(1, 1, 3, 3).inner(2, 2) == Rect(3, 3, 0, 0)
+    all.middle(10, 4) == Rect(5, 3, 10, 4)
+}
