@@ -84,8 +84,11 @@ Board := (
         look := { self.adding => tui.Style(fg = tui.cyan), tui.Style(dim = True) }
         line := tui.Block("new", style = look).draw(frame, &parts[2])
         self.field.draw(frame, &line, placeholder = "what is next?", focused = self.adding)
-        hint := { self.adding => "enter add  esc cancel", "a add  space done  d delete  q quit" }
-        _ = tui.Text(hint, tui.Style(dim = True), wrap = False).draw(frame, &parts[3].inner())
+        keys := {
+            self.adding => [("enter", "add"), ("esc", "cancel")]
+            [("a", "add"), ("space", "done"), ("d", "delete"), ("q", "quit")]
+        }
+        tui.Keys(keys).draw(frame, &parts[3].inner())
     }
 }
 

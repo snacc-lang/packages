@@ -1,15 +1,15 @@
 use screen.frame
 use screen.rect
 use screen.style
-use std.layout
+use std.lists
 use std.numbers
-use std.strings
 
 // A box with a border and a title, and the bar that says how far something is scrolled.
 
 Frame := frame.Frame
 Rect := rect.Rect
 Style := style.Style
+wide := frame.width
 
 pub Border := Rounded | Plain | Thick | Double
 
@@ -26,17 +26,19 @@ pub Block := (
     pub draw := (&self, frame: &mut Frame, area: &Rect) -> Rect {
         area.width < 2 or area.height < 2 => area.inner(area.width, area.height)
         signs := self.signs(frame.ascii)
-        (right, bottom) := (area.x + area.width - 1, area.y + area.height - 1)
-        across := signs[4].repeat(area.width - 2)
-        _ = frame.write!(area.x, area.y, &"{signs[0]}{across}{signs[1]}", self.style)
-        _ = frame.write!(area.x, bottom, &"{signs[2]}{across}{signs[3]}", self.style)
-        for y in area.y + 1..bottom {
-            _ = frame.write!(area.x, y, &signs[5], self.style)
-            _ = frame.write!(right, y, &signs[5], self.style)
+        (right, bottom) := (area.right() - 1, area.bottom() - 1)
+        (across, down) := (area.width - 2, area.height - 2)
+        for (i, y) in [area.y, bottom].enumerate() {
+            _ = frame.write!(area.x, y, &signs[2 * i], self.style)
+            frame.fill!(&Rect(area.x + 1, y, across, 1), self.style, signs[4].copy())
+            _ = frame.write!(right, y, &signs[2 * i + 1], self.style)
+        }
+        for x in [area.x, right] {
+            frame.fill!(&Rect(x, area.y + 1, 1, down), self.style, signs[5].copy())
         }
         room := area.width - 4
         if self.title != "" and room > 0 {
-            used := numbers.min(layout.width(&self.title), room)
+            used := numbers.min(wide(&self.title), room)
             _ = frame.write!(area.x + 1, area.y, " ", self.style)
             _ = frame.write!(area.x + 2, area.y, &self.title, self.heading, used)
             _ = frame.write!(area.x + 2 + used, area.y, " ", self.style)
@@ -65,7 +67,7 @@ pub scrollbar := (
     style: Style = Style(dim = True)
 ) {
     rows := area.height
-    if rows <= 0 or total <= rows { return }
+    if rows <= 0 or area.width <= 0 or total <= rows { return }
     size := numbers.max(rows * rows / total, 1)
     at := numbers.clamp(top, 0, total - rows) * (rows - size) / (total - rows)
     sign := { frame.ascii => "#", "┃" }
@@ -96,5 +98,8 @@ test "where a scrollbar stands" {
     at(12) == "\n\n\n┃"
     mut all := Frame.new(1, 4)
     scrollbar(&mut all, &all.area(), 0, 4)
+    all.str() == "\n\n\n"
+    // An area without a column has no last one.
+    scrollbar(&mut all, &Rect(1, 0, 0, 4), 0, 9)
     all.str() == "\n\n\n"
 }

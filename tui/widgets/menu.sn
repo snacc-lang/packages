@@ -23,7 +23,7 @@ pub Menu := (
 ) {
     pub draw := (&self, frame: &mut Frame, area: &Rect, selection: &mut Selection) {
         selection.reveal!(self.items.len(), area)
-        if self.items.len() == 0 {
+        if self.items.len() == 0 and area.height > 0 {
             _ = frame.write!(area.x, area.y, &self.empty, Style(dim = True), area.width)
         }
         shown := numbers.min(area.height, self.items.len() - selection.top)

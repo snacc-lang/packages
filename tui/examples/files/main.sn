@@ -137,12 +137,13 @@ Browser := (
         title := self.items.get(self.picked.at).map((one) { one.name.copy() }).or("")
         inside := tui.Block(title, style = look).draw(frame, &sides[1])
         _ = tui.Text(self.preview, wrap = False).draw(frame, &inside)
-        hint := "enter open  backspace back  q quit"
-        foot := self.wrong is {
-            Some(why) => tui.Text(why, tui.Style(fg = tui.red), wrap = False)
-            None => tui.Text(hint, tui.Style(dim = True), wrap = False)
+        foot := parts[1].inner()
+        if &self.wrong is Some(why) {
+            tui.spans(frame, &foot, 0, &[tui.Span(why, tui.Style(fg = tui.red))])
+        } else {
+            keys := [("enter", "open"), ("backspace", "back"), ("q", "quit")]
+            tui.Keys(keys).draw(frame, &foot)
         }
-        _ = foot.draw(frame, &parts[1].inner())
     }
 }
 // The first bytes of a file.

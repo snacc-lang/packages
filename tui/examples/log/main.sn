@@ -1,0 +1,193 @@
+use std.fs
+use std.io
+use std.lists
+use std.strings
+use std.terminal
+use std.testing
+use std.time
+use tui
+
+// Shows the end of a file that grows, and finds words in it. Run it with `snacc run . -- FILE`
+// here, and test it with `snacc test main.sn`.
+
+// So much of the end of the file is read.
+most := 4 * 1024 * 1024
+keys := [("/", "find"), ("n", "next"), ("N", "back"), ("end", "follow"), ("q", "quit")]
+
+Log := (
+    lines: List(str) = []
+    at: tui.Scroll = tui.Scroll()
+    field: tui.Field = tui.Field()
+    // Whether what is typed goes into the field.
+    finding: bool = False
+    // The line where the word was found last.
+    found: int = 0
+    // The size of the file when it was read, and why it could not be.
+    size: int = -1
+    wrong: Option(str) = None
+) {
+    // Reads the file again when it has another size, and stays at the end where that was seen.
+    load!(D: fs.Reader) := (&mut self, dir: &D, name: &str) {
+        follows := self.at.is_end(self.lines.len())
+        self.wrong = tail(dir, name, self.size) is {
+            Ok(None) => return
+            Ok(Some((size, lines))) => {
+                self.size = size
+                self.lines = lines
+                None
+            }
+            Err(why) => Some("{why}")
+        }
+        if follows { self.at.move!(self.lines.len(), self.lines.len()) }
+    }
+    // Whether the program goes on.
+    update! := (&mut self, event: &tui.Event) -> bool {
+        len := self.lines.len()
+        event is {
+            Mouse(pointer) => { _ = self.at.wheel!(pointer, len) }
+            Typed(press) => {
+                if press == tui.Press(terminal.Char("c"), ctrl = True) { return False }
+                if self.finding {
+                    &press.key is {
+                        terminal.Enter => {
+                            self.finding = False
+                            self.find!(self.at.top, 1)
+                        }
+                        terminal.Escape => {
+                            self.finding = False
+                            _ = self.field.take!()
+                        }
+                        _ => { _ = self.field.press!(press) }
+                    }
+                    return True
+                }
+                _ = self.at.press!(press, len)
+                &press.key is {
+                    terminal.Char("q") => return False
+                    terminal.Char("/") => self.finding = True
+                    terminal.Char("n") => self.find!(self.found + 1, 1)
+                    terminal.Char("N") => self.find!(self.found - 1, -1)
+                    _ => ()
+                }
+            }
+            _ => ()
+        }
+        True
+    }
+    // Goes to the next line with the word, in one direction.
+    find! := (&mut self, from: int, step: int) {
+        if self.field.text == "" { return }
+        mut i := from
+        while i >= 0 and i < self.lines.len() {
+            if self.lines[i].has(&self.field.text) {
+                self.found = i
+                self.at.move!(i - self.at.top, self.lines.len())
+                return
+            }
+            i += step
+        }
+    }
+    view! := (&mut self, frame: &mut tui.Frame, name: &str) {
+        parts := frame.area().rows(&[.Fill(1), .Fixed(1)])
+        inside := tui.Block(name.copy()).draw(frame, &parts[0])
+        self.at.reveal!(self.lines.len(), &inside)
+        for row in 0..inside.height {
+            Some(line) := self.lines.get(self.at.top + row) else => break
+            tui.spans(frame, &inside, row, &marked(line, &self.field.text))
+        }
+        tui.scrollbar(frame, &parts[0].inner(0, 1), self.at.top, self.lines.len())
+        foot := parts[1].inner()
+        if self.finding {
+            line := foot.columns(&[.Fixed(1), .Fill(1)])
+            tui.spans(frame, &line[0], 0, &[tui.Span("/")])
+            self.field.draw(frame, &line[1])
+        } else if &self.wrong is Some(why) {
+            tui.spans(frame, &foot, 0, &[tui.Span(why, tui.Style(fg = tui.red))])
+        } else {
+            tui.Keys(keys.copy()).draw(frame, &foot)
+        }
+    }
+}
+// A line in pieces, in which each place of the word is marked.
+marked := (line: &str, word: &str) -> List(tui.Span) {
+    mut out: List(tui.Span) = []
+    for (i, part) in line.split({ word == "" => "\n", word }).enumerate() {
+        if i > 0 { out.push!(tui.Span(word.copy(), tui.Style(fg = tui.black, bg = tui.yellow))) }
+        out.push!(tui.Span(part.str()))
+    }
+    out
+}
+// The size of a file and its last lines, and None while the size is still `old`.
+tail(D: fs.Reader) := (
+    dir: &D
+    name: &str
+    old: int
+) -> Result(Option((int, List(str))), io.Error) {
+    size := dir.stat(name)?.size
+    size == old => Ok(None)
+    from := { size > most => size - most, 0 }
+    bytes := io.read_all(&dir.reader(name, from)?)?
+    Ok(Some((size, str.from(&bytes).trim_end("\n").split("\n").strs())))
+}
+
+main := (sys: System) -> Result((), io.Error) {
+    Some(path) := sys.args().get(0) else => {
+        sys.stderr.print("give the name of a file")
+        return Ok(())
+    }
+    (dir, name) := {
+        path.find_last("/") is {
+            Some(at) => (path.slice(0, at + 1), path.slice(at + 1, path.len()))
+            None => (".", path.copy())
+        }
+    }
+    place := sys.fs.dir(&dir)?
+    mut log := Log()
+    mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse = True)?
+    _ = screen.every!(500 * time.millisecond)
+    while {
+        log.load!(&place, &name)
+        mut frame := screen.frame()
+        log.view!(&mut frame, &name)
+        screen.show!(frame)?
+        Some(event) := screen.next!()? else => continue
+        if not log.update!(&event) { return Ok(()) }
+    }
+}
+
+typed := (key: terminal.Key) -> tui.Event { .Typed(tui.Press(key)) }
+
+test "it follows the end, and finds a word" {
+    dir := testing.dir([("a.log", "one\ntwo\nthree\n\x1B[2Jfour\nfive two\n")])
+    mut log := Log()
+    shows := (it: &mut Log) -> str {
+        it.load!(&dir, "a.log")
+        mut frame := tui.Frame.new(46, 5)
+        it.view!(&mut frame, "a.log")
+        frame.str()
+    }
+    _ = shows(&mut log)
+    log.update!(&typed(terminal.End))
+    shows(&mut log) == use "screen.txt"
+    log.update!(&typed(terminal.Home))
+    for key in [terminal.Char("/"), terminal.Paste("two"), terminal.Enter] {
+        log.update!(&typed(key))
+    }
+    log.found == 1 and log.at.top == 1
+    log.update!(&typed(terminal.Char("n")))
+    // That one is on the last page, which begins before it.
+    log.found == 4 and log.at.top == 3
+    log.update!(&typed(terminal.Char("N")))
+    log.found == 1
+    not log.update!(&typed(terminal.Char("q")))
+}
+test "no window is too small" {
+    mut log := Log(["語語語 a long line", "x"], finding = True)
+    log.field = tui.Field.new("語")
+    for width in 0..12 {
+        for height in 0..6 {
+            mut frame := tui.Frame.new(width, height)
+            log.view!(&mut frame, "語.log")
+        }
+    }
+}

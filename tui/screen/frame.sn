@@ -3,6 +3,7 @@ use screen.style
 use std.layout
 use std.numbers
 use std.strings
+use std.unicode
 
 // A picture of the screen: cells with their looks, and where the cursor stands.
 
@@ -59,8 +60,9 @@ pub Frame := (
     }
     // Writes a line of text from a place on, in at most `most` cells and never past the edge. Gives
     // how many cells it took. A tab is a blank, and a wide character that does not fit is too.
-    // Control characters come as U+FFFD, and those that turn the direction of a text are left out,
-    // so that a file name cannot command the terminal or disguise itself.
+    // Control characters come as U+FFFD, and those that only steer how a text is laid out, such as
+    // the ones that turn its direction, are left out. So a file name cannot command the terminal or
+    // disguise itself.
     pub write! := (
         &mut self
         x: int
@@ -69,8 +71,8 @@ pub Frame := (
         style: Style = Style()
         most: int = int.max()
     ) -> int {
-        y < 0 or y >= self.height => 0
-        end := numbers.min(self.width, x + numbers.min(most, self.width + numbers.abs(x)))
+        y < 0 or y >= self.height or x >= self.width => 0
+        end := numbers.min(self.width, rect.plus(x, most))
         look := style.packed()
         row := y * self.width
         mut at := x
@@ -89,20 +91,19 @@ pub Frame := (
                 self.close!(y, at)
                 continue
             }
-            (to, cells) := layout.cluster(text, from)
-            code := text.rune(from).or(0xFFFD)
+            (to, wide, loose) := glyph(text, from)
             start := from
             from = to
-            if is_turning(code) { continue }
+            if wide == 0 { continue }
+            code := text.rune(start).or(0xFFFD)
             control := is_control(code)
-            wide := { control => 1, numbers.max(cells, 1) }
             if at >= 0 and at + wide <= end and byte != '\t' {
                 glyph := {
                     control => u32(0xFFFD)
                     // A mark with nothing in front of it stands on a blank.
-                    cells == 0 => self.kept!(y, "\x20{text.view(start, to)}")
+                    loose => self.kept!(y, "\x20{text.view(start, cut(text, start, to))}")
                     text.char(start).or("").len() == to - start => u32(code)
-                    self.kept!(y, text.slice(start, to))
+                    self.kept!(y, text.slice(start, cut(text, start, to)))
                 }
                 self.put!(y, at, wide, glyph, look)
             } else {
@@ -149,16 +150,16 @@ pub Frame := (
     // Fills an area with one character of one cell.
     pub fill! := (&mut self, area: &Rect, style: Style = Style(), sign: str = " ") {
         inside := area.within(&self.area())
-        for y in inside.y..inside.y + inside.height {
-            for x in inside.x..inside.x + inside.width { _ = self.write!(x, y, &sign, style, 1) }
+        for y in inside.y..inside.bottom() {
+            for x in inside.x..inside.right() { _ = self.write!(x, y, &sign, style, 1) }
         }
     }
     // Lays a style over what is there, as for the row that is selected.
     pub paint! := (&mut self, area: &Rect, over: &Style) {
         inside := area.within(&self.area())
         top := over.packed()
-        for y in inside.y..inside.y + inside.height {
-            for x in inside.x..inside.x + inside.width {
+        for y in inside.y..inside.bottom() {
+            for x in inside.x..inside.right() {
                 at := y * self.width + x
                 self.looks[at] = style.laid(self.looks[at], top)
             }
@@ -226,7 +227,14 @@ pub Frame := (
     }
     pub(screen) look := (&self, at: int) -> u64 { self.looks[at] }
     // Whether terminals may differ in how wide they draw what stands here.
-    pub(screen) is_doubtful := (&self, at: int) -> bool { int(self.glyphs[at]) >= 0x1F000 }
+    pub(screen) is_doubtful := (&self, at: int) -> bool {
+        glyph := int(self.glyphs[at])
+        glyph < 0xAD => False
+        // Pictures, and all that is made of several characters. Of the others those that became
+        // wide in some version of Unicode, and the formats that are seen.
+        glyph >= 0x1F000 or is_format(glyph) => True
+        glyph < 0x2E80 and self.span(at, (at / self.width + 1) * self.width) > 1
+    }
 }
 
 // A byte that is a cell of its own: printable ASCII with no mark behind it.
@@ -236,13 +244,48 @@ is_plain := (text: &str, at: int) -> bool {
 is_control := (code: int) -> bool {
     code < 0x20 or (code >= 0x7F and code < 0xA0) or code == 0x2028 or code == 0x2029
 }
-// The marks and overrides of the bidirectional algorithm.
-is_turning := (code: int) -> bool {
-    code == 0x61C
-        or code == 0x200E
-        or code == 0x200F
-        or (code >= 0x202A and code <= 0x202E)
-        or (code >= 0x2066 and code <= 0x2069)
+// The soft hyphen and the signs in front of numbers of Arabic, Syriac and Kaithi, for which
+// `layout.width` has a cell and some terminals have none.
+is_format := (code: int) -> bool {
+    code == 0xAD => True
+    code < 0x600 or (code > 0x8E2 and code != 0x110BD and code != 0x110CD) => False
+    unicode.category(code) == .Cf
+}
+// Where what stands in one cell ends, how many cells `write!` takes for it, and whether it is a
+// mark with nothing in front of it, which takes one. What else has no cell is not seen.
+glyph := (text: &str, at: int) -> (end: int, cells: int, loose: bool) {
+    (end, cells) := layout.cluster(text, at)
+    code := text.rune(at).or(0xFFFD)
+    is_control(code) => (end, 1, False)
+    cells > 0 => (end, cells, False)
+    loose := unicode.category(code) is Mn | Me | Lo
+    (end, { loose => 1, 0 }, loose)
+}
+// How many cells `write!` takes for a text that has room. It is `layout.width`, but that a mark
+// with nothing in front of it takes one.
+pub width := (text: &str) -> int {
+    mut sum := 0
+    mut at := 0
+    while at < text.len() {
+        if is_plain(text, at) {
+            sum += 1
+            at += 1
+            continue
+        }
+        (end, cells, _) := glyph(text, at)
+        sum += cells
+        at = end
+    }
+    sum
+}
+// No more bytes of one cell are kept. The longest that means something has about 40, and one can be
+// as long as a file.
+longest := 128
+cut := (text: &str, from: int, to: int) -> int {
+    to - from <= longest => to
+    mut end := from + longest
+    while text[end] >= 0x80 and text[end] < 0xC0 { end -= 1 }
+    end
 }
 
 test "text stands in cells, and is cut at the edge" {
@@ -273,4 +316,30 @@ test "what is drawn as one stands in one cell" {
     mut two := Frame.new(3, 1)
     two.write!(0, 0, "\xCC\x81a") == 2
     two.cell(0, 0) == Cell(' ', "\xCC\x81")
+}
+test "what is not seen takes no cell, and nothing stands far outside" {
+    for text in [
+        "a\xE2\x80\x8Bb"
+        "\xEF\xBB\xBFab"
+        "a\xF3\xA0\x80\x81b"
+        "a\xE2\x80\xAEb"
+        "\xCC\x81a"
+        "a\r\n"
+        "\x9B2\xCC"
+    ] {
+        mut one := Frame.new(9, 1)
+        one.write!(0, 0, text) == width(text)
+        one.str().len() <= 9
+    }
+    mut one := Frame.new(4, 2)
+    for far in [int.min(), -int.max(), int.max()] {
+        one.write!(far, 0, "語a\xCC\x81", most = far) == 0
+    }
+    one.fill!(&Rect(1, 1, int.max(), int.max()), sign = "x")
+    one.str() == "\n xxx"
+}
+test "a cell holds no more than one can see" {
+    mut one := Frame.new(4, 1)
+    one.write!(0, 0, &"e{"\xCC\x81".repeat(100_000)}x") == 2
+    one.str().len() < 2 * longest
 }

@@ -62,8 +62,9 @@ pub Screen(C: time.Clock) := priv (
     }
     // Puts a frame on the screen. Only what differs from the one before is written.
     pub show! := (&mut self, frame: Frame) -> Result((), io.Error) {
-        // The marks around all of it make a terminal that knows them show it at once.
-        mut out := "\x1B[?2026h".bytes()
+        // The marks around all of it make a terminal that knows them show it at once. No line goes
+        // on in the next one, which would move the picture when the window just became smaller.
+        mut out := "\x1B[?2026h\x1B[?7l".bytes()
         anew := frame.width != self.shown.width or frame.height != self.shown.height
         if anew {
             out.push_str!("\x1B[0m\x1B[2J")
@@ -73,9 +74,15 @@ pub Screen(C: time.Clock) := priv (
         not anew and changes.len() == 0 and frame.cursor == self.shown.cursor => Ok(())
         out.push_str!("\x1B[?25l")
         out.extend!(&changes)
-        if frame.cursor is Some((x, y)) { out.push_str!("\x1B[{y + 1};{x + 1}H\x1B[?25h") }
-        out.push_str!("\x1B[?2026l")
-        self.output.write(&out)?
+        if frame.cursor is Some((x, y)) and frame.area().has(x, y) {
+            out.push_str!("\x1B[{y + 1};{x + 1}H\x1B[?25h")
+        }
+        out.push_str!("\x1B[?7h\x1B[?2026l")
+        if self.output.write(&out) is Err(why) {
+            // Nobody knows how much of it is there.
+            self.redraw!()
+            return Err(why)
+        }
         self.shown = frame
         Ok(())
     }

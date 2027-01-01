@@ -10,6 +10,7 @@ use std.strings
 Frame := frame.Frame
 Rect := rect.Rect
 Style := style.Style
+wide := frame.width
 
 pub Gauge := (
     part: int
@@ -23,7 +24,7 @@ pub Gauge := (
     // Draws the first row of `area`.
     pub draw := (&self, frame: &mut Frame, area: &Rect) {
         if area.height <= 0 { return }
-        tail := { self.label == "" => 0, layout.width(&self.label) + 1 }
+        tail := { self.label == "" => 0, wide(&self.label) + 1 }
         room := numbers.max(area.width - tail, 0)
         done := layout.bar(self.part, self.whole, room, ascii = frame.ascii)
         used := frame.write!(area.x, area.y, &done, self.style, room)

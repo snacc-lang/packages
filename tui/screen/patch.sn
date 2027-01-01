@@ -1,5 +1,8 @@
 use screen.frame
+use screen.hostile
 use screen.style
+use std.layout
+use std.random
 
 // What to write so that a terminal that shows one frame shows the next. Only what differs is
 // written.
@@ -12,7 +15,9 @@ pub patch := (old: &frame.Frame, new: &frame.Frame, depth: &style.Depth) -> List
     mut look: Option(u64) = None
     for y in 0..new.height {
         if new.is_row_of(old, y) { continue }
-        // Whether the terminal may have drawn the cell before wider than its cells, over this one.
+        // Whether the terminal may have drawn one before wider than its cells, over those behind
+        // it: each part of a joined picture by itself, say. Then the rest of the row is written
+        // again.
         mut spilled := False
         end := (y + 1) * new.width
         mut x := 0
@@ -25,7 +30,7 @@ pub patch := (old: &frame.Frame, new: &frame.Frame, depth: &style.Depth) -> List
                 continue
             }
             doubtful := new.is_doubtful(here)
-            spilled = not same and (doubtful or old.is_doubtful(here))
+            spilled = spilled or doubtful or old.is_doubtful(here)
             if at != Some((x, y)) { out.push_str!("\x1B[{y + 1};{x + 1}H") }
             wanted := new.look(here)
             if look != Some(wanted) {
@@ -67,10 +72,31 @@ test "a wide character goes and comes as one" {
     // One that moves by a cell.
     shown("語", " 語") == "\x1B[1;1H\x1B[0m 語\x1B[0m"
 }
-test "after what terminals draw differently the place is said again" {
-    shown("", "👍x") == "\x1B[1;1H\x1B[0m  \x1B[1;1H👍\x1B[1;3Hx\x1B[0m"
+test "after what terminals draw differently the place is said again, and the rest of the row" {
+    shown("", "👍x") == "\x1B[1;1H\x1B[0m  \x1B[1;1H👍\x1B[1;3Hx     \x1B[0m"
     // A heart shown as a picture takes two, and a terminal may draw it as one.
     shown("ax", "\xE2\x9D\xA4\xEF\xB8\x8Fx")
-        == "\x1B[1;1H\x1B[0m  \x1B[1;1H\xE2\x9D\xA4\xEF\xB8\x8F\x1B[1;3Hx\x1B[0m"
-    shown("", "e\xCC\x81x") == "\x1B[1;1H\x1B[0me\xCC\x81\x1B[1;2Hx\x1B[0m"
+        == "\x1B[1;1H\x1B[0m  \x1B[1;1H\xE2\x9D\xA4\xEF\xB8\x8F\x1B[1;3Hx     \x1B[0m"
+    shown("", "e\xCC\x81x") == "\x1B[1;1H\x1B[0me\xCC\x81\x1B[1;2Hx      \x1B[0m"
+    shown("⌚x", "⌚y") == "\x1B[1;3H\x1B[0my\x1B[0m"
+}
+test "hostile text gives no command and moves nothing" {
+    for seed in 0..600 {
+        mut dice := random.Rng.new(u64(seed))
+        (width, height) := (1 + dice.below!(9), 1 + dice.below!(3))
+        mut shows := hostile.Terminal.new(width, height, dice.below!(6))
+        mut old := frame.Frame.new(width, height)
+        for _ in 0..3 {
+            new := hostile.drawn(&mut dice, width, height)
+            shows.play!(&str.from(&patch(&old, &new, &style.Depth.Full)))
+            for at in 0..width * height {
+                mut wanted: List(u8) = []
+                new.spell(&mut wanted, at)
+                text := str.from(&wanted)
+                if text == "" or not hostile.is_sure(&text, layout.width(&text)) { continue }
+                shows.cells[at] == text
+            }
+            old = new
+        }
+    }
 }

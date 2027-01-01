@@ -39,7 +39,11 @@ pub Selection := (at: int = 0, top: int = 0, rows: Rect = Rect(0, 0, 0, 0)) {
         True
     }
     pub move! := (&mut self, by: int, len: int) {
-        self.at = numbers.clamp(self.at + by, 0, numbers.max(len - 1, 0))
+        self.at = numbers.clamp(
+            numbers.add(self.at, by).or({ by < 0 => 0, len })
+            0
+            numbers.max(len - 1, 0)
+        )
     }
     // Keeps both inside a list of `len` rows that is drawn in `rows`, with the selected one in
     // sight. A widget calls it when it is drawn.

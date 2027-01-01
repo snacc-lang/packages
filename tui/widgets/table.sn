@@ -12,6 +12,7 @@ use widgets.text
 Frame := frame.Frame
 Rect := rect.Rect
 Style := style.Style
+wide := frame.width
 Span := text.Span
 Selection := selection.Selection
 
@@ -72,7 +73,7 @@ pub Table := (
     ) {
         mark := { ascii => "...", "…" }
         short := layout.shorten(span.text, cell.width, column.cut, mark)
-        free := numbers.max(cell.width - layout.width(&short), 0)
+        free := numbers.max(cell.width - wide(&short), 0)
         left := { column.side == layout.Right => free, 0 }
         _ = frame.write!(cell.x + left, y, &short, span.style, cell.width - left)
     }

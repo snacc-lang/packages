@@ -13,6 +13,7 @@ use std.terminal.editing
 Frame := frame.Frame
 Rect := rect.Rect
 Style := style.Style
+wide := frame.width
 
 // `at` is the byte where the next character goes, and `cut` what was cut last.
 pub Field := (text: str = "", at: int = 0, cut: str = "") {
@@ -39,7 +40,15 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
         self.keep!(edit)
     }
     editing := (&self) -> editing.Editing {
-        editing.Editing([], self.text.copy(), self.at, self.cut.copy())
+        editing.Editing([], self.text.copy(), self.cursor(), self.cut.copy())
+    }
+    // `at`, or the end of a text that became shorter, and never in the middle of a character.
+    cursor := (&self) -> int {
+        mut at := numbers.clamp(self.at, 0, self.text.len())
+        while at > 0 and at < self.text.len() and self.text[at] >= 0x80 and self.text[at] < 0xC0 {
+            at -= 1
+        }
+        at
     }
     keep! := (&mut self, edit: editing.Editing) {
         self.text = edit.text.copy()
@@ -64,7 +73,7 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
         focused: bool = True
     ) {
         if area.width <= 0 or area.height <= 0 { return }
-        before := layout.width(&self.text.slice(0, self.at))
+        before := wide(&self.text.slice(0, self.cursor()))
         // The cursor needs a cell of its own.
         gone := numbers.max(before - area.width + 1, 0)
         if self.text == "" {
@@ -73,8 +82,8 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
             mut skipped := 0
             mut start := 0
             while skipped < gone and start < self.text.len() {
-                (to, cells) := layout.cluster(&self.text, start)
-                skipped += cells
+                to := layout.cluster(&self.text, start).end
+                skipped += wide(&self.text.slice(start, to))
                 start = to
             }
             rest := self.text.view(start, self.text.len())
@@ -137,4 +146,13 @@ test "a long text moves with the cursor" {
     mut none := Frame.new(8, 1)
     Field().draw(&mut none, &none.area(), placeholder = "name")
     none.str() == "name" and none.cursor == Some((0, 0))
+}
+test "the program can put in a shorter text" {
+    mut one := Field.new("hello")
+    one.text = "語"
+    mut frame := Frame.new(5, 1)
+    one.draw(&mut frame, &frame.area())
+    frame.cursor == Some((2, 0))
+    one.press!(&terminal.Press(terminal.Backspace))
+    one.text == ""
 }

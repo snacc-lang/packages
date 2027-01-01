@@ -3,13 +3,14 @@ use screen.frame
 use screen.live
 use screen.rect
 use screen.style
-use std.layout
 use std.package
 use std.terminal
 use widgets.block
 use widgets.field
 use widgets.gauge
+use widgets.keys
 use widgets.menu
+use widgets.scroll
 use widgets.selection
 use widgets.table
 use widgets.text
@@ -32,7 +33,7 @@ pub Frame := frame.Frame
 pub Cell := frame.Cell
 pub Rect := rect.Rect
 pub Size := rect.Size
-pub width := layout.width
+pub width := frame.width
 
 pub Style := style.Style
 pub Color := style.Color
@@ -56,6 +57,8 @@ pub Block := block.Block
 pub Border := block.Border
 pub scrollbar := block.scrollbar
 pub Selection := selection.Selection
+pub Scroll := scroll.Scroll
+pub Keys := keys.Keys
 pub Menu := menu.Menu
 pub Table := table.Table
 pub Column := table.Column

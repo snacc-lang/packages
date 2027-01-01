@@ -4,12 +4,14 @@ use screen.style
 use std.layout
 use std.numbers
 use std.strings
+use widgets.scroll
 
 // Text in an area, wrapped between words, aligned and scrolled.
 
 Frame := frame.Frame
 Rect := rect.Rect
 Style := style.Style
+wide := frame.width
 
 pub Align := Start | Center | End
 
@@ -27,11 +29,19 @@ pub Text := (
 ) {
     // Gives how many lines there are at this width, to scroll by.
     pub draw := (&self, frame: &mut Frame, area: &Rect) -> int {
+        self.put(frame, area, &self.lines(area.width), self.top)
+    }
+    // The same from where `scroll` is, which it keeps inside the lines. `top` does not count here.
+    pub scroll := (&self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) -> int {
         lines := self.lines(area.width)
-        from := numbers.clamp(self.top, 0, lines.len())
+        scroll.reveal!(lines.len(), area)
+        self.put(frame, area, &lines, scroll.top)
+    }
+    put := (&self, frame: &mut Frame, area: &Rect, lines: &List(str), top: int) -> int {
+        from := numbers.clamp(top, 0, lines.len())
         for y in 0..numbers.min(area.height, lines.len() - from) {
             line := &lines[from + y]
-            free := numbers.max(area.width - layout.width(line), 0)
+            free := numbers.max(area.width - wide(line), 0)
             left := self.align is { Start => 0, Center => free / 2, End => free }
             _ = frame.write!(area.x + left, area.y + y, line, self.style, area.width - left)
         }
@@ -64,6 +74,12 @@ test "text is wrapped, aligned and scrolled" {
     mut cut := Frame.new(4, 1)
     _ = Text("a long line", wrap = False, align = .Center).draw(&mut cut, &cut.area())
     cut.str() == "a lo"
+}
+test "a text scrolls no further than its end" {
+    mut one := Frame.new(5, 2)
+    mut at := scroll.Scroll(top = 9)
+    Text("a\nb\nc\nd").scroll(&mut one, &one.area(), &mut at) == 4
+    one.str() == "c\nd" and at.top == 2
 }
 test "pieces follow each other and stop at the edge" {
     mut one := Frame.new(5, 2)
