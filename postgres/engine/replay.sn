@@ -10,6 +10,7 @@ use engine.simple
 use engine.startup
 use engine.statements
 use engine.values.literal
+use engine.values.oids
 use engine.values.value
 use engine.wire
 use std.big
@@ -97,6 +98,18 @@ test "cut anywhere, it is an error and no more" {
             rows is Err(_)
         }
     }
+}
+
+test "the zeros that a numeric only names count for `limits.result`" {
+    // 1 at the weight 32_750: 10 bytes that are read as 131_001 digits.
+    one := message('D', "00010000000a00017fee000000000001")
+    mut all := one.copy()
+    all.extend(&one)
+    mut server := wired(&all, 4096)
+    owed := statements.Column("owed", oids.numeric)
+    prepared := statements.Prepared("", [], [owed], True)
+    got: Result(List(big.Decimal), errors.Error) = server.collect(&"", &prepared, True)
+    got is Err(why) and why.str().has("the rows are over 65536 bytes")
 }
 
 // A message as a server would write it.

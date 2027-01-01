@@ -56,6 +56,14 @@ whole := (bytes: &List(u8), from: int, to: int) -> Result(big.Int, str) {
     Ok(high * big.Int.new(10_000).pow(to - middle) + low)
 }
 
+// Bytes that the value takes beyond those it came in: its weight and scale name zeros.
+pub spread := (bytes: &List(u8), from: int, to: int) -> int {
+    to - from < 8 => 0
+    weighs: i16 = binary.read(bytes, from + 2, binary.Big)
+    places := 4 * numbers.max(int(weighs) + 1, 0) + int(unit(bytes, from + 6))
+    numbers.max(places / 2 - (to - from), 0)
+}
+
 // `NaN` and the infinities, which `Decimal` does not have.
 pub special := (bytes: &List(u8)) -> Option(f64) {
     bytes.len() != 8 => None

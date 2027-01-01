@@ -226,6 +226,24 @@ Cell {
     }
 }
 
+// What a value of this type takes in memory beyond its bytes. Only a `numeric` grows when read.
+pub spread := (oid: u32, bytes: &List(u8), from: int, to: int) -> int {
+    oid == oids.numeric => numeric.spread(bytes, from, to)
+    oids.element(oid) != Some(oids.numeric) or to - from < 20 => 0
+    mut at := from + 20
+    mut out := 0
+    while to - at >= 4 {
+        size := int(read_i32(bytes, at))
+        at += 4
+        if size > to - at { break }
+        if size > 0 {
+            out += numeric.spread(bytes, at, at + size)
+            at += size
+        }
+    }
+    out
+}
+
 read_u32 := (bytes: &List(u8), at: int) -> u32 { binary.read(bytes, at, binary.Big) }
 read_u64 := (bytes: &List(u8), at: int) -> u64 { binary.read(bytes, at, binary.Big) }
 read_int := (bytes: &List(u8), at: int) -> int { binary.read(bytes, at, binary.Big) }

@@ -3,6 +3,7 @@ pub(package, engine)
 use engine.errors
 use engine.statements
 use engine.values.arguments
+use engine.values.decode
 use engine.values.row
 use engine.wire
 use std.crypto.tls
@@ -165,12 +166,18 @@ wire.Wire(S: tls.Transport) {
             self.step_row(sql, end)? is {
                 Done(_) => return Ok(out)
                 Row(frame) => {
+                    self.cells(&frame, prepared.columns.len(), &mut cells)?
                     size += frame.to - frame.from
+                    for i in 0..prepared.columns.len() {
+                        (from, to) := cells[i]
+                        if from >= 0 {
+                            size += decode.spread(prepared.columns[i].oid, &self.inbox, from, to)
+                        }
+                    }
                     size > self.limits.result => return Err(errors.Column(
                         "the rows are over {self.limits.result} bytes: read them with `rows`"
                         sql.copy()
                     ))
-                    self.cells(&frame, prepared.columns.len(), &mut cells)?
                     one: R = plan.read(&self.inbox, &cells, &prepared.columns).map_err((why) {
                         errors.Column(why, sql.copy())
                     })?
