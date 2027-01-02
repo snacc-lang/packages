@@ -7,7 +7,7 @@ use std.time
 
 // The time of a `Date` header, RFC 5322, 3.3, and the older ways to write one.
 
-form := layouts.Layout.new("%weekday3, %day %month3 %year %hour:%minute:%second")
+form := layouts.Layout.from("%weekday3, %day %month3 %year %hour:%minute:%second")
     .expect("a pattern")
 months := ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
@@ -16,7 +16,7 @@ pub print := (at: &zones.Time) -> Option(str) {
     // A header has whole minutes, which only old local times do not.
     odd := at.offset() % time.minute != 0
     at.date().year < 1900 or at.date().year > 9999 => None
-    odd => Some("{form.print(&date.from_unix(at.unix()))} +0000")
+    odd => Some("{form.print(&date.Date.from_unix(at.unix()))} +0000")
     ahead := at.offset() / time.minute
     size := { ahead < 0 => -ahead, ahead }
     sign := { ahead < 0 => "-", "+" }

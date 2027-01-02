@@ -176,7 +176,7 @@ pub Handshake := priv (
 
     // The key of a `Psk` that was made without one. Panics when none waits at this place.
     pub share := (&mut self, place: int, key: keys.Key(32)) {
-        waits := self.psks.find((one) { one.place == place and one.key is None })
+        waits := self.psks.find_by((one) { one.place == place and one.key is None })
         Some(at) := waits else => panic("no shared key is missing at place {place}")
         self.psks[at].key = Some(key)
     }

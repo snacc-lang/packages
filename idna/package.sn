@@ -123,7 +123,7 @@ labels := (name: &str, strict: bool) -> Result(List(str), Error) {
         checked(&parts[i], strict).map_err(wrong)?
     }
     if parts.any(bidi.is_turned) {
-        Some(at) := parts.find((one) { not bidi.is_right(one) }) else => return Ok(texts(&parts))
+        Some(at) := parts.find_by((one) { not bidi.is_right(one) }) else => return Ok(texts(&parts))
         return Err(Error(Some(at + 1), Direction))
     }
     Ok(texts(&parts))

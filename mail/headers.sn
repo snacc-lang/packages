@@ -74,7 +74,7 @@ pub Headers := (all: List(Field) = []) {
     }
     pub has := (&self, name: &str) -> bool { self.raw(name) is Some(_) }
     pub(reading, dkim) count := (&self, name: &str) -> int {
-        self.all.count((one) { is_same(&one.name, name) })
+        self.all.count_by((one) { is_same(&one.name, name) })
     }
 }
 pub is_same := (one: &str, other: &str) -> bool {

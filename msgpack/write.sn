@@ -66,7 +66,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
     if T is maps.Map(int, V) { write_map(value, out), return }
     if T is date.Date {
         text := value.str()
-        if date.parse(&text) is Err(_) {
+        if date.Date.parse(&text) is Err(_) {
             out.fails(problem.Expected("a date up to the year 9999", text))
             return
         }
@@ -151,7 +151,7 @@ write_value := (value: &Value, out: &mut Writer) {
                 start := out.bytes.len()
                 write_value(key, out)
                 if not out.failed()
-                        and not keys.push(str.from_slice(&out.bytes, start, out.bytes.len())) {
+                        and not keys.add_new(str.from_slice(&out.bytes, start, out.bytes.len())) {
                     out.fails(problem.Duplicate(called(key)))
                 }
                 write_value(held, out)

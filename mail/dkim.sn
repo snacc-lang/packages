@@ -105,7 +105,7 @@ pub Signer := priv (domain: str, selector: str, key: SigningKey) {
             return Err(Malformed("headers"))
         mut names: List(str) = []
         for name in &signed {
-            count := block.spans.count((one) { src.slice(one.from, one.end).lower() == name })
+            count := block.spans.count_by((one) { src.slice(one.from, one.end).lower() == name })
             if name == "from" and count != 1 { return Err(From(count)) }
             extra := { closed.has(name) => 1, 0 }
             for _ in 0..count + extra { names.push(name.copy()) }
@@ -250,7 +250,7 @@ pub Signature := (
         senders := all.count("From")
         senders != 1 => Err(From(senders))
         for name in headers.single.concat(&headers.described) {
-            told := self.headers.count((one) { one == name.lower() })
+            told := self.headers.count_by((one) { one == name.lower() })
             if told > 0 and all.count(&name) > told { return Err(Twice(name)) }
         }
         Ok(())

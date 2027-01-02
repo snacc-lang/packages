@@ -116,7 +116,7 @@ pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
     }
 }
 // -1 - `n`, which is how CBOR has what is below 0: it may be below every `int`.
-pub below := (n: u64) -> str { "-{big.Int.from_u64(n) + big.Int.new(1)}" }
+pub below := (n: u64) -> str { "-{big.Int.from(n) + big.Int.from(1)}" }
 pub bad := (first: u8) -> problem.Problem { problem.Expected("an item", "the byte {first}") }
 bounded := (n: u64) -> Result(int, problem.Problem) {
     Some(out) := int.from(n) else => return Err(cut())

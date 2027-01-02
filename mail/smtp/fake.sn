@@ -124,7 +124,7 @@ Server {
                 word == "QUIT" => Some("221 bye")
                 Some("250 2.0.0 fine")
             }
-            known := says.find((one) {
+            known := says.find_by((one) {
                 (start, _) := one
                 line == start or (start != "" and line.starts_with(start))
             })

@@ -23,7 +23,7 @@ Strict := (seen: Rc(tasks.Shared(Seen))) {
         Ok(self.seen.value().change((it) { replace(&mut it.due, []) }))
     }
     pub write := (&self, bytes: &List(u8)) -> Result((), io.Error) {
-        count := bytes.count((byte) { byte == '*' })
+        count := bytes.count_by((byte) { byte == '*' })
         self.seen.value().change_with(count, (it, sent) {
             it.due.len() > 0 => Err(io.Error("a write while answers wait", io.Closed))
             it.writes.push(sent)

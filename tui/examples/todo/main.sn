@@ -67,7 +67,7 @@ Board := (
     }
     view := (&mut self, frame: &mut tui.Frame) {
         parts := frame.area().rows(&[.Fixed(1), .Fill(1), .Fixed(3), .Fixed(1)])
-        done := self.todos.count((one) { one.done })
+        done := self.todos.count_by((one) { one.done })
         tui.Gauge(done, self.todos.len(), "{done} of {self.todos.len()}").draw(
             frame
             &parts[0].inner()

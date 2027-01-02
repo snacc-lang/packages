@@ -290,7 +290,7 @@ pub checked_domain := (domain: &str) -> Result((), str) {
 pub unique := (all: &List(Address), known: &List(Address) = &[]) -> List(Address) {
     mut seen := maps.Set.from(&known.map((one) { one.box() }))
     mut out: List(Address) = []
-    for one in all { if seen.push(&one.box()) { out.push(one.copy()) } }
+    for one in all { if seen.add_new(&one.box()) { out.push(one.copy()) } }
     out
 }
 

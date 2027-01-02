@@ -147,7 +147,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
         }
         if T is date.Date {
             text: str = self.read()?
-            Ok(found) := date.parse(&text) else => return Err(
+            Ok(found) := date.Date.parse(&text) else => return Err(
                 self.fault(start, problem.Expected("a date of RFC 3339", "`{text}`"))
             )
             return Ok(found)
@@ -336,8 +336,8 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
                     // Two are the same when they are written the same, whatever they are. Most are
                     // text, which needs no writing.
                     twice := {
-                        key is Text(text) => not texts.push(text.copy())
-                        not others.push(write.name(&key))
+                        key is Text(text) => not texts.add_new(text.copy())
+                        not others.add_new(write.name(&key))
                     }
                     if twice {
                         return Err(self.fault(at, problem.Duplicate(write.called(&key))))

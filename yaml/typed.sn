@@ -94,7 +94,7 @@ content(T) := (
     }
     if T is date.Date {
         Ok(text) := string(node)? else => return Err(expected(node, "a date of RFC 3339"))
-        Ok(found) := date.parse(&text) else => return Err(expected(node, "a date of RFC 3339"))
+        Ok(found) := date.Date.parse(&text) else => return Err(expected(node, "a date of RFC 3339"))
         return Ok(found)
     }
     if @(T.attr() is Some(record.Text(_))) {

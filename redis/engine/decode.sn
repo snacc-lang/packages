@@ -105,7 +105,7 @@ pub decode(T) := (from: &value.Value) -> Result(T, str) {
     }
     if T is date.Date {
         text: str = decode(from)?
-        return date.parse(&text).map_err((_) { "expected a date of RFC 3339" })
+        return date.Date.parse(&text).map_err((_) { "expected a date of RFC 3339" })
     }
     if T is encode.Json(I) {
         text: str = decode(from)?
@@ -173,7 +173,7 @@ members(I: Eq) := (from: &value.Value) -> Result(maps.Set(I), str) {
     mut out: maps.Set(I) = maps.Set.new()
     for member in &all {
         one: I = decode(member)?
-        _ = out.push(&one)
+        out.add(&one)
     }
     Ok(out)
 }

@@ -432,7 +432,7 @@ Scanner := (src: &str, at: int, left: int, depth: int) {
             return self.wants(")")
         }
         major := { is_below and not size.is_zero() => 1, 0 }
-        number := { major == 1 => size - big.Int.new(1), size }
+        number := { major == 1 => size - big.Int.from(1), size }
         small(&number) is Some(n) => self.lead(from, major, n, &mark, out)
         // One that is too large for an integer is its bytes under tag 2 or 3.
         not (mark is Short) => Err(mark.misfit(from))

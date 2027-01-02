@@ -43,13 +43,13 @@ pub Subscriber(S: tls.Transport = link.Link) := priv (
     // From now on `next` gets what is published on these channels.
     pub subscribe := (&mut self, channels: &List(str)) -> Result((), errors.Error) {
         self.tell("SUBSCRIBE", channels)?
-        for one in channels { _ = self.channels.push(one.copy()) }
+        for one in channels { self.channels.add(one.copy()) }
         Ok(())
     }
     // The same for all channels whose name matches, such as `news.*`.
     pub psubscribe := (&mut self, patterns: &List(str)) -> Result((), errors.Error) {
         self.tell("PSUBSCRIBE", patterns)?
-        for one in patterns { _ = self.patterns.push(one.copy()) }
+        for one in patterns { self.patterns.add(one.copy()) }
         Ok(())
     }
     pub unsubscribe := (&mut self, channels: &List(str)) -> Result((), errors.Error) {

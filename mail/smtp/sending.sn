@@ -199,8 +199,8 @@ test "dots, and a text of many pieces" {
         wire.close()
     })
     out == Ok(())
-    from := heard.find((line) { line == "" })?
-    to := heard.find((line) { line == "." })?
+    from := heard.find_by((line) { line == "" })?
+    to := heard.find_by((line) { line == "." })?
     body := heard.slice(from + 1, to).map((line) { line.strip_prefix(".").or(&line).copy() })
     body.join("\r\n") == lines
 }

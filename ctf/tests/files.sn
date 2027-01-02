@@ -51,7 +51,7 @@ named := (dir: &fs.Dir, name: &str, elf: &ctf.Elf) -> Result {
         &got
     )?
     for (i, (one, place)) in got.enumerate() {
-        if got.find((it) { (other, _) := it.copy(), other == one }) == Some(i) {
+        if got.find_by((it) { (other, _) := it.copy(), other == one }) == Some(i) {
             must.same("the GOT of {one}", &elf.got(one)?, &place)?
         }
     }

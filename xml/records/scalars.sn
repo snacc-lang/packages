@@ -41,7 +41,7 @@ pub parse(T) := (text: &str) -> Result(T, errors.Problem) {
         }
         return T.parse(&word).ok_or(wrong("a number", text))
     }
-    T is date.Date => date.parse(&word).map_err((_) { wrong("a date of RFC 3339", text) })
+    T is date.Date => date.Date.parse(&word).map_err((_) { wrong("a date of RFC 3339", text) })
     if @(T.attr() is Some(record.Text(_))) {
         own: Result(T, str) = record.parse(text)
         mark: Option(record.Text) = @T.attr()

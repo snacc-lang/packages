@@ -143,7 +143,7 @@ server.State {
                 },
                 .Number(gone)
             }
-            "EXISTS" => .Number(words.slice(1, count).count((one) { self.keys.held.has(one) }))
+            "EXISTS" => .Number(words.slice(1, count).count_by((one) { self.keys.held.has(one) }))
             "INCRBY" => self.add(&key, &words[2])
             "RPUSH" => {
                 mut items := self.items(&key)

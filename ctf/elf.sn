@@ -60,7 +60,7 @@ pub Elf := (
 
     // The address of a function or a variable.
     pub symbol := (&self, name: str) -> Result(u64, source.Error) {
-        self.symbols.find((one) { one.name == name }) is {
+        self.symbols.find_by((one) { one.name == name }) is {
             Some(i) => Ok(self.symbols[i].address +% self.base)
             None => Err(missing("symbol", name, &self.symbols.map((one) { one.name })))
         }
@@ -81,7 +81,7 @@ pub Elf := (
         name: str
         what: str
     ) -> Result(u64, source.Error) {
-        all.find((one) { one.name == name }) is {
+        all.find_by((one) { one.name == name }) is {
             Some(i) => Ok(all[i].address +% self.base)
             None => Err(missing(what, name, &all.map((one) { one.name })))
         }
@@ -89,7 +89,7 @@ pub Elf := (
     // The address of a section.
     pub section := (&self, name: str) -> Result(u64, source.Error) {
         all := &self.layout.sections
-        all.find((one) { one.name == name }) is {
+        all.find_by((one) { one.name == name }) is {
             Some(i) => Ok(all[i].address +% self.base)
             None => Err(missing("section", name, &all.map((one) { one.name })))
         }
@@ -188,7 +188,7 @@ missing := (what: str, name: str, all: &List(str)) -> source.Error {
 // What the file tells the loader, each a number that says what it is, and its value.
 tags := (src: &source.Source, of: &layout.Layout) -> Result(List((u64, u64)), source.Error) {
     what := "what the loader reads"
-    Some(i) := of.segments.find((one) { one.kind == layout.dynamic }) else => return Ok([])
+    Some(i) := of.segments.find_by((one) { one.kind == layout.dynamic }) else => return Ok([])
     one := &of.segments[i]
     step := src.step()
     mut out: List((u64, u64)) = []

@@ -78,7 +78,7 @@ joined := (parts: List(Part)) -> List(Param) {
     mut out: List(Param) = []
     for (name, all) in maps.group(&parts, (one) { one.name }).pairs() {
         first := (place: int) -> Option(Part) {
-            Some(all.get(all.find((one) { one.place == place })?)?.copy())
+            Some(all.get(all.find_by((one) { one.place == place })?)?.copy())
         }
         value := {
             first(whole) is Some(one) => extended(&[one])

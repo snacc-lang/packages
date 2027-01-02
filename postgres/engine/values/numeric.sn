@@ -27,7 +27,7 @@ pub read := (bytes: &List(u8)) -> Result(big.Decimal, str) {
     mut units := whole(bytes, 0, used)?
     // The decimal places between the last digit used and the last one shown.
     shift := 4 * (weight + 1 - used) + scale
-    ten := big.Int.new(10)
+    ten := big.Int.from(10)
     if shift > 0 { units *= ten.pow(shift) }
     if shift < 0 {
         (quotient, _) := units.div_rem(&ten.pow(-shift)).expect("a power of ten")
@@ -48,12 +48,12 @@ whole := (bytes: &List(u8), from: int, to: int) -> Result(big.Int, str) {
             if digit > 9999 { return Err("a digit is over 9999") }
             out = out * 10_000 + digit
         }
-        return Ok(big.Int.new(out))
+        return Ok(big.Int.from(out))
     }
     middle := from + (to - from) / 2
     high := whole(bytes, from, middle)?
     low := whole(bytes, middle, to)?
-    Ok(high * big.Int.new(10_000).pow(to - middle) + low)
+    Ok(high * big.Int.from(10_000).pow(to - middle) + low)
 }
 
 // Bytes that the value takes beyond those it came in: its weight and scale name zeros.
@@ -158,7 +158,7 @@ test "what is written is read again" {
 test "a number that is long for its bytes" {
     // 1 at the weight 32_750, which is 1 and 131_000 zeros.
     large := read(&hex.parse("00017fee000000000001")?)?
-    large.scale() == 0 and large.units() == big.Int.new(10).pow(131_000)
+    large.scale() == 0 and large.units() == big.Int.from(10).pow(131_000)
     // Digits behind the decimals shown are cut off, and those before them that are missing are 0.
     read(&hex.parse("000200000000000200010929")?)?.str() == "1.23"
     read(&hex.parse("000200004000000200010929")?)?.str() == "-1.23"

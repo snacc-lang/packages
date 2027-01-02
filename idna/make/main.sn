@@ -199,12 +199,12 @@ database := (text: &str) -> List(Point) {
 class := (name: &str) -> int {
     order := ["L", "R", "AL", "AN", "EN", "ES", "CS", "ET", "ON", "BN", "NSM"]
     // The others separate paragraphs or change the direction, and no name has them.
-    order.find((one) { one == name }).or(order.len())
+    order.find_by((one) { one == name }).or(order.len())
 }
 joins := (text: &str) -> List(int) {
     mut out := List.repeat(0, codes)
     for one in &entries(text) {
-        kind := ["U", "L", "D", "T", "R", "C"].find((it) { it == one.cells[1] })
+        kind := ["U", "L", "D", "T", "R", "C"].find_by((it) { it == one.cells[1] })
         for code in one.first..one.last + 1 { out[code] = kind.expect("a joining type") }
     }
     out
@@ -233,7 +233,7 @@ decomposed := (
     mut whole: maps.Set(int) = maps.Set.new()
     for one in exclusions {
         if one.cells[1] != "Full_Composition_Exclusion" { continue }
-        for code in one.first..one.last + 1 { _ = whole.push(code) }
+        for code in one.first..one.last + 1 { whole.add(code) }
     }
     mut out: List(int) = []
     mut made: List((int, int, int)) = []

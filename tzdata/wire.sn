@@ -12,7 +12,7 @@ pub print := (zone: &moments.Moments) -> List(u8) {
     mut which: List(u8) = []
     for one in &zone.changes {
         if not kinds.has(&one.kind) { kinds.push(one.kind.copy()) }
-        Some(i) := kinds.find((kind) { kind == one.kind }) else => panic("a kind got lost")
+        Some(i) := kinds.find_by((kind) { kind == one.kind }) else => panic("a kind got lost")
         binary.push(&mut times, one.at, binary.Big)
         which.push(u8(i))
     }
@@ -43,8 +43,8 @@ head := (changes: int, kinds: int, names: int) -> List(u8) {
 // What holds after the last change, like `CET-1CEST,M3.5.0,M10.5.0/3`.
 pub rule := (zone: &moments.Moments) -> str {
     lasting := zone.rules.filter((one) { one.last == None })
-    Some(i) := lasting.find((one) { one.save == 0 }) else => return rest(zone)
-    Some(j) := lasting.find((one) { one.save != 0 }) else => return rest(zone)
+    Some(i) := lasting.find_by((one) { one.save == 0 }) else => return rest(zone)
+    Some(j) := lasting.find_by((one) { one.save != 0 }) else => return rest(zone)
     (standard, other) := (&lasting[i], &lasting[j])
     called := (one: &eras.Rule) -> str {
         ahead := zone.ahead + one.save

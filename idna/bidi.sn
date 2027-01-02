@@ -21,7 +21,7 @@ pub is_right := (label: &List(int)) -> bool {
     label.len() == 0 => True
     all := label.map((code) { class(code) })
     // Marks at the end belong to what is before them.
-    last := all.find_last((one) { one != NSM }) is { Some(at) => all[at].copy(), None => NSM }
+    last := all.find_last_by((one) { one != NSM }) is { Some(at) => all[at].copy(), None => NSM }
     both := all.any((one) { one == EN }) and all.any((one) { one == AN })
     all[0] is {
         R | AL => {

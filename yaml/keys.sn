@@ -107,7 +107,7 @@ pub check := (all: &List(nodes.Node)) -> Result((), fault.Fault) {
         mut seen: maps.Set(int) = maps.Set.new()
         for i in 0..count {
             key := items[i * 2]
-            if seen.push(numbers.of(all, key)) { continue }
+            if seen.add_new(numbers.of(all, key)) { continue }
             what := {
                 all[key].kind is {
                     Scalar(text, _) => problem.Problem.Duplicate(excerpt.brief(text))

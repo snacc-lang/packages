@@ -113,7 +113,7 @@ days := ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satu
 month := (word: &str) -> int { among(&months, word) + 1 }
 weekday := (word: &str) -> int { among(&days, word) }
 among := (names: &List(str), word: &str) -> int {
-    Some(i) := names.find((name) { name.starts_with(word) }) else => panic(
+    Some(i) := names.find_by((name) { name.starts_with(word) }) else => panic(
         "no such name in tzdata.zi: {word}"
     )
     i

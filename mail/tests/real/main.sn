@@ -1,9 +1,9 @@
 use mail
 use std.cli
 use std.crypto.x509
+use std.layout
 use std.lists
 use std.strings
-use std.time
 
 // Sends a row of messages to a server that somebody started, and says what became of each:
 //
@@ -98,7 +98,7 @@ main := (sys: System) -> Result {
     }
     begin := sys.clock.steady()
     for i in 0..200 { _ = server.send(&short(&wish.to, "many {i}", "x")?)? }
-    sys.stdout.print("200 in {time.brief(sys.clock.steady() - begin)}")
+    sys.stdout.print("200 in {layout.duration(sys.clock.steady() - begin)}")
     server.check()?
     server.close()?
     Ok(())

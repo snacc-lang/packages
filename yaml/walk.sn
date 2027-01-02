@@ -63,7 +63,7 @@ Walk {
         not merges => Ok(out)
         mut taken: maps.Set(int) = maps.Set.new()
         for pair in &out {
-            if not is_merge(all, pair.key) { _ = taken.push(self.numbers.of(all, pair.key)) }
+            if not is_merge(all, pair.key) { taken.add(self.numbers.of(all, pair.key)) }
         }
         mut whole: List(Pair) = []
         for pair in &out {
@@ -77,7 +77,7 @@ Walk {
                 for found in &self.pairs(all, source)? {
                     // Also what is passed over, since a mapping can be named again and again.
                     self.spend(all[found.key].start, 0)?
-                    if not taken.push(self.numbers.of(all, found.key)) { continue }
+                    if not taken.add_new(self.numbers.of(all, found.key)) { continue }
                     whole.push(Pair(found.key, found.value, True))
                 }
                 self.aliased -= 1
