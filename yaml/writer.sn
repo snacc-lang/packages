@@ -21,7 +21,7 @@ pub PrintError := (path: str, problem: Unprintable) {
     pub str := (&self) -> str { "{self.path}{ self.path == "" => "", ": " }{self.problem}" }
 }
 // What the next value stands behind.
-After := Start | Key | Dash | Tag
+pub After := Start | Key | Dash | Tag
 // A list or a mapping that is being written.
 pub Level := (after: After, indent: int, count: int, shut: u8)
 pub Writer := (
