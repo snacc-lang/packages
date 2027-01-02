@@ -1,0 +1,4 @@
+# GitHub does not know snacc yet. Of the languages it knows, V has the colours that are nearest, and
+# nothing counts, or it would call this repository V. Once it knows snacc, `*.sn` alone counts.
+* linguist-detectable=false
+*.sn linguist-language=V
