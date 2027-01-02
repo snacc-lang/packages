@@ -61,6 +61,11 @@ pub reader(T, R: io.Reader) := (
     stream.new(from, depth, most)
 }
 pub Reader := stream.Reader
+// The same for bytes that the caller gets by itself: `add` each piece, and `next` until None.
+pub feed(T) := (depth: int = 128, most: int = 16 * 1024 * 1024) -> Feed(T) {
+    stream.feed(depth, most)
+}
+pub Feed := stream.Feed
 
 round(T) := (value: &T) -> Result(T, Error) {
     print(value) is {

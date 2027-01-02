@@ -77,3 +77,15 @@ test "a reader gives what `first` gives" {
         "{all.slice(0, expected.len())}" == "{expected}"
     }) == None
 }
+test "a feed takes up where it was" {
+    bytes := written(&"a".repeat(70_000)).concat(&written(&"b"))
+    mut items: msgpack.Feed(str) = msgpack.feed()
+    mut got: List(str) = []
+    for at in 0..bytes.len() {
+        items.add(&bytes.slice(at, at + 1))
+        while items.next() is Some(one) { got.push(one.expect("a text")) }
+        if at == 0 { items.end() is Err(_) }
+    }
+    got == ["a".repeat(70_000), "b"]
+    items.end() is Ok(_)
+}

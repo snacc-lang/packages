@@ -33,7 +33,7 @@ An `Error` has `at`, the byte, `path`, the way through the value, and `problem`:
 - `print` gives the shortest form of each number and length, and keeps the order of the fields.
 - A `date.Date` is its text, and so is a type marked with `@record.Text`, such as `uuid.Uuid`. `msgpack.Value` holds any item, with `get(name)` and `at(place)`. An `Extension` in it is what other libraries write timestamps as.
 
-Use `first` when the bytes are all there or come in a few pieces. It begins at the first byte each time, so an item of many values that arrives in small pieces costs far more than its size. `reader` keeps its place and looks at each byte once: use it for a socket or a file, with `most` as the bound on one item.
+Use `first` when the bytes are all there or come in a few pieces. It begins at the first byte each time, so an item of many values that arrives in small pieces costs far more than its size. For bytes that come in pieces use `feed`: `add` each piece, take items by `next` until it gives `None`, and ask `end` when no more will come. `reader` does the same for an `io.Reader`, and keeps its place and looks at each byte once: use it for a socket or a file, with `most` as the bound on one item.
 
 Every name, in one test:
 
