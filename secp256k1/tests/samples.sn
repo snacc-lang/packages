@@ -1,5 +1,7 @@
 use secp256k1
 use std.compress
+use std.crypto.ecdsa
+use std.crypto.keys
 use std.crypto.sha2
 use std.encoding.base64
 use std.encoding.hex
@@ -89,15 +91,15 @@ test "keys in their files" {
     for one in &all.private {
         got := secp256k1.PrivateKey.from_der(&base64.parse(&one.key)?)
         wanted := base64.parse(&one.public)?
-        got.map((it) { it.public().bytes() }).or([]) == wanted
+        got.ok().map((it) { it.public().bytes() }).or([]) == wanted
     }
     for one in &all.public {
         got := secp256k1.PublicKey.from_der(&base64.parse(&one.key)?)
-        got.map((it) { it.bytes() }).or([]) == base64.parse(&one.public)?
+        got.ok().map((it) { it.bytes() }).or([]) == base64.parse(&one.public)?
     }
 }
 // All below the order. The last one is 1, with zeros in all digits but one.
-keys := {
+numbers := {
     mut last := List.repeat(u8(0), 32)
     last[31] = 1
     [
@@ -115,7 +117,7 @@ test "a secret key for ECDSA" {
             key := secp256k1.PrivateKey.from(secret).expect("a key")
             key.sign_deterministic(&[1, 2, 3]).bytes()
         }
-        only = keys.copy()
+        only = numbers.copy()
     )
 }
 test "a secret key for BIP 340" {
@@ -125,7 +127,7 @@ test "a secret key for BIP 340" {
             key := secp256k1.SchnorrPrivateKey.from(secret).expect("a key")
             key.sign_deterministic(&[1, 2, 3]).bytes()
         }
-        only = keys.copy()
+        only = numbers.copy()
     )
 }
 // The example of EIP-155: the key is 32 bytes of 0x46, the hash is Keccak-256, and `v` is 37,
@@ -175,6 +177,16 @@ test "a private key with a broken tail is none" {
         all.extend(tail)
         mut bytes: List(u8) = [0x30, u8(all.len())]
         bytes.extend(&all)
-        (secp256k1.PrivateKey.from_der(&bytes) is Some(_)) == (i == 0)
+        (secp256k1.PrivateKey.from_der(&bytes) is Ok(_)) == (i == 0)
     }
+}
+test "why a file is not the key" {
+    source := testing.entropy(1)
+    own := secp256k1.PrivateKey.random(&source)
+    other := ecdsa.PrivateKey256.random(&source)
+    secp256k1.PrivateKey.from_der(other.der().reveal())
+        == Err(keys.OtherKind("a private key of P-256"))
+    secp256k1.PublicKey.from_der(other.der().reveal())
+        == Err(keys.OtherKind("a private key of P-256"))
+    secp256k1.PrivateKey.from_der(own.reveal()) == Err(keys.Unreadable)
 }

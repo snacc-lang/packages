@@ -1,7 +1,10 @@
 use der
+use files
 use key
 use modulus
 use signing
+use std.crypto.keys
+use std.crypto.refusals
 use std.hash
 use std.lists
 use std.random
@@ -21,10 +24,11 @@ pub PrivateKey := priv (
     pub from := (bytes: &List(u8)) -> Option(PrivateKey) {
         Some(PrivateKey(key.Private.from(bytes)?))
     }
-    // From the DER of PKCS #8, `BEGIN PRIVATE KEY`, or RFC 5915, `BEGIN EC PRIVATE KEY`. None also
-    // for another curve, and when a public key stands next to it that is not its own.
-    pub from_der := (bytes: &List(u8)) -> Option(PrivateKey) {
-        Some(PrivateKey(key.Private.from_der(bytes)?))
+    // From the DER of PKCS #8, `BEGIN PRIVATE KEY`, or RFC 5915, `BEGIN EC PRIVATE KEY`. Refused
+    // also for another curve, and when a public key stands next to it that is not its own.
+    pub from_der := (bytes: &List(u8)) -> Result(PrivateKey, keys.Refusal) {
+        read := key.Private.from_der(bytes).map((it) { PrivateKey(it) })
+        refusals.checked(read, bytes, True, &files.curve)
     }
     // To keep it somewhere. It is a secret there too.
     pub reveal := (&self) -> &List(u8) { self.secret.content.reveal() }
@@ -69,8 +73,9 @@ pub PublicKey := priv (half: key.Public) {
         Some(PublicKey(key.Public.from(bytes)?))
     }
     // From the DER of a SubjectPublicKeyInfo, which begins with `BEGIN PUBLIC KEY` in PEM.
-    pub from_der := (bytes: &List(u8)) -> Option(PublicKey) {
-        Some(PublicKey(key.Public.from_der(bytes)?))
+    pub from_der := (bytes: &List(u8)) -> Result(PublicKey, keys.Refusal) {
+        read := key.Public.from_der(bytes).map((it) { PublicKey(it) })
+        refusals.checked(read, bytes, False, &files.curve)
     }
     // The long form, as certificates have it.
     pub bytes := (&self) -> List(u8) { self.half.content.copy() }

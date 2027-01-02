@@ -17,7 +17,7 @@ signed := (sys: &System, key: &secp256k1.PrivateKey, message: &List(u8)) -> List
 | | |
 |---|---|
 | `PrivateKey.random(&sys.random)`, `PrivateKey.from(&bytes)` | a key. `None` for 0 and for a number that is too large |
-| `PrivateKey.from_der(&bytes)`, `PublicKey.from_der(&bytes)` | from files: PKCS #8, `BEGIN EC PRIVATE KEY` and `BEGIN PUBLIC KEY` |
+| `PrivateKey.from_der(&bytes)`, `PublicKey.from_der(&bytes)` | from files: PKCS #8, `BEGIN EC PRIVATE KEY` and `BEGIN PUBLIC KEY`. The error is a `keys.Refusal` of `std.crypto.keys`: a password, another kind, or unreadable |
 | `key.sign(&message, &sys.random)` | another signature each time |
 | `key.sign_deterministic(&message)` | the same one each time, RFC 6979 |
 | `key.public()`, `public.verifies(&message, &signature)` | whether that key signed exactly this message |
@@ -38,6 +38,7 @@ Every name, in one test:
 
 ```test
 use secp256k1
+use std.crypto.keys
 use std.crypto.sha2
 use std.testing
 
@@ -45,7 +46,8 @@ test "secp256k1" {
     source := testing.entropy(1)
     key := secp256k1.PrivateKey.random(&source)
     secp256k1.PrivateKey.from(key.reveal()) == Some(secp256k1.PrivateKey.from(key.reveal())?)
-    secp256k1.PrivateKey.from_der(&[]) is None and secp256k1.PublicKey.from_der(&[]) is None
+    secp256k1.PrivateKey.from_der(&[]) == Err(keys.Unreadable)
+    secp256k1.PublicKey.from_der(&[]) == Err(keys.Unreadable)
     public := key.public()
     message := "hello".bytes()
     signature := key.sign(&message, &source)

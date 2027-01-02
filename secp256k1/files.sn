@@ -6,7 +6,7 @@ use std.secret.Secret
 // Keys in their files: PKCS #8 and RFC 5915 for a private one, RFC 5480 for a public one.
 
 elliptic: List(u8) = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 2, 1]
-curve: List(u8) = [0x2B, 0x81, 4, 0, 10]
+pub curve: List(u8) = [0x2B, 0x81, 4, 0, 10]
 size := 32
 
 // The bytes of a public key. None for another algorithm or curve.
