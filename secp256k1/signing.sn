@@ -11,7 +11,7 @@ use std.secret.Secret
 // second number counts.
 
 keyed := (with: &Secret(List(u8)), parts: List(&List(u8))) -> Secret(List(u8)) {
-    mut sum := hmac.Hasher.new(sha2.Sha256.new, with.reveal())
+    mut sum := hmac.Hasher.new(sha2.Sha256.new, with)
     for part in &parts { sum.push(part) }
     Secret.from(sum.finish().bytes())
 }
