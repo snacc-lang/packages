@@ -4,7 +4,7 @@ use std.crypto.hkdf
 use std.crypto.keys
 use std.crypto.sha2
 use std.lists
-use std.secret.Secret
+use std.secret.(Hidden, Secret)
 
 // The state of a handshake and the keys that come out of it, section 5 of the specification.
 
@@ -22,10 +22,10 @@ Aead := Aes(gcm.Cipher) | ChaCha(keys.Key(32)) {
     seal := (&self, nonce: &List(u8), message: &List(u8), associated: &List(u8)) -> List(u8) {
         self is {
             Aes(cipher) => {
-                cipher.seal(&gcm.Nonce.from(nonce).expect("12 bytes"), message, associated)
+                cipher.seal(gcm.Nonce.from(nonce).expect("12 bytes"), message, associated)
             }
             ChaCha(key) => {
-                chacha.seal(key, &chacha.Nonce.from(nonce).expect("12 bytes"), message, associated)
+                chacha.seal(key, chacha.Nonce.from(nonce).expect("12 bytes"), message, associated)
             }
         }
     }
@@ -112,13 +112,13 @@ pub(handshake) State := (
     }
     // A key that both had before, 9.2.
     pub(handshake) share := (&mut self, key: &keys.Key(32)) {
-        all: keys.Key(96) = hkdf.of(sha2.Sha256.new, key.reveal(), self.chain.reveal(), &[])
+        all: keys.Key(96) = hkdf.of(sha2.Sha256.new, key, self.chain.reveal(), &[])
         self.chain = part(all.reveal(), 0)
         self.mix(part(all.reveal(), 32).reveal())
         self.keyed = Some(Keyed.new(self.cipher.copy(), part(all.reveal(), 64)))
     }
-    pub(handshake) agree := (&mut self, secret: &keys.Key(32)) {
-        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, secret.reveal(), self.chain.reveal(), &[])
+    pub(handshake) agree(K: Hidden) := (&mut self, secret: &K) {
+        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, secret, self.chain.reveal(), &[])
         (chain, key) := halves(&both)
         self.chain = chain
         self.keyed = Some(Keyed.new(self.cipher.copy(), key))
@@ -130,7 +130,7 @@ pub(handshake) State := (
     }
     // The keys for what the initiator and the responder say after the handshake.
     pub(handshake) split := (&self) -> (Keyed, Keyed) {
-        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, &[], self.chain.reveal(), &[])
+        both: keys.Key(64) = hkdf.of(sha2.Sha256.new, &Secret.from([]), self.chain.reveal(), &[])
         (first, second) := halves(&both)
         (Keyed.new(self.cipher.copy(), first), Keyed.new(self.cipher.copy(), second))
     }

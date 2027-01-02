@@ -193,7 +193,9 @@ pub Handshake := priv (
     // 9.2: with shared keys the fresh ones go into the key too, or two sessions could have one.
     public := (&mut self, key: &List(u8)) {
         self.state.mix(key)
-        if self.psks.len() > 0 { self.state.agree(&keys.Key.from(key).expect("32 bytes")) }
+        if self.psks.len() == 0 { return }
+        fresh: keys.Key(32) = keys.Key.from(key).expect("32 bytes")
+        self.state.agree(&fresh)
     }
     // Whether both have the same key for this connection and heard the same. Constant time.
     pub == := (&self, other: &Self) -> bool {
@@ -303,7 +305,7 @@ pub Handshake := priv (
         &self.fresh is { Some(key) => key, None => panic("the handshake is over") }
     }
     // None for a key of low order, with which everybody would have the same secret.
-    secret := (&self, step: &Step) -> Option(keys.Key(32)) {
+    secret := (&self, step: &Step) -> Option(keys.Shared(32)) {
         // Of the initiator, and of the responder.
         first := step is EE | ES
         second := step is EE | SE
@@ -376,7 +378,8 @@ test "a fresh key of low order next to a shared key" {
         state.mix(&[])
         state.share(&shared())
         state.mix(&zeros)
-        state.agree(&keys.Key.from(&zeros)?)
+        nothing: keys.Key(32) = keys.Key.from(&zeros)?
+        state.agree(&nothing)
         mut message := zeros.copy()
         message.extend(&state.seal(&[]))
         psks := [Psk(0, Some(shared()))]
