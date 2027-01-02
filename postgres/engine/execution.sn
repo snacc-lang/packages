@@ -167,12 +167,9 @@ wire.Wire(S: tls.Transport) {
                 Done(_) => return Ok(out)
                 Row(frame) => {
                     self.cells(&frame, prepared.columns.len(), &mut cells)?
-                    size += frame.to - frame.from
                     for i in 0..prepared.columns.len() {
                         (from, to) := cells[i]
-                        if from >= 0 {
-                            size += decode.spread(prepared.columns[i].oid, &self.inbox, from, to)
-                        }
+                        size += decode.held(prepared.columns[i].oid, &self.inbox, from, to)
                     }
                     size > self.limits.result => return Err(errors.Column(
                         "the rows are over {self.limits.result} bytes: read them with `rows`"

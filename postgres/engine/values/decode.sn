@@ -226,21 +226,33 @@ Cell {
     }
 }
 
-// What a value of this type takes in memory beyond its bytes. Only a `numeric` grows when read.
-pub spread := (oid: u32, bytes: &List(u8), from: int, to: int) -> int {
-    oid == oids.numeric => numeric.spread(bytes, from, to)
-    oids.element(oid) != Some(oids.numeric) or to - from < 20 => 0
+// A string or a list in front of its content, and one value of a `json.Value`.
+head := 24
+node := 32
+// About what a value takes in memory once it is read, from the bytes it came in, of which a NULL
+// has none. A `numeric` names zeros, and each item of an array or of JSON takes a place of its own.
+pub held := (oid: u32, bytes: &List(u8), from: int, to: int) -> int {
+    from < 0 => head
+    plain := head + to - from
+    oid == oids.numeric => plain + numeric.spread(bytes, from, to)
+    oid == oids.json or oid == oids.jsonb => plain + node * items(bytes, from, to)
+    Some(element) := oids.element(oid) else => plain
+    to - from < 20 => plain
     mut at := from + 20
-    mut out := 0
+    mut out := plain
     while to - at >= 4 {
         size := int(read_i32(bytes, at))
         at += 4
         if size > to - at { break }
-        if size > 0 {
-            out += numeric.spread(bytes, at, at + size)
-            at += size
-        }
+        out += held(element, bytes, { size < 0 => -1, at }, at + size)
+        if size > 0 { at += size }
     }
+    out
+}
+// How many values a JSON text has at most: one behind each sign that can stand in front of one.
+items := (bytes: &List(u8), from: int, to: int) -> int {
+    mut out := 0
+    for i in from..to { if bytes[i] == ',' or bytes[i] == '[' or bytes[i] == ':' { out += 1 } }
     out
 }
 

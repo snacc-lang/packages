@@ -112,6 +112,20 @@ test "the zeros that a numeric only names count for `limits.result`" {
     got is Err(why) and why.str().has("the rows are over 65536 bytes")
 }
 
+test "the values of JSON count for `limits.result` with the memory that they take" {
+    // 3_000 numbers in 6_000 bytes, each of which is read as a value of its own.
+    text := "[{"1,".repeat(3_000)}1]"
+    mut body := [u8(1)]
+    body.extend(&text.bytes())
+    all := message('D', "0001{hex.print(&size_of(body.len()))}{hex.print(&body)}")
+    mut server := wired(&all, 4096)
+    column := statements.Column("doc", oids.jsonb)
+    prepared := statements.Prepared("", [], [column], True)
+    got: Result(List(str), errors.Error) = server.collect(&"", &prepared, True)
+    got is Err(why) and why.str().has("the rows are over 65536 bytes")
+}
+size_of := (n: int) -> List(u8) { [0, 0, u8(n / 256), u8(n % 256)] }
+
 // A message as a server would write it.
 message := (tag: u8, body: &str) -> List(u8) {
     content := hex.parse(body).expect("hex")

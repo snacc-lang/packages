@@ -5,8 +5,9 @@ pub(package, engine)
 pub Limits := (
     // Bytes of one message, which holds one row.
     message: int = 64 * 1_048_576
-    // Bytes of the rows that one `all` collects, with the zeros that a `numeric` only names.
-    // `rows` reads any number of rows.
+    // About the memory of the rows that one `all` collects, in bytes: what each value takes once
+    // it is read, which for many small values is far more than they took on the way. `rows` reads
+    // any number of rows.
     result: int = 1_073_741_824
     // Notifications and notices that wait for somebody to take them.
     notifications: int = 10_000
