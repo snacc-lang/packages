@@ -111,7 +111,6 @@ A secret is random bytes and no password: whoever has one token can try password
 - Everybody can read the claims. They are signed and not encrypted.
 - It reads a token of any length, in a time that grows with it. A limit belongs to the server that receives it.
 - A `KeySet` leaves out what checks no token here, like a key with `"use": "enc"`, and what has a private half such as `d`, since anybody could sign with it. It says why in `skipped`. An RSA key without an `alg` is `RS256`.
-- A `KeySet` with RSA keys cannot be printed, since `std.crypto.rsa` does not give out its numbers.
 - Encrypted tokens (JWE), the JSON form of JWS, `ES256K` and Ed448 are not here.
 
 Every name, in one test:

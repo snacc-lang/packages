@@ -44,6 +44,20 @@ test "a set goes there and back, and a token finds its key" {
     set.find(&jwt.seal(&[1], &one, &source, id = Some("z"))) is None
     set.find(&"no token") is None
 }
+test "an RSA key is printed as it was read" {
+    modulus := [
+        "wzXof4cZkAcolKdMY8uX504ZStmhRE-WUFxqtNN6KejeuzX8HJsuJ4b7LX4PLgl5xs742mn4WHukF97jNNU_"
+        "liYLii_NZ-fmvYQ8tP35_Ke-LOFrAy71NTFXgNI8XEJxWatGSp2FOEDxPQ9UirhZbxmhXxqGAxNdO2F2EmoM"
+        "otJoRe-NHJhL1MPu_8DxYP9u7-wRgcG3DPSl7uGk-nKFYS7gzFTxLVhaABkhVfTC2t8GH52U7elC5pAv_x6q"
+        "WeStT2R3C5m1Q9Otew83XsPw6UL3jUYK49tCt8RXDV-ZPTzqD5TPhncdw5Dbq_bOAiamSzJ8cEjPQfVxrDrc"
+        "qkEgsw"
+    ].join("")
+    for alg in ["RS256", "PS512"] {
+        text :=
+            "\{\"keys\":[\{\"kty\":\"RSA\",\"use\":\"sig\",\"alg\":\"{alg}\",\"kid\":\"a\",\"n\":\"{modulus}\",\"e\":\"AQAB\"\}]\}"
+        jwt.KeySet.parse(&text)?.print() == Ok(text)
+    }
+}
 test "two keys that both fit are no answer" {
     set := jwt.KeySet.parse(
         &"\{\"keys\": [\{\"kid\": \"a\", {edwards}\}, \{\"kid\": \"a\", {edwards}\}]\}"

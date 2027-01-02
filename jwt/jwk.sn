@@ -5,6 +5,7 @@ use std.crypto.ecdsa
 use std.crypto.ed25519
 use std.crypto.rsa
 use std.encoding.base64
+use std.encoding.binary
 use std.encoding.json
 use std.lists
 use std.secret
@@ -37,8 +38,8 @@ pub Jwk := (id: Option(str), key: Verifier) {
                 kty = "EC"
                 alg = self.key.algorithm()
                 kid = self.id.copy()
-                crv = crv
-                x = part(&point.slice(1, 1 + half))
+                crv = Some(crv)
+                x = Some(part(&point.slice(1, 1 + half)))
                 y = Some(part(&point.slice(1 + half, point.len())))
             )
         }
@@ -50,14 +51,25 @@ pub Jwk := (id: Option(str), key: Verifier) {
                 kty = "OKP"
                 alg = self.key.algorithm()
                 kid = self.id.copy()
-                crv = "Ed25519"
-                x = part(&key.bytes())
-                y = None
+                crv = Some("Ed25519")
+                x = Some(part(&key.bytes()))
             ))
             Hs256(_) | Hs384(_) | Hs512(_) => Err(
                 Member("kty", "would be `oct`: a secret is not published")
             )
-            _ => Err(Member("n", "is not to be had from a key of `std.crypto.rsa`"))
+            Rs256(key) | Rs384(key) | Rs512(key) | Ps256(key) | Ps384(key) | Ps512(key) => {
+                (modulus, exponent) := key.parts()
+                mut power: List(u8) = []
+                binary.push_uint(&mut power, u64(exponent), 4, binary.Big)
+                front := power.find_by((byte) { byte != 0 }).or(0)
+                Ok(Written(
+                    kty = "RSA"
+                    alg = self.key.algorithm()
+                    kid = self.id.copy()
+                    n = Some(part(&modulus))
+                    e = Some(part(&power.slice(front, power.len())))
+                ))
+            }
         }
     }
 }
@@ -93,8 +105,7 @@ pub KeySet := (keys: List(Jwk), skipped: List((id: Option(str), why: Error)) = [
         }
         Ok(out)
     }
-    // The set as text, to publish it. An error for a secret, and for an RSA key, whose numbers
-    // `std.crypto.rsa` does not give out.
+    // The set as text, to publish it. An error for a secret.
     pub print := (&self) -> Result(str, Error) {
         mut all: List(Written) = []
         for one in &self.keys { all.push(one.written()?) }
@@ -419,7 +430,9 @@ Written := (
     purpose: str = "sig"
     alg: str
     kid: Option(str)
-    crv: str
-    x: str
-    y: Option(str)
+    crv: Option(str) = None
+    x: Option(str) = None
+    y: Option(str) = None
+    n: Option(str) = None
+    e: Option(str) = None
 )
