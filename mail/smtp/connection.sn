@@ -27,8 +27,8 @@ pub Receipt := (
     refused: List(errors.Refused)
 )
 
-pub Connection(S: tls.Transport, C: time.Clock) := priv (
-    wire: wire.Wire(S, C)
+pub Connection(S: tls.Transport) := priv (
+    wire: wire.Wire(S)
     options: options.Options
     can: features.Features
 ) {
@@ -283,7 +283,7 @@ pub over(S: tls.Transport, R: random.Source, C: time.Clock) := (
     roots: Option(&x509.Roots)
     source: &R
     clock: &C
-) -> Result(Connection(S, C), SendError) {
+) -> Result(Connection(S), SendError) {
     to.checked()?
     began := clock.steady()
     // What is left of the time for all of it.

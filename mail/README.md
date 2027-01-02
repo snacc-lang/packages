@@ -67,7 +67,7 @@ Write `@` in a user as `%40`, and other signs of a password in the same way: `ur
 - **`Unsure` means that it may have arrived**: all of it was sent, and no answer came. Who sends it again may send it twice.
 - **Every wait has an end.** An answer has a minute (`timeout`), the one to a whole message ten (`patience`), and all of `connect` or of one `send` half an hour (`total`), however slowly the server talks.
 - No error has the password in it, also when a server repeats it.
-- A function that takes a connection calls it `&mut mail.Connection(net.Stream, time.SystemClock)`.
+- A function that takes a connection calls it `&mut mail.Connection(net.Stream)`.
 - An address that is not ASCII needs a server with SMTPUTF8. A domain alone can be made ASCII with the package [idna](../idna).
 
 | It says | What helps |

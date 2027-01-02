@@ -163,7 +163,7 @@ Server {
         &self
         to: options.Options
         talk: (
-            connection.Connection(testing.Pipe, testing.VirtualClock)
+            connection.Connection(testing.Pipe)
         ) -> Result(T, errors.SendError)
     ) -> (Result(T, errors.SendError), List(str)) {
         world := testing.tasks(1)

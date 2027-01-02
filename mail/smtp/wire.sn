@@ -34,9 +34,9 @@ most := 100_000
 // they do not know.
 hidden := "(it has the login in it, and is not shown)"
 
-pub Wire(S: tls.Transport, C: time.Clock) := (
+pub Wire(S: tls.Transport) := (
     below: Link(S)
-    clock: &C
+    clock: &any time.Clock
     // How long a whole answer may take, so that one byte at a time does not go on for ever.
     timeout: int
     // When all of what goes on now has to be over, on the steady clock.
@@ -46,7 +46,7 @@ pub Wire(S: tls.Transport, C: time.Clock) := (
     priv broken: Option(str) = None
     priv secrets: List(str) = []
 ) {
-    pub new := (below: Link(S), clock: &C, timeout: int) -> Wire(S, C) {
+    pub new := (below: Link(S), clock: &any time.Clock, timeout: int) -> Wire(S) {
         Wire(below, clock, timeout)
     }
     pub is_secure := (&self) -> bool { self.below is Secure(_) }
