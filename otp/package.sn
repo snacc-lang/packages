@@ -41,9 +41,10 @@ pub Problem := Base32 | Digits | Other | Missing(str) | Wrong(str) | Colon {
 }
 // A shared secret and how passwords are made of it.
 pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
-    // Panics for other than 6 to 8 digits.
+    // Panics for other than 6 to 8 digits, and for an empty secret.
     pub new := (secret: &List(u8), digits: int = 6, algorithm: Algorithm = Sha1) -> Key {
         if digits < 6 or digits > 8 { panic("a password has 6 to 8 digits, not {digits}") }
+        if secret.len() == 0 { panic("a secret has at least one byte") }
         Key(Secret.from(secret.copy()), digits, algorithm)
     }
     // A new one, as long as the hash: RFC 4226 asks for that.
@@ -82,9 +83,9 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
         mut message: List(u8) = []
         binary.push(&mut message, counter, binary.Big)
         digest := self.algorithm is {
-            Sha1 => hmac.of(sha1.Hasher.new, self.secret.reveal(), &message).bytes()
-            Sha256 => hmac.of(sha2.Sha256.new, self.secret.reveal(), &message).bytes()
-            Sha512 => hmac.of(sha2.Sha512.new, self.secret.reveal(), &message).bytes()
+            Sha1 => hmac.of(sha1.Hasher.new, &self.secret, &message).bytes()
+            Sha256 => hmac.of(sha2.Sha256.new, &self.secret, &message).bytes()
+            Sha512 => hmac.of(sha2.Sha512.new, &self.secret, &message).bytes()
         }
         // RFC 4226, 5.3, takes the place from the digest, which is secret: each place is read.
         at := bits.and(digest[digest.len() - 1], 15)
