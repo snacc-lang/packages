@@ -16,7 +16,7 @@ pub Private := (number: Array(u64, 5), content: Secret(List(u8))) {
     pub drop := (&mut self) { modulus.wipe(&mut self.number) }
     // One in 2^127 is thrown away.
     pub random := (source: &random.Source) -> Private {
-        while { if Private.from(drawn(source).reveal()) is Some(out) { return out } }
+        while { Private.from(drawn(source).reveal()) is Some(out) => return out }
     }
     // The high byte first. None for another length, for 0 and from the order on.
     pub from := (bytes: &List(u8)) -> Option(Private) {
@@ -32,7 +32,7 @@ pub Private := (number: Array(u64, 5), content: Secret(List(u8))) {
         out := Private.from(number.reveal())?
         beside.len() == 0 => Some(out)
         own := out.public()
-        for one in &beside { if Public.from(one)?.content != own.content { return None } }
+        for one in &beside { Public.from(one)?.content != own.content => return None }
         Some(out)
     }
     pub public := (&self) -> Public {

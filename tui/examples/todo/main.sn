@@ -100,7 +100,7 @@ main := (sys: System) -> Result((), io.Error) {
         board.view(&mut frame)
         screen.show(frame)?
         Some(event) := screen.next()? else => continue
-        if not board.update(&event) { return Ok(()) }
+        not board.update(&event) => return Ok(())
     }
 }
 

@@ -68,7 +68,7 @@ pub Options := (
         if path.len() > 1 { out.database = Some(plain(&path.slice(1, path.len()))?) }
         if url.query() is Some(query) {
             for pair in query.split("&") {
-                if pair == "" { continue }
+                pair == "" => continue
                 Some((name, value)) := pair.cut("=") else =>
                     return Err(errors.Config("a part of the query in the address has no `=`"))
                 out.take(&plain(&name)?, plain(&value)?)?

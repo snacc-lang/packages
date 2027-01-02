@@ -94,7 +94,7 @@ divide := (whole: int, sizes: &List(Size), gap: int) -> List(int) {
     mut shared := left
     for (i, size) in sizes.enumerate() {
         weight := &size is { Fill(n) => some(n), Least(_) => 1, _ => 0 }
-        if weights == 0 or weight == 0 { continue }
+        weights == 0 or weight == 0 => continue
         share := shared * weight / weights
         out[i] += share
         shared -= share

@@ -134,10 +134,10 @@ chunks := (src: &List(u8), at: &mut int, major: int) -> Result(List(u8), problem
         Some(first) := src.get(at) else => return Err(cut())
         if first == 0xFF { at += 1, break }
         piece := start(src, at)?
-        if piece.major != major or piece.more == 31 { return Err(bad(first)) }
+        piece.major != major or piece.more == 31 => return Err(bad(first))
         part := taken(src, at, piece.n)?
         // Each part of a text is UTF-8 by itself.
-        if major == 3 and not str.from(&part).is_utf8() { return Err(problem.BadUtf8) }
+        major == 3 and not str.from(&part).is_utf8() => return Err(problem.BadUtf8)
         out.extend(&part)
     }
     Ok(out)

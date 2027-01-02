@@ -84,7 +84,7 @@ comment := (sql: &str, at: int) -> int {
 dollar := (sql: &str, at: int) -> int {
     mut end := at + 1
     while end < sql.len() and sql[end] != '$' {
-        if not is_name(sql[end]) { return at + 1 }
+        not is_name(sql[end]) => return at + 1
         end += 1
     }
     end >= sql.len() => at + 1
@@ -93,7 +93,7 @@ dollar := (sql: &str, at: int) -> int {
     while from + size <= sql.len() {
         mut same := True
         for i in 0..size { if sql[from + i] != sql[at + i] { same = False } }
-        if same { return from + size }
+        same => return from + size
         from += 1
     }
     sql.len()

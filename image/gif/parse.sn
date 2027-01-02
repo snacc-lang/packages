@@ -83,7 +83,7 @@ blocks := (from: &mut cursor.Cursor) -> Result(List(u8), Error) {
     mut out: List(u8) = []
     while {
         length := from.byte("a block")?
-        if length == 0 { break }
+        length == 0 => break
         at := from.take(length, "a block")?
         out.extend_slice(from.src, at, at + length)
     }
@@ -155,10 +155,9 @@ image := (
             for x in 0..wide {
                 index := int(indices[at])
                 at += 1
-                if index == control.clear { continue }
-                if index * 3 >= colors.len() {
+                index == control.clear => continue
+                index * 3 >= colors.len() =>
                     return Err(from.broken("color {index} is not in the table"))
-                }
                 to := line + x * 4
                 canvas[to] = colors[index * 3]
                 canvas[to + 1] = colors[index * 3 + 1]
@@ -210,7 +209,7 @@ pub read := (src: &List(u8), limits: &Limits, one: bool) -> Result(Read, Error) 
         }
         // Every frame is a whole screen.
         needed := (out.stills.len() + 1) * canvas.len()
-        if needed > limits.bytes { return Err(from.fail(.Large("bytes", needed, limits.bytes))) }
+        needed > limits.bytes => return Err(from.fail(.Large("bytes", needed, limits.bytes)))
         image(
             &mut from
             &control

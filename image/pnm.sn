@@ -33,7 +33,7 @@ number := (from: &mut cursor.Cursor, what: str) -> Result(int, Error) {
         value = value * 10 + int(from.src[from.at] - '0')
         digits += 1
         from.at += 1
-        if value > 0xFFFF_FFFF { return Err(from.broken("{what} is too large")) }
+        value > 0xFFFF_FFFF => return Err(from.broken("{what} is too large"))
     }
     digits == 0 => Err(from.broken("{what} is no number"))
     Ok(value)
@@ -85,9 +85,8 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(Sheet, Error) {
         } else {
             value = from.byte("the pixels")?
         }
-        if value > found.most {
+        value > found.most =>
             return Err(from.broken("a sample of {value} where {found.most} is the most"))
-        }
         scaled := (value * full + found.most / 2) / found.most
         if bytes == 2 { out.push(u8.truncate(scaled / 256)) }
         out.push(u8.truncate(scaled))

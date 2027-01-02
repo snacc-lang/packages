@@ -13,7 +13,7 @@ pub Sheet := (width: int, height: int, layout: Layout, data: List(u8)) {
         step := self.layout.channels() * wide
         mut at := step - wide
         while at < self.data.len() {
-            if self.data[at] != 255 or self.data[at + wide - 1] != 255 { return False }
+            self.data[at] != 255 or self.data[at + wide - 1] != 255 => return False
             at += step
         }
         True
@@ -164,9 +164,8 @@ pub fits(P: Pixel) := (from: &Picture(P), kind: Kind, alpha: bool) -> Result((),
         Err(unfit("16-bit samples do not fit: convert the picture to 8 bits first"))
     alpha or not layout.alpha => Ok(())
     for pixel in &from.pixels {
-        if pixel.rgba().a < 0xFF00 {
+        pixel.rgba().a < 0xFF00 =>
             return Err(unfit("transparency does not fit: draw the picture on a background first"))
-        }
     }
     Ok(())
 }

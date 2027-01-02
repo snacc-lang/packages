@@ -58,6 +58,6 @@ pub element := (to: &mut printer.Printer, of: &tree.Element) -> Result((), error
     to.end()
 }
 is_blank := (text: &str) -> bool {
-    for i in 0..text.len() { if not chars.is_space(text[i]) { return False } }
+    for i in 0..text.len() { not chars.is_space(text[i]) => return False }
     True
 }

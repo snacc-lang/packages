@@ -61,7 +61,7 @@ compound(T) := (of: &tree.Element) -> Result(T, Fault) {
     for v in @T.variants {
         if @v.sealed { @panic("{T.name} has private fields") }
         written := @record.name(v.attr(), v.name)
-        if several and of.name.local != written { continue }
+        several and of.name.local != written => continue
         omits := @(T.attr() is Some(record.Ignored) or v.attr() is Some(record.Ignored))
         if @(v.fields.len() == 0) {
             if not omits { nothing(of)? }
@@ -121,7 +121,7 @@ leftovers := (of: &tree.Element, taken: &Taken) -> Result((), Fault) {
         }
     }
     for i in 0..of.nodes.len() {
-        if taken.nodes[i] { continue }
+        taken.nodes[i] => continue
         of.nodes[i] is {
             Element(child) => return Err(fault(
                 &child

@@ -72,9 +72,8 @@ Value {
                     tags: &record.Tags(T) = &@record.Tags.new()
                     mut i := 0
                     for v in @T.variants {
-                        if tags.names[i] == it {
+                        tags.names[i] == it =>
                             return Ok(v.new(for _ in @v.fields { panic("none") }))
-                        }
                         i += 1
                     }
                     Err("it is no {T.name}")
@@ -105,7 +104,7 @@ pub(engine) value(T) := (of: &T) -> Result(Value, str) {
         tags: &record.Tags(T) = &@record.Tags.new()
         mut i := 0
         for v in @T.variants {
-            if v.has(of) { return Ok(Text(tags.names[i].copy())) }
+            v.has(of) => return Ok(Text(tags.names[i].copy()))
             i += 1
         }
         Err("no variant")

@@ -59,7 +59,7 @@ so_far := (got: &str) -> str {
 }
 lasted := (nanoseconds: int) -> str {
     for (unit, name) in [(time.second, "s"), (time.millisecond, "ms")] {
-        if nanoseconds % unit == 0 { return "{nanoseconds / unit} {name}" }
+        nanoseconds % unit == 0 => return "{nanoseconds / unit} {name}"
     }
     "{nanoseconds} ns"
 }

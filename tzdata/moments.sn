@@ -38,7 +38,7 @@ pub of := (found: &source.Found) -> Moments {
                 is_over := era.end_after(save) is Some(end) and at >= end
                 // A later rule names the start too, when it has the same distance.
                 if begun.name == "" and begun.ahead == kind.ahead { begun = kind.copy() }
-                if is_over { break }
+                is_over => break
                 save = rule.save
                 if start is Some(from) and at < from { begun = kind, continue }
                 if start == Some(at) { waits = False }
@@ -61,7 +61,7 @@ pub of := (found: &source.Found) -> Moments {
 beginning := (era: &eras.Era, rules: &List(eras.Rule)) -> Kind {
     eras.Named(name) := &era.by else => named(era, era.fixed(), "")
     for rule in turns(rules, name, last_year(&[], rules)) {
-        if rule.save == 0 { return named(era, 0, &rule.letters) }
+        rule.save == 0 => return named(era, 0, &rule.letters)
     }
     panic("rules without standard time: {name}")
 }
@@ -69,7 +69,7 @@ beginning := (era: &eras.Era, rules: &List(eras.Rule)) -> Kind {
 turns := (rules: &List(eras.Rule), name: &str, last: int) -> List(eras.Rule) {
     mut out: List(eras.Rule) = []
     for rule in rules {
-        if rule.name != name { continue }
+        rule.name != name => continue
         for year in rule.from..rule.last.or(last) + 1 {
             mut one := rule.copy()
             one.first = rule.first.in_year(year)

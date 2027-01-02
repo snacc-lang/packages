@@ -45,7 +45,7 @@ whole := (bytes: &List(u8), from: int, to: int) -> Result(big.Int, str) {
         mut out := 0
         for place in from..to {
             digit := int(unit(bytes, 8 + 2 * place))
-            if digit > 9999 { return Err("a digit is over 9999") }
+            digit > 9999 => return Err("a digit is over 9999")
             out = out * 10_000 + digit
         }
         return Ok(big.Int.from(out))

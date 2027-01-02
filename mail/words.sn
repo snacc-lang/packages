@@ -89,7 +89,7 @@ pub read := (raw: &str) -> str {
     while src.find("=?", at) is Some(begin) {
         if ends is Some(end) and end < begin + 2 { ends = src.find("?=", begin + 2) }
         // None of the others has an end either.
-        if ends is None { break }
+        ends is None => break
         Some(next) := found(&src, begin) else => {
             at = begin + 2
             continue
@@ -143,7 +143,7 @@ found := (src: &str, at: int) -> Option(Found) {
     Some(Found(charset, bytes, end + 2))
 }
 until_mark := (src: &str, from: int, count: int) -> Option(int) {
-    for i in from..from + count { if src.get(i)? == '?' { return Some(i) } }
+    for i in from..from + count { src.get(i)? == '?' => return Some(i) }
     None
 }
 // Without any blank, for what folds can stand in.

@@ -67,7 +67,7 @@ pub put(T) := (item: &T, oid: u32, out: &mut List(u8)) -> Result(Option(u8), str
         form.bare
     } {
         for v in @T.variants {
-            if v.has(item) { return written(oid, @record.name(v.attr(), v.name), T.name, out) }
+            v.has(item) => return written(oid, @record.name(v.attr(), v.name), T.name, out)
         }
         panic("{T.name} has no variant for its own value")
     } else {

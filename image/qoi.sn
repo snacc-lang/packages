@@ -120,7 +120,7 @@ pub read(P: Pixel) := (src: &List(u8), limits: &Limits) -> Result(Picture(P), Er
     from.at = at
     end := from.take(8, "the end marker")?
     for i in 0..8 {
-        if src[end + i] != ending[i] { return Err(from.broken("no end marker behind the pixels")) }
+        src[end + i] != ending[i] => return Err(from.broken("no end marker behind the pixels"))
     }
     Ok(Picture(width, height, out))
 }

@@ -15,12 +15,11 @@ scan.Reader {
         while {
             _ = self.blanks()
             self.comment()
-            if self.peek() != '\n' and self.peek() != '\r' { return Ok(()) }
+            self.peek() != '\n' and self.peek() != '\r' => return Ok(())
             self.newline()
-            if self.marker('-') or self.marker('.') {
+            self.marker('-') or self.marker('.') =>
                 return Err(self.expected("the end of the brackets"))
-            }
-            if not self.line_done() and self.indent <= n { return Err(self.fault(fault.Indent)) }
+            not self.line_done() and self.indent <= n => return Err(self.fault(fault.Indent))
         }
     }
     // A node that stands between brackets, or as a key in front of `:`.
@@ -132,11 +131,11 @@ scan.Reader {
         mut items: List(int) = []
         while {
             self.gap(n)?
-            if self.peek() == ']' { break }
+            self.peek() == ']' => break
             items.push(self.flow_entry(n)?)
             self.gap(n)?
-            if self.peek() == ']' { break }
-            if self.peek() != ',' { return Err(self.expected("`,` or `]`")) }
+            self.peek() == ']' => break
+            self.peek() != ',' => return Err(self.expected("`,` or `]`"))
             self.at += 1
         }
         self.at += 1
@@ -214,7 +213,7 @@ scan.Reader {
         mut items: List(int) = []
         while {
             self.gap(n)?
-            if self.peek() == '\}' { break }
+            self.peek() == '\}' => break
             if self.peek() == '?' and (scan.blankz(self.peek(1)) or scan.flowing(self.peek(1))) {
                 self.at += 1
                 self.gap(n)?
@@ -232,8 +231,8 @@ scan.Reader {
             } else {
                 items.push(self.scalar("", Plain, end, end, &props.Props()))
             }
-            if self.peek() == '\}' { break }
-            if self.peek() != ',' { return Err(self.expected("`,` or `\}`")) }
+            self.peek() == '\}' => break
+            self.peek() != ',' => return Err(self.expected("`,` or `\}`"))
             self.at += 1
         }
         self.at += 1

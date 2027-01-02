@@ -24,8 +24,8 @@ pub find := (
     mut out: List(symbols.Import) = []
     for section in &of.sections {
         // `.plt`, `.plt.sec` and `.plt.got`.
-        if not section.name.starts_with(".plt") or not section.rights.execute { continue }
-        if section.offset + section.size > src.bytes.len() { continue }
+        not section.name.starts_with(".plt") or not section.rights.execute => continue
+        section.offset + section.size > src.bytes.len() => continue
         found := of.cpu is {
             Amd64 | I386 => intel(src, section, &table)
             Aarch64 => arm(src, section)
@@ -53,7 +53,7 @@ intel := (
     for i in 0..of.size / step {
         for at in i * step..(i + 1) * step - 5 {
             place := of.offset + at
-            if src.bytes[place] != 0xFF { continue }
+            src.bytes[place] != 0xFF => continue
             far: i32 = binary.read(&src.bytes, place + 2)
             distance := u64.truncate(far)
             word := src.bytes[place + 1] is {
@@ -74,8 +74,8 @@ arm := (src: &source.Source, of: &layout.Section) -> List((u64, u64)) {
     op := (i: int) -> u32 { binary.read(&src.bytes, of.offset + i * 4) }
     for i in 0..of.size / 4 - 1 {
         (page, load) := (op(i), op(i + 1))
-        if bits.and(page, 0x9F00_001F) != 0x9000_0010 { continue }
-        if bits.and(load, 0xFFC0_03FF) != 0xF940_0211 { continue }
+        bits.and(page, 0x9F00_001F) != 0x9000_0010 => continue
+        bits.and(load, 0xFFC0_03FF) != 0xF940_0211 => continue
         here := of.address +% u64(i * 4)
         low := bits.and(bits.shr(page, 29), 3)
         high := bits.and(bits.shr(page, 5), 0x7_FFFF)

@@ -59,13 +59,11 @@ gray := Layout(False, False, 8)
 pub read(P: Pixel) := (src: &List(u8), limits: &Limits) -> Result(Picture(P), Error) {
     mut file := markers.read(src, limits, False)?
     for part in &file.frame.parts {
-        if file.frame.h % part.h != 0 or file.frame.v % part.v != 0 {
-            return Err(Error(
-                Some(.Jpeg)
-                0,
-                .Unsupported("sampling factors that do not divide each other")
-            ))
-        }
+        file.frame.h % part.h != 0 or file.frame.v % part.v != 0 => return Err(Error(
+            Some(.Jpeg)
+            0,
+            .Unsupported("sampling factors that do not divide each other")
+        ))
     }
     Ok(assembled(&mut file))
 }

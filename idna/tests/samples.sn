@@ -36,7 +36,7 @@ Case := (line: str, source: str, unicode: str, wire: str, shown: str, sent: str)
         mut out: List(str) = []
         if not strict { out.extend(&["V2", "V3"]) }
         labels := self.wire.split(".")
-        empty := labels.find((one) { one.len() == 0 })
+        empty := labels.find_by((one) { one.len() == 0 })
         is_rooted := labels.len() > 1 and empty == Some(labels.len() - 1)
         if is_rooted { out.push("X4_2") }
         // `A4_2` is a label that is too long as well.
@@ -63,7 +63,7 @@ cases := () -> List(Case) {
     for line in str.from(&file).lines() {
         (said, _) := line.cut("#").or((line.str(), ""))
         cells := said.split(";").strs()
-        if cells.len() < 5 { continue }
+        cells.len() < 5 => continue
         source := plain(&cells[0])
         // An empty cell says that it is as the one before.
         unicode := { cells[1].trim() == "" => source.copy(), plain(&cells[1]) }
@@ -77,7 +77,7 @@ cases := () -> List(Case) {
 test "IdnaTestV2" {
     all := cases()
     all.len() == 6396
-    wrong := all.find((one) { not one.is_judged(False) }) is {
+    wrong := all.find_by((one) { not one.is_judged(False) }) is {
         Some(at) => all[at].line.copy()
         None => ""
     }
@@ -85,11 +85,11 @@ test "IdnaTestV2" {
 }
 test "IdnaTestV2, with `strict`" {
     all := cases()
-    wrong := all.find((one) { not one.is_judged(True) }) is {
+    wrong := all.find_by((one) { not one.is_judged(True) }) is {
         Some(at) => all[at].line.copy()
         None => ""
     }
     wrong == ""
     // Most of them are names there too.
-    all.count((one) { idna.ascii(&one.source, strict = True) is Ok(_) }) > 300
+    all.count_by((one) { idna.ascii(&one.source, strict = True) is Ok(_) }) > 300
 }

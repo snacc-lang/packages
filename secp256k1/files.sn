@@ -80,7 +80,7 @@ outer := (bytes: &List(u8)) -> Option((der.Reader, Option(List(u8)))) {
 filled := (number: &Secret(List(u8))) -> Option(Secret(List(u8))) {
     given := number.reveal()
     count := given.len()
-    for i in 0..count - size { if given[i] != 0 { return None } }
+    for i in 0..count - size { given[i] != 0 => return None }
     mut out: List(u8) = []
     out.reserve(size)
     for _ in 0..size - count { out.push(0) }

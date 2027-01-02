@@ -76,7 +76,7 @@ Peer(S: tls.Transport) := (below: wire.Link(S), inbox: List(u8) = [], heard: Lis
                 return Some(out)
             }
             Ok(got) := self.below.read(4096) else => return None
-            if got.len() == 0 { return None }
+            got.len() == 0 => return None
             self.inbox.extend(&got)
         }
     }
@@ -144,7 +144,7 @@ Server {
                 }
                 answer = Some("")
             }
-            if answer is Some(text) and not peer.say(&text) { break }
+            answer is Some(text) and not peer.say(&text) => break
             if word == "STARTTLS" and answer is Some(text) and text.starts_with("220") {
                 Peer(open, _, heard) := peer
                 wire.Link.Plain(bare) := open else => panic("TLS twice")

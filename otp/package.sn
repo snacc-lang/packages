@@ -113,7 +113,7 @@ pub Key := priv (secret: Secret(List(u8)), digits: int, algorithm: Algorithm) {
         mut found: u64 = 0
         for i in 0..window + 1 {
             // The last number has none behind it to store, so it is never taken.
-            if u64(i) >= u64.max() - counter { break }
+            u64(i) >= u64.max() - counter => break
             next := counter + u64(i)
             same := constant.equal_bytes(&code.bytes(), &self.hotp(next).bytes())
             found = same.select(next + 1, found)
@@ -206,9 +206,9 @@ pub parse := (text: &str) -> Result(Address, Problem) {
     mut seen: List(str) = []
     for part in url.query().ok_or(Problem.Missing("secret"))?.split("&") {
         (name, escaped) := part.cut("=").ok_or(Problem.Wrong("query"))?
-        if not parameters.has(&name) { continue }
+        not parameters.has(&name) => continue
         // Of two secrets, or two of anything, nobody knows which one is meant.
-        if seen.has(&name) { return Err(Wrong(name)) }
+        seen.has(&name) => return Err(Wrong(name))
         seen.push(name.copy())
         value := urls.unescape(&escaped).ok_or(Problem.Wrong(name))?
         number := int.parse(value).ok_or(Problem.Wrong(name))

@@ -95,8 +95,8 @@ pub Reader(T, R: io.Reader) := priv (from: &R, items: Feed(T), done: bool) {
     // next one follows. After any other error there is no more.
     pub next := (&mut self) -> Option(Result(T, problem.BinaryError)) {
         while not self.done {
-            if self.items.next() is Some(got) { return Some(got) }
-            if self.items.broken { break }
+            self.items.next() is Some(got) => return Some(got)
+            self.items.broken => break
             self.from.read(chunk) is {
                 Ok(piece) => {
                     if piece.len() > 0 {

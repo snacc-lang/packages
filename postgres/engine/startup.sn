@@ -36,8 +36,8 @@ wire.Wire(S: tls.Transport) {
         // A server says a few dozen things here.
         for _ in 0..1_000 {
             frame := self.next()?
-            if frame.tag == 'Z' { return Ok(key) }
-            if frame.tag == 'E' { return Err(self.failed(&frame, &"")) }
+            frame.tag == 'Z' => return Ok(key)
+            frame.tag == 'E' => return Err(self.failed(&frame, &""))
             if frame.tag == 'K' {
                 mut all := self.body(&frame)
                 key.process = all.int32()?
@@ -57,7 +57,7 @@ wire.Wire(S: tls.Transport) {
         // Version 3.0.
         self.out.int32(196_608)
         for (name, value) in &given {
-            if value.has(&"\x00") { return Err(errors.Config("{name} has a byte 0")) }
+            value.has(&"\x00") => return Err(errors.Config("{name} has a byte 0"))
             self.out.text(&name)
             self.out.text(&value)
         }
@@ -135,7 +135,7 @@ wire.Wire(S: tls.Transport) {
         mut names: List(str) = []
         mut from := 0
         for i in 0..offered.len() {
-            if offered[i] != 0 { continue }
+            offered[i] != 0 => continue
             if i > from { names.push(str.from_slice(offered, from, i)) }
             from = i + 1
         }

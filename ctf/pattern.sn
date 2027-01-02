@@ -44,7 +44,7 @@ made := (count: int, size: int, letters: &str) -> List(u8) {
         period := word.len()
         for i in period..size { word.push(word[i - period]) }
         while word.len() > 0 and word[word.len() - 1] == letters.len() - 1 { _ = word.pop() }
-        if word.len() == 0 { break }
+        word.len() == 0 => break
         word[word.len() - 1] += 1
     }
     out

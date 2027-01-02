@@ -89,10 +89,10 @@ differ := (all: &List(nodes.Node), items: &List(int)) -> bool {
     for i in 0..items.len() / 2 {
         node := &all[items[i * 2]]
         Scalar(text, style) := &node.kind else => return False
-        if node.tag is Some(_) { return False }
-        if style is Plain and not (schema.resolve(text) is Text) { return False }
+        node.tag is Some(_) => return False
+        style is Plain and not (schema.resolve(text) is Text) => return False
         for j in 0..i {
-            if all[items[j * 2]].kind is Scalar(other, _) and other == text { return False }
+            all[items[j * 2]].kind is Scalar(other, _) and other == text => return False
         }
     }
     True
@@ -103,11 +103,11 @@ pub check := (all: &List(nodes.Node)) -> Result((), fault.Fault) {
     for node in all {
         Mapping(items, _) := &node.kind else => continue
         count := items.len() / 2
-        if count < 2 or (count <= few and differ(all, items)) { continue }
+        count < 2 or (count <= few and differ(all, items)) => continue
         mut seen: maps.Set(int) = maps.Set.new()
         for i in 0..count {
             key := items[i * 2]
-            if seen.add_new(numbers.of(all, key)) { continue }
+            seen.add_new(numbers.of(all, key)) => continue
             what := {
                 all[key].kind is {
                     Scalar(text, _) => problem.Problem.Duplicate(excerpt.brief(text))

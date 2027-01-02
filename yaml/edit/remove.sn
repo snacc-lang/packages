@@ -82,7 +82,7 @@ between := (src: &str, tree: &nodes.Tree, from: int, end: int) -> str {
     mark := lines.before(src, &tree.comments, from)
     mark < 0 or src[mark] != ',' => without(src, from, end)
     for place in &tree.comments {
-        if place > mark and place < from { return without(src, from, end) }
+        place > mark and place < from => return without(src, from, end)
     }
     without(src, mark, end)
 }

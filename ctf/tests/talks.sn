@@ -2,6 +2,7 @@ use ctf
 use must
 use std.crypto.tls
 use std.crypto.x509
+use std.io
 use std.process
 use std.strings
 use std.time
@@ -47,8 +48,8 @@ pub programs := (sys: &System) -> Result {
     )?
     must.same("the environment", &asked.line()?, &"given")
 }
-pub terminals := (sys: &System) -> Result {
-    sh := sys.process.program("/bin/sh")?
+pub terminals := (programs: &process.Process) -> Result {
+    sh := programs.program("/bin/sh")?
     mut one := ctf.terminal(&sh, ["-c", "test -t 1 && stty size && cat"], size = (100, 30))?
     must.same("the size", &one.line()?, &"30 100")?
     one.send_line("twice")?
@@ -62,8 +63,8 @@ pub terminals := (sys: &System) -> Result {
     must.same("as it is", &bare.exact(7)?, &"\x03\x04\x7F\r\n\x11\x1A")
 }
 // Somebody at a terminal, which this program hands over to a shell that has one of its own.
-pub relayed := (sys: &System) -> Result {
-    mut one := ctf.terminal(&sys.process.current()?, ["relay"], size = (91, 33))?
+pub relayed := (programs: &process.Process) -> Result {
+    mut one := ctf.terminal(&programs.current()?, ["relay"], size = (91, 33))?
     _ = one.until("33 91\r\n")?
     one.send("\x03")?
     _ = one.until("interrupted\r\n")?
@@ -104,8 +105,8 @@ pub shell := (sys: &System) -> Result {
     Ok(())
 }
 // The log goes to a real stream, so a copy of this program writes it.
-pub logged := (sys: &System) -> Result {
-    got := sys.process.current()?.capture(&["log"])?
+pub logged := (programs: &process.Process) -> Result {
+    got := programs.current()?.capture(&["log"])?
     must.same("the log", &got.stderr.lines().strs(), &[
         "> \"one\\n\""
         "< \"one\\n\""
@@ -115,13 +116,13 @@ pub logged := (sys: &System) -> Result {
         "00000000  61 00 0a                                          |a..|"
     ])
 }
-pub log := (sys: &System) -> Result {
-    options := ctf.Options(log = Some(ctf.Log(&sys.stderr)))
+pub log := (stderr: &io.Output, programs: &process.Process) -> Result {
+    options := ctf.Options(log = Some(ctf.Log(stderr)))
     // A shell may read ahead, so what comes second is not surely for the program that it starts.
-    mut one := ctf.start(&sys.process.program("/bin/sh")?, ["-c", "cat"], options = options)?
+    mut one := ctf.start(&programs.program("/bin/sh")?, ["-c", "cat"], options = options)?
     one.send_line("one")?
     _ = one.line()?
-    one.options.log = Some(ctf.Log(&sys.stderr, .Hex))
+    one.options.log = Some(ctf.Log(stderr, .Hex))
     one.send_line("a\x00")?
     _ = one.line()?
     Ok(())

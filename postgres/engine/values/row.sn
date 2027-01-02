@@ -33,12 +33,10 @@ pub plan(R) := (columns: &List(statements.Column)) -> Result(Plan(R), str) {
                 name := @record.name(f.attr(), f.name)
                 mut found := -1
                 for (i, one) in columns.enumerate() {
-                    if one.name.lower() != name.lower() { continue }
-                    if found >= 0 {
-                        return Err(
-                            "two columns are called `{name}`: give one another name with `as`"
-                        )
-                    }
+                    one.name.lower() != name.lower() => continue
+                    found >= 0 => return Err(
+                        "two columns are called `{name}`: give one another name with `as`"
+                    )
                     found = i
                 }
                 if found < 0 and record.default(f.default()) is None {
@@ -57,9 +55,7 @@ pub plan(R) := (columns: &List(statements.Column)) -> Result(Plan(R), str) {
             }
         } else if not @(R.attr() is Some(record.Ignored)) {
             for (i, one) in columns.enumerate() {
-                if not out.has(&i) {
-                    return Err("no field of {R.name} for the column `{one.name}`")
-                }
+                not out.has(&i) => return Err("no field of {R.name} for the column `{one.name}`")
             }
         }
     }

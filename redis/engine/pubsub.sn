@@ -66,9 +66,9 @@ pub Subscriber(S: tls.Transport = link.Link) := priv (
     // wait it is waited for as long as it takes, or until the task is stopped.
     pub next := (&mut self, wait: Option(int) = None) -> Result(Option(Message), errors.Error) {
         while {
-            if self.waiting.pop_front() is Some(found) { return Ok(Some(found)) }
-            if not self.wire.waits(wait.copy())? { return Ok(None) }
-            if self.hear()? is Said(message) { return Ok(Some(message)) }
+            self.waiting.pop_front() is Some(found) => return Ok(Some(found))
+            not self.wire.waits(wait.copy())? => return Ok(None)
+            self.hear()? is Said(message) => return Ok(Some(message))
         }
     }
     // Asks for a sign of life, which `next` takes. A second one with nothing at all in between

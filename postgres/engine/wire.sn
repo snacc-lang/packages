@@ -150,7 +150,7 @@ pub Wire(S: tls.Transport) := (
     // The next message that is an answer.
     pub next := (&mut self) -> Result(Frame, errors.Error) {
         while {
-            if self.step()? is Some(frame) { return Ok(frame) }
+            self.step()? is Some(frame) => return Ok(frame)
         }
     }
     pub body := (&self, frame: &Frame) -> frames.Cursor {

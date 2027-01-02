@@ -109,7 +109,7 @@ pub Elf := (
         mut out: List(u64) = []
         what == "" => out
         for one in &self.loaded() {
-            if code and not one.rights.execute { continue }
+            code and not one.rights.execute => continue
             end := one.offset + one.size
             mut from := one.offset
             while out.len() < most and bytes.find(&self.src.bytes, what, from, end) is Some(at) {
@@ -139,7 +139,7 @@ pub Elf := (
             mut from := one.offset
             for at in one.offset..=one.offset + one.size {
                 is_over := at == one.offset + one.size
-                if not is_over and text.is_shown(self.src.bytes[at]) { continue }
+                not is_over and text.is_shown(self.src.bytes[at]) => continue
                 if at > from and at - from >= least {
                     place := one.address +% u64(from - one.offset) +% self.base
                     out.push(Text(place, str.from_slice(&self.src.bytes, from, at)))
@@ -194,13 +194,13 @@ tags := (src: &source.Source, of: &layout.Layout) -> Result(List((u64, u64)), so
     mut out: List((u64, u64)) = []
     for at in &src.table(one.offset, one.size / (step * 2), step * 2, what)? {
         pair := (src.wide_word(at, what)?, src.wide_word(at + step, what)?)
-        if pair == (0, 0) { break }
+        pair == (0, 0) => break
         out.push(pair)
     }
     Ok(out)
 }
 value := (all: &List((u64, u64)), tag: u64) -> Option(u64) {
-    for (one, value) in all { if one == tag { return Some(value) } }
+    for (one, value) in all { one == tag => return Some(value) }
     None
 }
 has_flag := (all: &List((u64, u64)), tag: u64, flag: u64) -> bool {

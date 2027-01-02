@@ -100,9 +100,8 @@ pub PublicKey := priv (half: key.Public) {
     // What `recover` needs to find this key. None when it did not sign the hash.
     pub recovery_id := (&self, hash: &List(u8), signature: &Signature) -> Option(u8) {
         for id in 0..4 {
-            if PublicKey.recover(hash, signature, u8(id)) is Some(found) and found == self {
+            PublicKey.recover(hash, signature, u8(id)) is Some(found) and found == self =>
                 return Some(u8(id))
-            }
         }
         None
     }

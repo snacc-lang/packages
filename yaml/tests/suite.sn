@@ -65,7 +65,7 @@ judge := (files: &maps.Map(str, str), case: &str) -> Option(str) {
     read is Err(why) => Some(why.str())
     Ok(ours) := read else => return None
     all.len() != ours.len() => Some("another number of documents")
-    for i in 0..all.len() { if not same(&ours[i], &all[i]) { return Some("another value") } }
+    for i in 0..all.len() { not same(&ours[i], &all[i]) => return Some("another value") }
     None
 }
 // The cases that are read as the suite says, and hold what YAML forbids in a value: a mapping that

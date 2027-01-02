@@ -36,27 +36,24 @@ pub opening := (
     while {
         from := to
         to = spaces(src, to, end)
-        if to >= end { return Err(errors.Bad(to, errors.Problem.Expected("`>`", "the end"))) }
-        if src[to] == '>' { return Ok(Opening(name, colon, attributes, False)) }
+        to >= end => return Err(errors.Bad(to, errors.Problem.Expected("`>`", "the end")))
+        src[to] == '>' => return Ok(Opening(name, colon, attributes, False))
         if src[to] == '/' {
             if to + 1 < end and src[to + 1] == '>' {
                 return Ok(Opening(name, colon, attributes, True))
             }
             return Err(bad(to, "`/` stands only before `>`"))
         }
-        if to == from { return Err(bad(to, "expected a space, `/>` or `>`")) }
+        to == from => return Err(bad(to, "expected a space, `/>` or `>`"))
         start := to
         (key, mark, behind) := qualified(src, to, end, "the name of an attribute")?
         to = spaces(src, behind, end)
-        if to >= end or src[to] != '=' {
-            return Err(bad(to, "an attribute has a value: expected `=`"))
-        }
+        to >= end or src[to] != '=' => return Err(bad(to, "an attribute has a value: expected `=`"))
         to = spaces(src, to + 1, end)
         (value, after) := quoted(src, to, end, declarations)?
         to = after
-        if attributes.len() == most {
+        attributes.len() == most =>
             return Err(errors.Bad(start, errors.Problem.TooMany("attributes", most)))
-        }
         attributes.push(Written(key, mark, value, start))
     }
 }
@@ -73,7 +70,7 @@ pub qualified := (
     // Nearly every name has no colon.
     mut colon: Option(int) = None
     for i in at..to {
-        if src[i] != ':' { continue }
+        src[i] != ':' => continue
         Some(only) := chars.colon_of(src, at, to) else =>
             return Err(bad(at, "a name has one `:` at most, with a name on each side"))
         colon = Some(only - at)
@@ -111,7 +108,7 @@ quoted := (
             out.extend_slice(src, from, to)
             return Ok((str.from(&out), to + 1))
         }
-        if c == '<' { return Err(bad(to, "`<` in the value of an attribute: write `&lt;`")) }
+        c == '<' => return Err(bad(to, "`<` in the value of an attribute: write `&lt;`"))
         if c == '&' {
             changed = True
             out.extend_slice(src, from, to)
@@ -153,7 +150,7 @@ pub characters := (
     mut plain := from
     while at < to {
         stop := special(src, at, to)
-        if stop == to { break }
+        stop == to => break
         if src[stop] == '&' {
             out.extend_slice(src, plain, stop)
             (reference, after) := entities.reference(src, stop, to)?
@@ -169,9 +166,8 @@ pub characters := (
             plain = after
             continue
         }
-        if stop - from >= 2 and src[stop - 1] == ']' and src[stop - 2] == ']' {
+        stop - from >= 2 and src[stop - 1] == ']' and src[stop - 2] == ']' =>
             return Err(bad(stop - 2, "`]]>` in text: write `]]&gt;`"))
-        }
         at = stop + 1
     }
     out.extend_slice(src, plain, to)
@@ -183,7 +179,7 @@ special := (src: &List(u8), from: int, to: int) -> int {
     while at + 32 <= to {
         block: Simd(u8, 32) = Simd.load(src, at)
         found := block.eq(Simd.splat('&')).or(block.eq(Simd.splat('>'))).bits()
-        if found != 0 { return at + numbers.trailing_zeros(found) }
+        found != 0 => return at + numbers.trailing_zeros(found)
         at += 32
     }
     while at < to and src[at] != '&' and src[at] != '>' { at += 1 }

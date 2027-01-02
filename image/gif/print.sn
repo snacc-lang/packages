@@ -24,11 +24,9 @@ paletted := (from: &Sheet) -> Result(Paletted, Error) {
     for i in 0..from.width * from.height {
         at := i * channels
         alpha := { from.layout.alpha => int(from.data[at + channels - 1]), 255 }
-        if alpha != 0 and alpha != 255 {
-            return Err(unfit(
-                "GIF has no half transparency: draw the picture on a background first"
-            ))
-        }
+        alpha != 0 and alpha != 255 => return Err(unfit(
+            "GIF has no half transparency: draw the picture on a background first"
+        ))
         r := int(from.data[at])
         g := { color => int(from.data[at + 1]), r }
         b := { color => int(from.data[at + 2]), r }
@@ -84,12 +82,10 @@ pub write := (
     mut frames: List(Paletted) = []
     mut see := False
     for still in stills {
-        if still.sheet.width != width or still.sheet.height != height {
+        still.sheet.width != width or still.sheet.height != height =>
             return Err(unfit("the frames of a GIF have one size"))
-        }
-        if still.delay < 0 or still.delay > 65_535 {
+        still.delay < 0 or still.delay > 65_535 =>
             return Err(unfit("a delay of {still.delay} hundredths of a second"))
-        }
         frame := paletted(&still.sheet.plain(.Gif, True)?)?
         if frame.clear >= 0 { see = True }
         frames.push(frame)
@@ -109,8 +105,8 @@ pub write := (
         out.push(0)
     }
     for text in comments {
-        if text.key != "Comment" { return Err(unfit("GIF keeps only texts called `Comment`")) }
-        if not text.value.is_utf8() { return Err(unfit("a comment is not UTF-8")) }
+        text.key != "Comment" => return Err(unfit("GIF keeps only texts called `Comment`"))
+        not text.value.is_utf8() => return Err(unfit("a comment is not UTF-8"))
         out.extend(&[0x21, 0xFE])
         mut data: List(u8) = []
         data.push_str(&text.value)

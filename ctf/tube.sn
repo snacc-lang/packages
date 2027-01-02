@@ -339,7 +339,7 @@ pub Found := (before: str, groups: List(Option(str)), names: List(Option(str))) 
     }
     // The same by its name.
     pub named := (&self, name: str) -> Option(str) {
-        for (i, one) in self.names.enumerate() { if one == Some(name) { return self.get(i) } }
+        for (i, one) in self.names.enumerate() { one == Some(name) => return self.get(i) }
         None
     }
 }

@@ -227,8 +227,8 @@ server.State {
     set := (&mut self, words: &List(str)) -> Answer {
         there := self.keys.held.has(&words[1])
         for option in &words.slice(3, words.len()) {
-            if option == "NX" and there { return .Nothing }
-            if option == "XX" and not there { return .Nothing }
+            option == "NX" and there => return .Nothing
+            option == "XX" and not there => return .Nothing
         }
         self.keys.held.set(&words[1], .Text(words[2].copy()))
         self.keys.touch(&words[1]),
@@ -280,7 +280,7 @@ server.State {
             .Wrong("EXECABORT Transaction discarded because of previous errors.")
         for one in &watched {
             (key, version) := one
-            if self.keys.version(key) != version { return .Nothing }
+            self.keys.version(key) != version => return .Nothing
         }
         mut all: List(Answer) = []
         for words in &queued {
@@ -304,7 +304,7 @@ server.State {
                 )
             }
             for pattern in &self.peers[i].patterns.copy() {
-                if not fits(pattern, channel) { continue }
+                not fits(pattern, channel) => continue
                 reached += 1
                 self.say(
                     i

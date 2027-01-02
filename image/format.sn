@@ -15,7 +15,7 @@ pub Format :=
 begins := (src: &List(u8), with: &List(u8)) -> bool {
     src.len() < with.len() => False
     for i in 0..with.len() {
-        if src[i] != with[i] { return False }
+        src[i] != with[i] => return False
     }
     True
 }

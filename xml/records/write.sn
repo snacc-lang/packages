@@ -69,14 +69,14 @@ compound(T) := (
     _ = @{ none: Option(T) = None, plan.checked(&none) }
     for v in @T.variants {
         if @v.sealed { @panic("{T.name} has private fields") }
-        if not v.has(of) { continue }
+        not v.has(of) => continue
         if @(v.fields.len() == 0) {
             to.start(&name.Tag(called))?
             return to.end()
         }
         if @(v.fields.len() == 1) {
             for f in @v.fields {
-                if @(f.name == "") { return element(&of.@f, to, called) }
+                @(f.name == "") => return element(&of.@f, to, called)
             }
         }
         mut tag := name.Tag(called)
@@ -102,7 +102,7 @@ compound(T) := (
                 @(f.attr() is Some(plan.Place.Choice)) => choice(&of.@f, to, marked, &tag.name.ns)
                 field(&of.@f, to, &key, marked, &tag.name.ns)
             }
-            if got is Err(wrong) { return Err(under(&key, &wrong)) }
+            got is Err(wrong) => return Err(under(&key, &wrong))
         }
         return to.end()
     }
@@ -156,7 +156,7 @@ choice(F) := (
     none: Option(F) = None
     space := plan.element_space(marked, plan.own_space(&none), around)
     for v in @F.variants {
-        if not v.has(of) { continue }
+        not v.has(of) => continue
         written := @record.name(v.attr(), v.name)
         return element(of, to, name.Name(written, space))
     }

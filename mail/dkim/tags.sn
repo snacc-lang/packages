@@ -10,17 +10,17 @@ pub Tags := (all: List((str, str))) {
     pub read := (text: &str) -> Option(Tags) {
         mut out: List((str, str)) = []
         for part in text.split(";") {
-            if part.trim() == "" { continue }
+            part.trim() == "" => continue
             (name, value) := part.cut("=")?
             plain := name.trim().copy()
-            for (other, _) in &out { if other == plain { return None } }
+            for (other, _) in &out { other == plain => return None }
             out.push((plain, value.trim().copy()))
-            if out.len() > 50 { return None }
+            out.len() > 50 => return None
         }
         Some(Tags(out))
     }
     pub get := (&self, name: &str) -> Option(str) {
-        for (one, value) in &self.all { if one == name { return Some(value) } }
+        for (one, value) in &self.all { one == name => return Some(value) }
         None
     }
     // One that folds can stand in, such as base64.

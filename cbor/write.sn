@@ -82,7 +82,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
     if @(T.variants.len() == 0) { @panic("{T.name} has no form in CBOR") }
     for v in @T.variants {
         if @v.sealed { @panic("{T.name} has private fields") }
-        if not v.has(value) { continue }
+        not v.has(value) => continue
         shape: &record.Shape(T) = &@record.Shape.of(v.name)
         form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
         name := @record.name(v.attr(), v.name)
@@ -134,7 +134,7 @@ pub write(T) := (value: &T, out: &mut Writer) {
                 }
                 number += 1
             }
-            if out.failed() { break }
+            out.failed() => break
         }
         if form.several and out.failed() { out.in_field(&name) }
         return
@@ -220,7 +220,7 @@ order := (out: &mut List(u8), starts: &List(int), keys: &List(int)) -> Option(Li
         mut same := 0
         (a, b) := (starts[i - 1], starts[i])
         while same < keys[i] and out[a + same] == out[b + same] { same += 1 }
-        if same == keys[i] { return Some(out.slice(b, b + same)) }
+        same == keys[i] => return Some(out.slice(b, b + same))
         if out[a + same] > out[b + same] { is_ordered = False, break }
     }
     is_ordered => None

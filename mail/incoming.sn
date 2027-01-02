@@ -41,7 +41,7 @@ pub Incoming := (
     }
     // The part with this `Content-ID`, for a `cid:` of the page.
     pub picture := (&self, id: &str) -> Option(&Part) {
-        for one in self.part.leaves() { if one.id == Some(id.copy()) { return Some(one) } }
+        for one in self.part.leaves() { one.id == Some(id.copy()) => return Some(one) }
         None
     }
     // A message that answers this one: to who wants the answers, with the subject and the ids that
@@ -126,7 +126,7 @@ pub Part := (
     }
     first := (&self, name: &str) -> Option(&Part) {
         for one in self.leaves() {
-            if one.kind.name() == name and not one.is_file() { return Some(one) }
+            one.kind.name() == name and not one.is_file() => return Some(one)
         }
         None
     }

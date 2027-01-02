@@ -1,7 +1,6 @@
 use elf.source
 use std.encoding.binary
 use std.lists
-use std.ranges
 
 // The header of an ELF file, and its two tables: segments, which are loaded, and sections, which
 // tools read.

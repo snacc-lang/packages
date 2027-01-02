@@ -114,7 +114,7 @@ pub Screen := priv (
             }
             if self.ticked { wait = Some(0) }
             self.ticked = False
-            if self.keys.next(wait)? is Some(one) { return Ok(Some(self.told(one))) }
+            self.keys.next(wait)? is Some(one) => return Ok(Some(self.told(one)))
             if until is Some(end) and end <= self.clock.steady() {
                 // A timer that is due at the same moment still counts.
                 return Ok(self.timers.due(self.clock.steady()).map(event.Event.Timer))

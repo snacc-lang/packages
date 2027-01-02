@@ -47,7 +47,7 @@ scan.Reader {
             }
             start := self.at
             own = self.props()?
-            if not self.line_done() { break }
+            not self.line_done() => break
             outer = outer.join(&own, start)?
             mark = self.at
         }
@@ -174,7 +174,7 @@ scan.Reader {
             item := self.block(column, Dash)?
             end = self.all[item].end
             items.push(item)
-            if not self.goes_on(column)? or not self.item_here() { break }
+            not self.goes_on(column)? or not self.item_here() => break
         }
         self.close(out, items, end)
         Ok(out)
@@ -224,8 +224,8 @@ scan.Reader {
             end = self.all[value].end
             items.push(key)
             items.push(value)
-            if not self.goes_on(column)? { break }
-            if self.item_here() { return Err(self.expected("a key")) }
+            not self.goes_on(column)? => break
+            self.item_here() => return Err(self.expected("a key"))
         }
         self.close(out, items, end)
         Ok(out)

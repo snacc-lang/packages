@@ -111,7 +111,7 @@ request := (bytes: &mut List(u8)) -> Option(List(str)) {
     mut words: List(str) = []
     for _ in 0..count {
         size := header(bytes, &mut at, '$')?
-        if at + size + 2 > bytes.len() { return None }
+        at + size + 2 > bytes.len() => return None
         words.push(str.from(&bytes.slice(at, at + size)))
         at += size + 2
     }

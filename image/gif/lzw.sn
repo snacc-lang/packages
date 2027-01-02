@@ -26,7 +26,7 @@ pub unpack := (src: &List(u8), size: int, count: int) -> Result(List(u8), str) {
     mut before := -1
     while done < count {
         while have < width {
-            if at >= src.len() { return Err("the packed pixels end too early") }
+            at >= src.len() => return Err("the packed pixels end too early")
             held += bits.shl(int(src[at]), have)
             have += 8
             at += 1
@@ -40,11 +40,10 @@ pub unpack := (src: &List(u8), size: int, count: int) -> Result(List(u8), str) {
             before = -1
             continue
         }
-        if code == end { return Err("the packed pixels end too early") }
+        code == end => return Err("the packed pixels end too early")
         // A code that is not there yet is the one before with its own first value behind it.
-        if code > next or (code == next and before < 0) or code >= most {
+        code > next or (code == next and before < 0) or code >= most =>
             return Err("a code that was never made")
-        }
         if before >= 0 and next < most {
             prefix[next] = u16(before)
             first[next] = first[before]
@@ -54,7 +53,7 @@ pub unpack := (src: &List(u8), size: int, count: int) -> Result(List(u8), str) {
             if next == bits.shl(1, width) and width < 12 { width += 1 }
         }
         here := length[code]
-        if here > count - done { return Err("more pixels than the frame holds") }
+        here > count - done => return Err("more pixels than the frame holds")
         mut walk := code
         for back in 0..here {
             out[done + here - 1 - back] = last[walk]

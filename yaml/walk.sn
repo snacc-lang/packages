@@ -77,7 +77,7 @@ Walk {
                 for found in &self.pairs(all, source)? {
                     // Also what is passed over, since a mapping can be named again and again.
                     self.spend(all[found.key].start, 0)?
-                    if not taken.add_new(self.numbers.of(all, found.key)) { continue }
+                    not taken.add_new(self.numbers.of(all, found.key)) => continue
                     whole.push(Pair(found.key, found.value, True))
                 }
                 self.aliased -= 1
@@ -95,9 +95,7 @@ Walk {
                 mut out: List(int) = []
                 for item in items {
                     one := follow(all, item)
-                    if not (all[one].kind is Mapping(_, _)) {
-                        return Err(unmergeable(all[item].start))
-                    }
+                    not (all[one].kind is Mapping(_, _)) => return Err(unmergeable(all[item].start))
                     out.push(one)
                 }
                 Ok(out)

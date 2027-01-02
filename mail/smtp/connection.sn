@@ -128,11 +128,9 @@ pub Connection(S: tls.Transport) := priv (
                 name := { i == 0 => "MAIL", "RCPT" }
                 said := self.wire.reply(name)?
                 // It hangs up, and says nothing to the lines behind this one.
-                if self.wire.is_broken() { return Err(Rejected(name, said)) }
-                if said.code / 100 == 3 {
-                    return Err(self.wire.refuse("it said {said} to {name}"))
-                }
-                if said.code / 100 == 2 { continue }
+                self.wire.is_broken() => return Err(Rejected(name, said))
+                said.code / 100 == 3 => return Err(self.wire.refuse("it said {said} to {name}"))
+                said.code / 100 == 2 => continue
                 if i == 0 {
                     no = Some(said)
                 } else {
@@ -140,7 +138,7 @@ pub Connection(S: tls.Transport) := priv (
                 }
             }
             // No message began, so there is nothing to go back from.
-            if no is Some(said) { return Err(Rejected("MAIL", said.copy())) }
+            no is Some(said) => return Err(Rejected("MAIL", said.copy()))
             at = end
         }
         Ok(refused)

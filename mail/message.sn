@@ -76,17 +76,17 @@ pub Message := (
         self.html is Some(html) and not html.is_utf8() => Err(NotUtf8("html"))
         for one in &self.files {
             problem.line("files", &one.name)?
-            if one.kind.is_of("multipart") { return Err(Multipart("files")) }
+            one.kind.is_of("multipart") => return Err(Multipart("files"))
         }
         for one in &self.pictures {
             ids.checked("pictures", &one.id)?
-            if one.kind.is_of("multipart") { return Err(Multipart("pictures")) }
+            one.kind.is_of("multipart") => return Err(Multipart("pictures"))
         }
         self.pictures.len() > 0 and self.html is None => Err(NoHtml)
         if self.id is Some(id) { ids.checked("id", id)? }
         self.parent is Some(id) and not ids.is_known(id) => Err(Id("parent", id.copy()))
         for id in &self.references {
-            if not ids.is_known(id) { return Err(Id("references", id.copy())) }
+            not ids.is_known(id) => return Err(Id("references", id.copy()))
         }
         Ok(())
     }

@@ -55,7 +55,7 @@ mapping(K: Eq, V) := (value: &maps.Map(K, V), out: &mut writer.Writer) {
     for i in 0..value.len() {
         from := out.key(&mut level)
         key(&value.keys()[i], out)
-        if out.failed() { return }
+        out.failed() => return
         to := out.bytes.len()
         out.colon(from)
         write(&value.values()[i], out)
@@ -152,7 +152,7 @@ variant(T) := (value: &T, out: &mut writer.Writer) {
     if @(T.variants.len() == 0) { @panic("{T.name} has no YAML form") }
     for v in @T.variants {
         if @v.sealed { @panic("{T.name} has private fields") }
-        if not v.has(value) { continue }
+        not v.has(value) => continue
         form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
         shape: &record.Shape(T) = &@record.Shape.of(v.name)
         name := @record.name(v.attr(), v.name)
@@ -185,7 +185,7 @@ variant(T) := (value: &T, out: &mut writer.Writer) {
                 out.item(&mut level)
             }
             write(&value.@f, out)
-            if form.alone { continue }
+            form.alone => continue
             if out.failed() {
                 place := { form.named => step(&field), "[{number}]" }
                 out.within(place)

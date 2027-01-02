@@ -69,7 +69,7 @@ pub(screen) Terminal := (width: int, doubtful: int, cells: List(str), at: int, r
         if code >= 0x80 and code < 0xA0 { panic("a command: {code}") }
         is_sure := is_sure(&text, cells)
         for i in 0..{ is_sure => cells, self.doubtful } {
-            if self.at >= self.width { return }
+            self.at >= self.width => return
             self.cells[self.row * self.width + self.at] = { i == 0 => text.copy(), "" }
             self.at += 1
         }

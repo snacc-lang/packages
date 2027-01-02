@@ -28,7 +28,7 @@ pub Scan(R, S: tls.Transport = link.Link) := priv (
     pub next := (&mut self) -> Option(Result(R, errors.Error)) {
         width := { self.verb == "HSCAN" or self.verb == "ZSCAN" => 2, 1 }
         while self.at + width > self.found.len() {
-            if self.over { return None }
+            self.over => return None
             if self.more() is Err(why) {
                 self.over = True
                 return Some(Err(why))

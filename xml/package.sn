@@ -138,7 +138,7 @@ placed := (src: &str, fault: &read.Fault) -> Error {
     for _ in 0..shift { if at < line.len() { at += next_char(&line, at) } }
     mut out: List(u8) = []
     for _ in 0..100 {
-        if at >= line.len() { break }
+        at >= line.len() => break
         size := next_char(&line, at)
         if line[at] == '\t' or line.control_len(at) > 0 {
             out.push(' ')

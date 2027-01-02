@@ -12,15 +12,15 @@ main := (sys: System) -> Result {
     args[0] is {
         "shell" => return talks.shell(&sys)
         "relay" => return talks.relay(&sys)
-        "log" => return talks.log(&sys)
+        "log" => return talks.log(&sys.stderr, &sys.process)
         _ => ()
     }
     sys.stdout.print("{files.all(&sys.fs.dir(args[0])?)?} files: done")
     talks.programs(&sys)?
-    talks.terminals(&sys)?
+    talks.terminals(&sys.process)?
     talks.handed(&sys)?
-    talks.relayed(&sys)?
-    talks.logged(&sys)?
+    talks.relayed(&sys.process)?
+    talks.logged(&sys.process)?
     sys.stdout.print("programs on {process.system}: done")
     talks.connections(&sys)?
     sys.stdout.print("connections: done")

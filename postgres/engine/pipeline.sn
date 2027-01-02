@@ -56,7 +56,7 @@ pub Pipeline := priv (
     }
     // The first statement that gives rows.
     with_rows := (&self) -> Option(str) {
-        for one in &self.queued { if one.prepared.gives { return Some(one.sql.copy()) } }
+        for one in &self.queued { one.prepared.gives => return Some(one.sql.copy()) }
         None
     }
 }
@@ -126,7 +126,7 @@ pub Results := priv (
         while self.sent < self.queued.len() {
             one := &self.queued[self.sent]
             size := one.values.body.len() + one.sql.len() + 64
-            if held.out.bytes.len() > 0 and held.out.bytes.len() + size > piece { break }
+            held.out.bytes.len() > 0 and held.out.bytes.len() + size > piece => break
             // One that the cache let go of meanwhile is parsed again, without a name.
             kept := held.cache.peek(&one.sql) is Some(found) and found.name == one.prepared.name
             if not kept { held.parse(&"", &one.sql, &one.prepared.params) }
@@ -228,6 +228,6 @@ wire.Wire(S: tls.Transport) {
         }
     }
     skip_rows := (&mut self, sql: &str) -> Result(int, errors.Error) {
-        while { if self.step_row(sql, False)? is Done(count) { return Ok(count) } }
+        while { self.step_row(sql, False)? is Done(count) => return Ok(count) }
     }
 }

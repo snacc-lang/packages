@@ -203,7 +203,7 @@ sum := (src: &List(u8)) -> Option(u32) {
 
 content := (name: &str) -> List(u8) {
     for file in &files {
-        if file.path == name { return file.text.bytes() }
+        file.path == name => return file.text.bytes()
     }
     panic("no file {name}")
 }

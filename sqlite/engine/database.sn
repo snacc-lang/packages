@@ -178,10 +178,10 @@ is_for := (stmt: handles.Stmt, sql: &str) -> bool {
     at := linked.sql(stmt).address
     mut i := 0
     while raw.byte(at + i) != 0 {
-        if i >= sql.len() or raw.byte(at + i) != sql[i] { return False }
+        i >= sql.len() or raw.byte(at + i) != sql[i] => return False
         i += 1
     }
-    for j in i..sql.len() { if not (sql[j] is ' ' | '\n' | '\t' | '\r' | ';') { return False } }
+    for j in i..sql.len() { not (sql[j] is ' ' | '\n' | '\t' | '\r' | ';') => return False }
     True
 }
 // The slot of a text, by FNV-1a. `;` and blanks at the end are not counted.

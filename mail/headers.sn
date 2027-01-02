@@ -69,7 +69,7 @@ pub Headers := (all: List(Field) = []) {
     }
     // The first of this name as it was sent.
     pub raw := (&self, name: &str) -> Option(str) {
-        for one in &self.all { if is_same(&one.name, name) { return Some(one.raw) } }
+        for one in &self.all { is_same(&one.name, name) => return Some(one.raw) }
         None
     }
     pub has := (&self, name: &str) -> bool { self.raw(name) is Some(_) }
@@ -97,9 +97,8 @@ pub split := (src: &str, from: int, to: int, most: int) -> Option(Block) {
     while at < to {
         next := line_end(src, at, to)
         c := src[at]
-        if c == '\n' or (c == '\r' and at + 1 < to and src[at + 1] == '\n') {
+        c == '\n' or (c == '\r' and at + 1 < to and src[at + 1] == '\n') =>
             return Some(Block(spans, next, fold = fold))
-        }
         if c == ' ' or c == '\t' {
             // A fold of nothing is left out.
             if spans.len() == 0 {
@@ -117,7 +116,7 @@ pub split := (src: &str, from: int, to: int, most: int) -> Option(Block) {
         }
         Some((end, colon)) := name(src, at, next) else =>
             return Some(Block(spans, at, Some(at), fold))
-        if spans.len() == most { return None }
+        spans.len() == most => return None
         spans.push(Span(at, end, colon + 1, next))
         at = next
     }

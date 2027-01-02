@@ -35,7 +35,7 @@ wire.Wire(S: tls.Transport) {
                 i += 1
             }
             seen = { i > self.at => i - self.at, 0 }
-            if seen > longest { return Err(self.refuse("a line without an end")) }
+            seen > longest => return Err(self.refuse("a line without an end"))
             self.fill()?
         }
     }
@@ -47,7 +47,7 @@ wire.Wire(S: tls.Transport) {
         mut out: u64 = 0
         for i in start..to {
             digit := self.inbox[i] -% '0'
-            if digit > 9 { return Err(self.refuse("a number that is none")) }
+            digit > 9 => return Err(self.refuse("a number that is none"))
             out = out * 10 + u64(digit)
         }
         most := u64(int.max()) + { negative => u64(1), u64(0) }
@@ -95,7 +95,7 @@ wire.Wire(S: tls.Transport) {
     message := (&mut self, deeper: int, left: &mut int) -> Result(Message, errors.Error) {
         // A loop and no recursion, since a server can put any number of attributes in front.
         while {
-            if self.one(deeper, left)? is Some(found) { return Ok(found) }
+            self.one(deeper, left)? is Some(found) => return Ok(found)
         }
     }
     // What begins here; `None` for attributes, which are said about what follows and are not it.
@@ -163,7 +163,7 @@ wire.Wire(S: tls.Transport) {
     // The next answer. What the server says unasked is passed over.
     pub reply := (&mut self) -> Result(value.Value, errors.Error) {
         while {
-            if self.next()? is Reply(one) { return Ok(one) }
+            self.next()? is Reply(one) => return Ok(one)
         }
     }
 }

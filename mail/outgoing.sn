@@ -42,17 +42,17 @@ pub Outgoing := priv (by: Option(address.Address), to: List(address.Address), al
     // Whether only a server with SMTPUTF8 can have it: an address or a header is not ASCII.
     pub is_utf8 := (&self) -> bool {
         self.by is Some(one) and not one.is_ascii() => True
-        for one in &self.to { if not one.is_ascii() { return True } }
+        for one in &self.to { not one.is_ascii() => return True }
         for i in 0..self.all.len() {
-            if self.all[i] > 127 { return True }
+            self.all[i] > 127 => return True
             // The first empty line.
-            if self.all[i] == '\n' and self.all.get(i + 1) == Some('\r') { return False }
+            self.all[i] == '\n' and self.all.get(i + 1) == Some('\r') => return False
         }
         False
     }
     // Whether some byte is not ASCII, which needs a server with 8BITMIME.
     pub is_wide := (&self) -> bool {
-        for c in &self.all { if c > 127 { return True } }
+        for c in &self.all { c > 127 => return True }
         False
     }
     // How long it is and for whom, without what it says.
@@ -64,10 +64,10 @@ checked := (bytes: &List(u8)) -> Result((), MessageError) {
     bytes.len() == 0 or bytes[0] == '\r' => Err(Content("a message begins with a header", 1))
     for i in 0..bytes.len() {
         c := bytes[i]
-        if c == 0 { return Err(Content("there is a zero byte, which mail cannot have", line)) }
+        c == 0 => return Err(Content("there is a zero byte, which mail cannot have", line))
         alone := (c == '\n' and (i == 0 or bytes[i - 1] != '\r'))
             or (c == '\r' and bytes.get(i + 1) != Some('\n'))
-        if alone { return Err(Content("the line does not end with CRLF: use `mail.crlf`", line)) }
+        alone => return Err(Content("the line does not end with CRLF: use `mail.crlf`", line))
         if c == '\n' {
             if i - 1 - from > fold.limit {
                 return Err(Content("it has more than {fold.limit} bytes", line))

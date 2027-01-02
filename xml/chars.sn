@@ -96,10 +96,10 @@ pub is_local := (name: &str) -> bool {
 pub colon_of := (src: &List(u8), from: int, to: int) -> Option(int) {
     mut colon := -1
     for i in from..to {
-        if src[i] != ':' { continue }
-        if colon >= 0 or i == from or i + 1 == to { return None }
+        src[i] != ':' => continue
+        colon >= 0 or i == from or i + 1 == to => return None
         // What stands behind the colon is a name of its own.
-        if name_end(src, i + 1, to) == i + 1 { return None }
+        name_end(src, i + 1, to) == i + 1 => return None
         colon = i
     }
     Some(colon)

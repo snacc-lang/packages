@@ -106,9 +106,9 @@ pub KeySet := (keys: List(Jwk), skipped: List((id: Option(str), why: Error)) = [
         named := head.header(token)?
         mut found: Option(&Verifier) = None
         for one in &self.keys {
-            if not one.key.fits(&named.alg) { continue }
-            if named.kid is Some(_) and one.id != named.kid { continue }
-            if found is Some(_) { return None }
+            not one.key.fits(&named.alg) => continue
+            named.kid is Some(_) and one.id != named.kid => continue
+            found is Some(_) => return None
             found = Some(&one.key)
         }
         found
@@ -150,7 +150,7 @@ Parts := (
             ("dq", &self.dq)
             ("qi", &self.qi)
         ] {
-            if member is Some(_) { return Some(name) }
+            member is Some(_) => return Some(name)
         }
         None
     }

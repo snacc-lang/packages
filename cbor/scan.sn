@@ -70,7 +70,7 @@ pub Scan := (depth: int, at: int = 0, open: List(Frame) = [], tags: int = 0) {
                     continue
                 }
             }
-            if self.closed() { break }
+            self.closed() => break
         }
         size := self.at
         self.at = 0
@@ -83,9 +83,9 @@ pub Scan := (depth: int, at: int = 0, open: List(Frame) = [], tags: int = 0) {
     closed := (&mut self) -> bool {
         while self.open.len() > 0 {
             top := self.open.len() - 1
-            if self.open[top].left < 0 { return False }
+            self.open[top].left < 0 => return False
             self.open[top].left -= 1
-            if self.open[top].left > 0 { return False }
+            self.open[top].left > 0 => return False
             _ = self.open.pop()
         }
         True

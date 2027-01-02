@@ -24,12 +24,12 @@ pub print := (text: &str, limit: int = 4096) -> Option(str) {
         n = next
         for code in &codes {
             if code < n { delta += 1 }
-            if code != n { continue }
+            code != n => continue
             mut q := delta
             mut k := 36
             while {
                 t := threshold(k, bias)
-                if q < t { break }
+                q < t => break
                 out.push(digit(t + ((q - t) % (36 - t))))
                 q = (q - t) / (36 - t)
                 k += 36
@@ -52,7 +52,7 @@ pub parse := (text: &str, limit: int = 4096) -> Option(str) {
     mut codes: List(int) = []
     for i in 0..split {
         c := text[i]
-        if c >= 128 { return None }
+        c >= 128 => return None
         codes.push(int(c))
     }
     mut at := { split > 0 => split + 1, 0 }
@@ -68,23 +68,23 @@ pub parse := (text: &str, limit: int = 4096) -> Option(str) {
             at += 1
             d := value(c)?
             i += d * weight
-            if i > 0x7FFF_FFFF { return None }
+            i > 0x7FFF_FFFF => return None
             t := threshold(k, bias)
-            if d < t { break }
+            d < t => break
             weight *= 36 - t
-            if weight > 0x7FFF_FFFF { return None }
+            weight > 0x7FFF_FFFF => return None
             k += 36
         }
         count := codes.len() + 1
         bias = adapted(i - old, count, old == 0)
         n += i / count
         i %= count
-        if n > 0x10FFFF or (n >= 0xD800 and n < 0xE000) { return None }
+        n > 0x10FFFF or (n >= 0xD800 and n < 0xE000) => return None
         codes.insert(i, n)
         i += 1
     }
     mut out: List(u8) = []
-    for code in &codes { if not out.push_rune(code) { return None } }
+    for code in &codes { not out.push_rune(code) => return None }
     Some(str.from(&out))
 }
 // The code points of UTF-8, U+FFFD for a byte that is none.

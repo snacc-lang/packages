@@ -21,7 +21,7 @@ pub Features := (
         mut out := Features()
         for i in 1..lines.len() {
             words := lines[i].upper().replace("AUTH=", "AUTH ").words().strs()
-            if words.len() == 0 { continue }
+            words.len() == 0 => continue
             words[0] is {
                 "STARTTLS" => out.starttls = True
                 "PIPELINING" => out.pipelining = True

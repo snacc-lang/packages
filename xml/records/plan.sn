@@ -21,7 +21,7 @@ pub checked(T) := (_: &Option(T)) -> bool {
     for v in @T.variants {
         mut seen: List(str) = []
         for f in @v.fields {
-            if @(f.name == "") { continue }
+            @(f.name == "") => continue
             key := record.name(f.attr(), f.name)
             marked: Option(Ns) = f.attr()
             place: Option(Place) = f.attr()

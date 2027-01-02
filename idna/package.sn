@@ -88,7 +88,7 @@ pub ascii := (name: &str, strict: bool = False) -> Result(str, Error) {
             )
             out.push("xn--{wire}")
         }
-        if out[out.len() - 1].len() > most { return Err(Error(Some(out.len()), LongLabel)) }
+        out[out.len() - 1].len() > most => return Err(Error(Some(out.len()), LongLabel))
     }
     all := out.join(".")
     all.len() > whole + { all.ends_with(".") => 1, 0 } => Err(Error(None, LongName))
@@ -115,7 +115,7 @@ labels := (name: &str, strict: bool) -> Result(List(str), Error) {
     for i in 0..count {
         wrong := (problem: Problem) -> Error { Error(Some(i + 1), problem) }
         // The root of all names.
-        if parts[i].len() == 0 and i > 0 and i + 1 == count { continue }
+        parts[i].len() == 0 and i > 0 and i + 1 == count => continue
         if begins(&parts[i]) {
             Some(plain) := decoded(&parts[i]) else => return Err(wrong(Problem.Punycode))
             parts[i] = plain
@@ -166,9 +166,9 @@ checked := (label: &List(int), strict: bool) -> Result((), Problem) {
             }
             mapping.kind(code) is { Valid => True, Symbol => not strict, Refused => False }
         }
-        if not is_known { return Err(Problem.Character(code)) }
+        not is_known => return Err(Problem.Character(code))
         is_right := context.joins_there(label, at) and (not strict or context.is_placed(label, at))
-        if not is_right { return Err(Place(code)) }
+        not is_right => return Err(Place(code))
     }
     Ok(())
 }

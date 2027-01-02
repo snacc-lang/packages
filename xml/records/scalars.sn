@@ -35,9 +35,8 @@ pub parse(T) := (text: &str) -> Result(T, errors.Problem) {
         word == "NaN" => return Ok(T.nan())
         // `parse` reads words for these too, which XML does not have.
         for i in 0..word.len() {
-            if not word[i].is_digit() and not word[i].is_in("+-.eE") {
+            not word[i].is_digit() and not word[i].is_in("+-.eE") =>
                 return Err(wrong("a number", text))
-            }
         }
         return T.parse(&word).ok_or(wrong("a number", text))
     }
@@ -49,8 +48,8 @@ pub parse(T) := (text: &str) -> Result(T, errors.Problem) {
     }
     for v in @T.variants {
         name := @record.name(v.attr(), v.name)
-        if word != name { continue }
-        if @(v.fields.len() == 0) { return Ok(v.new(for _ in @v.fields { parse("")? })) }
+        word != name => continue
+        @(v.fields.len() == 0) => return Ok(v.new(for _ in @v.fields { parse("")? }))
     }
     names: &record.Tags(T) = &@record.Tags.new()
     Err(wrong("one of {names.names.join(", ")}", text))
@@ -73,7 +72,7 @@ pub print(T) := (value: &T) -> str {
     T is date.Date => value.str()
     @(T.attr() is Some(record.Text(_))) => value.str()
     for v in @T.variants {
-        if v.has(value) { return @record.name(v.attr(), v.name) }
+        v.has(value) => return @record.name(v.attr(), v.name)
     }
     panic("a value is one of its variants")
 }

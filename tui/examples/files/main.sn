@@ -168,7 +168,7 @@ main := (sys: System) -> Result((), io.Error) {
         browser.view(&mut frame)
         screen.show(frame)?
         Some(event) := screen.next()? else => continue
-        if not browser.update(&dir, &event) { return Ok(()) }
+        not browser.update(&dir, &event) => return Ok(())
     }
 }
 

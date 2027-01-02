@@ -94,7 +94,7 @@ pub Frame := (
             (to, wide, loose) := glyph(text, from)
             start := from
             from = to
-            if wide == 0 { continue }
+            wide == 0 => continue
             code := text.rune(start).or(0xFFFD)
             control := is_control(code)
             if at >= 0 and at + wide <= end and byte != '\t' {
@@ -196,16 +196,14 @@ pub Frame := (
         while at + 8 <= end {
             mine: Simd(u32, 8) = Simd.load(&self.glyphs, at)
             theirs: Simd(u32, 8) = Simd.load(&other.glyphs, at)
-            if mine != theirs { return False }
+            mine != theirs => return False
             looks: Simd(u64, 8) = Simd.load(&self.looks, at)
             others: Simd(u64, 8) = Simd.load(&other.looks, at)
-            if looks != others { return False }
+            looks != others => return False
             at += 8
         }
         while at < end {
-            if self.glyphs[at] != other.glyphs[at] or self.looks[at] != other.looks[at] {
-                return False
-            }
+            self.glyphs[at] != other.glyphs[at] or self.looks[at] != other.looks[at] => return False
             at += 1
         }
         True
@@ -219,7 +217,7 @@ pub Frame := (
     // Whether both have the same at this place, over so many cells.
     pub(screen) is_cell_of := (&self, other: &Frame, at: int, cells: int) -> bool {
         for i in at..at + cells {
-            if self.glyphs[i] != other.glyphs[i] or self.looks[i] != other.looks[i] { return False }
+            self.glyphs[i] != other.glyphs[i] or self.looks[i] != other.looks[i] => return False
         }
         glyph := int(self.glyphs[at])
         glyph < long => True

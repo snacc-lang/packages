@@ -57,7 +57,7 @@ pub draw(P: Pixel) := (
     for row in numbers.max(0, -y)..numbers.min(top.height, base.height - y) {
         for column in numbers.max(0, -x)..numbers.min(top.width, base.width - x) {
             source := top.pixels[row * top.width + column].rgba()
-            if source.a == 0 { continue }
+            source.a == 0 => continue
             at := (row + y) * base.width + column + x
             // What covers all stays exactly as it is.
             if source.a == 65_535 and strength == 1 and mode is Over {

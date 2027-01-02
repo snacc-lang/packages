@@ -18,7 +18,7 @@ pub read := (src: &str, depth: int) -> Result(nodes.Tree, fault.Fault) {
     mut ended := True
     while {
         from.to_content()
-        if from.eof() { break }
+        from.eof() => break
         if from.marker('.') {
             from.at += 3
             from.end_line()?
@@ -30,13 +30,13 @@ pub read := (src: &str, depth: int) -> Result(nodes.Tree, fault.Fault) {
         mut versioned := False
         mut directed := False
         while from.at == from.line and from.peek() == '%' {
-            if not ended { return Err(from.expected("`...` in front of a directive")) }
+            not ended => return Err(from.expected("`...` in front of a directive"))
             from.directive(&mut versioned)?
             directed = True
         }
         opened := from.marker('-')
-        if directed and not opened { return Err(from.expected("`---` behind the directives")) }
-        if not opened and not ended { return Err(from.expected("`---` or the end")) }
+        directed and not opened => return Err(from.expected("`---` behind the directives"))
+        not opened and not ended => return Err(from.expected("`---` or the end"))
         if opened { from.at += 3 }
         root := from.block(-1, block.Before.Marker)?
         closed := from.marker('.')
@@ -63,15 +63,14 @@ checked := (src: &str) -> Result((), fault.Fault) {
     for i in 0..src.len() {
         c := src[i]
         if c >= 0x80 { high = True }
-        if c < ' ' and c != '\n' and c != '\t' and c != '\r' {
+        c < ' ' and c != '\n' and c != '\t' and c != '\r' =>
             return Err(fault.Fault.std(i, problem.Control(c)))
-        }
     }
     not high or src.is_utf8() => Ok(())
     mut at := 0
     while at < src.len() {
         size := { src.char(at) is Some(one) and one.is_utf8() => one.len(), 0 }
-        if size == 0 { break }
+        size == 0 => break
         at += size
     }
     Err(fault.Fault.std(at, problem.BadUtf8))

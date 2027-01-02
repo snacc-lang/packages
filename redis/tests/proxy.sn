@@ -2,6 +2,7 @@ use redis
 use std.io
 use std.lists
 use std.net
+use std.random
 use std.time
 
 // A proxy in front of the server that cuts connections and holds answers back, by chance.
@@ -16,19 +17,20 @@ pub Faults := (
 
 // Passes what one side says to the other until one of them ends or the cut comes.
 pump := (
-    sys: &System
+    entropy: &random.Entropy
+    clock: &time.SystemClock
     from: &net.Stream
     to: &net.Stream
     faults: &Faults
     answers: bool
 ) -> Result((), io.Error) {
     mut left := int.max()
-    if answers and faults.cut is Some(most) { left = int(sys.random.bytes(3)[0]) * most / 256 + 1 }
+    if answers and faults.cut is Some(most) { left = int(entropy.bytes(3)[0]) * most / 256 + 1 }
     while {
         got := from.read(4096)?
-        if got.len() == 0 { break }
-        if answers and faults.one_in is Some(n) and int(sys.random.bytes(1)[0]) % n == 0 {
-            sys.clock.sleep(faults.slow)?
+        got.len() == 0 => break
+        if answers and faults.one_in is Some(n) and int(entropy.bytes(1)[0]) % n == 0 {
+            clock.sleep(faults.slow)?
         }
         if got.len() >= left {
             to.write(&got.slice(0, left))?
@@ -45,8 +47,8 @@ one := (sys: &System, client: net.Stream, port: int, faults: &Faults) -> Result(
     server.set_timeout(Some(5 * time.second), Some(5 * time.second))?
     for done in sys.tasks.over(&[True, False], 2, (answers) {
         out := {
-            answers => pump(sys, &server, &client, faults, True)
-            pump(sys, &client, &server, faults, False)
+            answers => pump(&sys.random, &sys.clock, &server, &client, faults, True)
+            pump(&sys.random, &sys.clock, &client, &server, faults, False)
         }
         // The other way ends with this one.
         _ = client.shutdown()

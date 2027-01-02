@@ -68,12 +68,10 @@ pub(engine) plan(R) := (stmt: handles.Stmt, sql: &str) -> Result(Plan(R), errors
                 wanted := name.lower()
                 mut found := -1
                 for (i, one) in folded.enumerate() {
-                    if one != wanted { continue }
-                    if found >= 0 {
-                        return Err(wrong(
-                            "two columns are called `{name}`: give one another name with `as`"
-                        ))
-                    }
+                    one != wanted => continue
+                    found >= 0 => return Err(wrong(
+                        "two columns are called `{name}`: give one another name with `as`"
+                    ))
                     found = i
                 }
                 if found < 0 and record.default(f.default()) is None {
@@ -91,9 +89,7 @@ pub(engine) plan(R) := (stmt: handles.Stmt, sql: &str) -> Result(Plan(R), errors
             }
         } else if not @(R.attr() is Some(record.Ignored)) {
             for (i, one) in columns.enumerate() {
-                if not out.has(&i) {
-                    return Err(wrong("no field of {R.name} for the column `{one}`"))
-                }
+                not out.has(&i) => return Err(wrong("no field of {R.name} for the column `{one}`"))
             }
         }
     }

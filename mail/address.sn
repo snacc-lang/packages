@@ -29,7 +29,7 @@ pub Address := priv (people: str, left: str, right: str) {
     pub parse_all := (text: &str) -> Result(List(Address), problem.InputError) {
         mut out: List(Address) = []
         for one in found(text) {
-            if one.problem is Some(why) { return Err(wrong(text, why)) }
+            one.problem is Some(why) => return Err(wrong(text, why))
             if one.address is Some(address) {
                 named(&address.people, text)?
                 out.push(address.copy())
@@ -89,11 +89,9 @@ named := (name: &str, text: &str) -> Result((), problem.InputError) {
 // Words of letters that need no quotes, one blank between each.
 is_phrase := (name: &str) -> bool {
     for part in name.split(" ") {
-        if part == ""
-                or part.has("=?")
-                or part.find_by((c) { not is_atext(c) or c > 127 }) is Some(_) {
-            return False
-        }
+        part == ""
+            or part.has("=?")
+            or part.find_by((c) { not is_atext(c) or c > 127 }) is Some(_) => return False
     }
     True
 }
@@ -102,7 +100,7 @@ is_atext := (c: u8) -> bool {
 }
 is_dotted := (local: &str) -> bool {
     for part in local.split(".") {
-        if part == "" or part.find_by((c) { not is_atext(c) }) is Some(_) { return False }
+        part == "" or part.find_by((c) { not is_atext(c) }) is Some(_) => return False
     }
     True
 }
@@ -140,7 +138,7 @@ pub found := (src: &str) -> List(Found) {
         ends := (one.is_sign(',') and not (angle and route)) or one.is_sign(';')
         // The name of a group says nothing of where mail goes.
         group := one.is_sign(':') and not angle and not sign
-        if not ends and not group { continue }
+        not ends and not group => continue
         if ends { entry(src, &all, from, i, &mut out) }
         from = i + 1
         angle = False
@@ -233,14 +231,10 @@ joined := (all: &List(scan.Piece), from: int, to: int) -> Result(str, str) {
             scan.Sign(c) =>
                 return Err("`{problem.shown(&str.from(&[c]))}` cannot stand here without quotes")
         }
-        if not one.closed { return Err("a quote or a bracket has no end") }
-        if is_literal and out.len() > 0 { return Err("a `[` can only begin the domain") }
-        if one.spaced
-                and out.len() > 0
-                and out[out.len() - 1] != '.'
-                and not text.starts_with(".") {
+        not one.closed => return Err("a quote or a bracket has no end")
+        is_literal and out.len() > 0 => return Err("a `[` can only begin the domain")
+        one.spaced and out.len() > 0 and out[out.len() - 1] != '.' and not text.starts_with(".") =>
             return Err("it has a blank in the middle")
-        }
         out.push_str(&text)
     }
     Ok(str.from(&out))
@@ -251,11 +245,9 @@ has_hidden := (text: &str) -> bool {
     mut at := 0
     while at < text.len() {
         Some(code) := text.rune(at) else => return True
-        if code >= 0x80 and code <= 0xA0 { return True }
-        if (code >= 0x2000 and code <= 0x200F) or (code >= 0x2028 and code <= 0x202F) {
-            return True
-        }
-        if (code >= 0x205F and code <= 0x206F) or code == 0x3000 or code == 0xFEFF { return True }
+        code >= 0x80 and code <= 0xA0 => return True
+        (code >= 0x2000 and code <= 0x200F) or (code >= 0x2028 and code <= 0x202F) => return True
+        (code >= 0x205F and code <= 0x206F) or code == 0x3000 or code == 0xFEFF => return True
         at += { code < 0x80 => 1, code < 0x800 => 2, code < 0x10000 => 3, 4 }
     }
     False
@@ -274,15 +266,14 @@ pub checked_domain := (domain: &str) -> Result((), str) {
     }
     has_hidden(domain) => Err("the domain has a blank or a mark that nobody sees")
     for part in domain.split(".") {
-        if part == "" { return Err("the domain has an empty part") }
-        if part.len() > 63 { return Err("a part of the domain has more than 63 bytes") }
-        if part.starts_with("-") or part.ends_with("-") {
+        part == "" => return Err("the domain has an empty part")
+        part.len() > 63 => return Err("a part of the domain has more than 63 bytes")
+        part.starts_with("-") or part.ends_with("-") =>
             return Err("a part of a domain does not begin or end with `-`")
-        }
         fits := part.find_by((c) {
             not (c > 127 or c.is_letter() or c.is_digit() or c == '-' or c == '_')
         }) is None
-        if not fits { return Err("the domain has a character that no domain has") }
+        not fits => return Err("the domain has a character that no domain has")
     }
     Ok(())
 }

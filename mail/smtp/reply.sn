@@ -27,7 +27,7 @@ pub Reply := (code: int, status: Option(Status), lines: List(str)) {
 // One line: its code, whether more follow, and the rest. Some servers say only the code.
 pub line := (text: &str) -> Option((int, bool, str)) {
     text.len() < 3 => None
-    for i in 0..3 { if not text[i].is_digit() { return None } }
+    for i in 0..3 { not text[i].is_digit() => return None }
     code := int.parse(text.view(0, 3))?
     code < 200 or code > 599 => None
     text.len() == 3 => Some((code, False, ""))
@@ -57,7 +57,7 @@ marked := (code: int, text: &str) -> Option((Status, int)) {
     parts.len() != 3 => None
     mut numbers: List(int) = []
     for one in &parts {
-        if one.len() == 0 or one.len() > 3 { return None }
+        one.len() == 0 or one.len() > 3 => return None
         numbers.push(int.parse(one)?)
     }
     numbers[0] != code / 100 or numbers[1] < 0 or numbers[2] < 0 => None

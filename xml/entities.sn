@@ -118,7 +118,7 @@ pub reference := (src: &List(u8), at: int, end: int) -> Result((Reference, int),
         first := to
         while to < end {
             digit := hex_digit(src[to])
-            if digit < 0 or (not hex and digit > 9) { break }
+            digit < 0 or (not hex and digit > 9) => break
             if code <= 0x10FFFF { code = code * { hex => 16, 10 } + digit }
             to += 1
         }

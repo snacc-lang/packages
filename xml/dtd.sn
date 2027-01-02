@@ -24,7 +24,7 @@ Cursor := (src: &List(u8), at: int, end: int) {
     }
     eat := (&mut self, word: &str) -> bool {
         self.at + word.len() > self.end => False
-        for i in 0..word.len() { if self.src[self.at + i] != word[i] { return False } }
+        for i in 0..word.len() { self.src[self.at + i] != word[i] => return False }
         self.at += word.len()
         True
     }
@@ -78,9 +78,8 @@ Cursor := (src: &List(u8), at: int, end: int) {
         (from, to) := self.literal()?
         for i in from..to {
             c := self.src[i]
-            if not (c.is_letter() or c.is_digit() or c.is_in(" \n-'()+,./:=?;!*#@$_%")) {
+            not (c.is_letter() or c.is_digit() or c.is_in(" \n-'()+,./:=?;!*#@$_%")) =>
                 return Err(errors.Bad(i, errors.Problem.Broken("not a character of a public id")))
-            }
         }
         spaced := self.space()
         quoted := self.at < self.end and (self.src[self.at] == '"' or self.src[self.at] == '\'')
@@ -118,7 +117,7 @@ Cursor {
         mut sure := True
         while {
             _ = self.space()
-            if self.eat("]") { return Ok(()) }
+            self.eat("]") => return Ok(())
             start := self.at
             if self.eat("%") {
                 _ = self.local()?
@@ -167,7 +166,7 @@ Cursor {
         mut names := 0
         while {
             _ = self.space()
-            if self.eat(")") { break }
+            self.eat(")") => break
             self.expect("|")?
             _ = self.space()
             _ = self.name()?
@@ -188,11 +187,10 @@ Cursor {
                 self.often()
             }
             _ = self.space()
-            if self.eat(")") { break }
+            self.eat(")") => break
             next := { self.eat(",") => ",", self.eat("|") => "|", "" }
-            if next == "" or (sign != "" and next != sign) {
+            next == "" or (sign != "" and next != sign) =>
                 return Err(self.fail("expected `)`, or `,` or `|` and one of them in a group"))
-            }
             sign = next
         }
         self.often()
@@ -208,8 +206,8 @@ Cursor {
         element := self.name()?
         while {
             spaced := self.space()
-            if self.at < self.end and self.src[self.at] == '>' { return Ok(()) }
-            if not spaced { return Err(self.fail("expected a space")) }
+            self.at < self.end and self.src[self.at] == '>' => return Ok(())
+            not spaced => return Err(self.fail("expected a space"))
             name := self.name()?
             self.need_space()?
             mut words := True
@@ -243,15 +241,13 @@ Cursor {
                 default = Some(value(self.src, start, stop, declarations)?)
             }
             // The first declaration of a name holds.
-            if not sure { continue }
+            not sure => continue
             all := declarations.lists.entry(element, entities.Attributes())
-            if all.words.has(&name) { continue }
-            if all.words.len() == declarations.most {
-                return Err(errors.Bad(
-                    self.at
-                    errors.Problem.TooMany("declared attributes", declarations.most)
-                ))
-            }
+            all.words.has(&name) => continue
+            all.words.len() == declarations.most => return Err(errors.Bad(
+                self.at
+                errors.Problem.TooMany("declared attributes", declarations.most)
+            ))
             if default is Some(given) {
                 value := { words => entities.single_spaced(&given), given.copy() }
                 all.defaults.push(entities.Declared(name.copy(), value))
@@ -264,7 +260,7 @@ Cursor {
             _ = self.space()
             if notations { _ = self.local()? } else { _ = self.word()? }
             _ = self.space()
-            if self.eat(")") { return Ok(()) }
+            self.eat(")") => return Ok(())
             self.expect("|")?
         }
     }
@@ -310,9 +306,8 @@ value := (
     mut at := from
     while at < to {
         c := src[at]
-        if c == '<' {
+        c == '<' =>
             return Err(errors.Bad(at, errors.Problem.Broken("`<` in the value of an attribute")))
-        }
         if c != '&' {
             out.push({ chars.is_space(c) => ' ', c })
             at += 1

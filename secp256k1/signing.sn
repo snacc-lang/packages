@@ -41,7 +41,7 @@ pub sign := (
         second := order.product(&sum, &below)
         modulus.wipe(&mut sum)
         modulus.wipe(&mut below)
-        if modulus.is_zero(&first) or modulus.is_zero(&second) { continue }
+        modulus.is_zero(&first) or modulus.is_zero(&second) => continue
         modulus.wipe(&mut secret)
         return (order.left(&first), order.halved(&order.left(&second)))
     }
@@ -90,7 +90,7 @@ pub verifies := (
 fits := (first: &Array(u64, 5), second: &Array(u64, 5)) -> bool {
     order := &order.order
     for one in [first, second] {
-        if order.holds(one) == 0 or modulus.is_zero(one) { return False }
+        order.holds(one) == 0 or modulus.is_zero(one) => return False
     }
     order.halved(second) == second
 }

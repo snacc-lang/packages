@@ -109,14 +109,13 @@ pub unpack(P: Pixel) := (file: &chunks.File) -> Result(Picture(P), Error) {
     for pass in &passes {
         width := format.part(file.width, pass.x, pass.right)
         height := format.part(file.height, pass.y, pass.down)
-        if width == 0 { continue }
+        width == 0 => continue
         bytes := stride(width)
         mut above: List(u8) = List.repeat(0, bytes + unfilter.room)
         mut line: List(u8) = List.repeat(0, bytes + unfilter.room)
         for y in 0..height {
-            if not unfilter.row(&raw, at + 1, bytes, step, raw[at], &above, &mut line) {
+            not unfilter.row(&raw, at + 1, bytes, step, raw[at], &above, &mut line) =>
                 return Err(fail(Broken("an unknown filter in row {y}")))
-            }
             at += bytes + 1
             if not direct {
                 samples.clear()

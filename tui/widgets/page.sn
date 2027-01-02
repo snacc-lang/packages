@@ -62,8 +62,8 @@ pub Page := (
         mut y := 0
         while y < area.height and i < self.lines.len() {
             for (n, row) in self.wrapped(&self.lines[i]).enumerate() {
-                if self.starts[i] + n < scroll.top { continue }
-                if y == area.height { break }
+                self.starts[i] + n < scroll.top => continue
+                y == area.height => break
                 _ = frame.write(area.x, area.y + y, row, self.style, area.width)
                 y += 1
             }

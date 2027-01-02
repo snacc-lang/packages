@@ -1,9 +1,7 @@
 use std.io
-use std.lists
 use std.process
 use std.sort
 use std.strings
-use std.time
 use tui
 
 // The same frames as `ratatui.rs`, 200 by 60: every cell changes, or one does. `run.sh` builds both
@@ -17,8 +15,8 @@ main := (sys: System) -> Result((), io.Error) {
             me := sys.process.current()?
             their := sys.process.program(other)?
             for round in 1..4 {
-                measure(&sys, round, "tui", &me, &["child"])?
-                measure(&sys, round, "ratatui", &their, &[])?
+                measure(&sys.stdout, round, "tui", &me, &["child"])?
+                measure(&sys.stdout, round, "ratatui", &their, &[])?
             }
             Ok(())
         }
@@ -28,7 +26,7 @@ main := (sys: System) -> Result((), io.Error) {
 
 // Runs one of the two and says its bytes and its times.
 measure := (
-    sys: &System
+    stdout: &io.Output
     round: int
     who: &str
     program: &process.Program
@@ -38,18 +36,18 @@ measure := (
     mut said: List(u8) = []
     while {
         piece := screen.read(65536)?
-        if piece.len() == 0 { break }
+        piece.len() == 0 => break
         said.extend(&piece)
     }
     mut rest := str.from(&said)
     for what in ["full", "cell"] {
         (_, from) := rest.cut("\x1B]0;from\x07").expect("where {what} begins")
         (frames, after) := from.cut("\x1B]0;{what}\x07").expect("where {what} ends")
-        sys.stdout.print("{round} {who} {what} bytes {frames.len() / counted}")
+        stdout.print("{round} {who} {what} bytes {frames.len() / counted}")
         rest = after.copy()
     }
     for line in rest.lines() {
-        if line.cut("times ") is Some((_, times)) { sys.stdout.print("{round} {who} {times}") }
+        if line.cut("times ") is Some((_, times)) { stdout.print("{round} {who} {times}") }
     }
     Ok(())
 }

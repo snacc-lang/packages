@@ -96,14 +96,12 @@ pub Printer := (
     ) -> Result(List(name.Declaration), errors.PrintError) {
         mut declared: List(name.Declaration) = []
         for one in &tag.declares {
-            if one.prefix != "" and not chars.is_local(&one.prefix) {
+            one.prefix != "" and not chars.is_local(&one.prefix) =>
                 return Err(self.wrong("`{chars.shown(&one.prefix)}` is no prefix"))
-            }
-            if name.undeclarable(&one.prefix, &one.ns) is Some(why) { return Err(self.wrong(why)) }
+            name.undeclarable(&one.prefix, &one.ns) is Some(why) => return Err(self.wrong(why))
             for other in &declared {
-                if other.prefix == one.prefix {
+                other.prefix == one.prefix =>
                     return Err(self.wrong("the prefix `{one.prefix}` is declared twice"))
-                }
             }
             self.valid(&one.ns)?
             declared.push(one.copy())
@@ -125,9 +123,8 @@ pub Printer := (
         self.scope.find(prefix) is Some(bound) and bound == ns => Ok(())
         name.undeclarable(prefix, ns) is Some(why) => Err(self.wrong(why))
         for i in mark..self.scope.all.len() {
-            if self.scope.all[i].prefix == prefix {
+            self.scope.all[i].prefix == prefix =>
                 return Err(self.wrong("the prefix `{prefix}` would need two namespaces in one tag"))
-            }
         }
         declaration := name.Declaration(prefix.copy(), ns.copy())
         self.scope.all.push(declaration.copy())
@@ -143,12 +140,10 @@ pub Printer := (
     ) -> Result(str, errors.PrintError) {
         ns == name.xml_space => Ok("xml")
         for one in &self.scope.all {
-            if one.prefix != ""
-                    and one.ns == ns
-                    and self.scope.find(&one.prefix) is Some(bound)
-                    and bound == ns {
-                return Ok(one.prefix.copy())
-            }
+            one.prefix != ""
+                and one.ns == ns
+                and self.scope.find(&one.prefix) is Some(bound)
+                and bound == ns => return Ok(one.prefix.copy())
         }
         mut number := 1
         while self.scope.find("ns{number}") is Some(_) { number += 1 }
@@ -183,9 +178,8 @@ pub Printer := (
                 self.bind(&called.prefix, &called.ns, mark, &mut declared)?
             }
             for other in &names {
-                if other.matches(&called.local, &called.ns) {
+                other.matches(&called.local, &called.ns) =>
                     return Err(self.wrong("the attribute `{called}` stands twice"))
-                }
             }
             names.push(called)
         }
@@ -195,9 +189,8 @@ pub Printer := (
             // By prefix, and without what is in force already or goes without saying.
             mut kept: List(name.Declaration) = []
             for one in &declared {
-                if self.scope.find(&one.prefix, below = mark) is Some(bound) and bound == one.ns {
+                self.scope.find(&one.prefix, below = mark) is Some(bound) and bound == one.ns =>
                     continue
-                }
                 kept.push(one.copy())
             }
             kept.sort_on((one) { one.prefix.copy() })
@@ -235,13 +228,11 @@ pub Printer := (
         not text.is_utf8() => Err(self.wrong("this text is no UTF-8"))
         for i in 0..text.len() {
             c := text[i]
-            if c < 0x20 and c != '\t' and c != '\n' and c != '\r' {
+            c < 0x20 and c != '\t' and c != '\n' and c != '\r' =>
                 return Err(self.wrong("the character U+{c} (decimal) has no place in XML"))
-            }
             // U+FFFE and U+FFFF.
-            if c == 0xEF and text[i + 1] == 0xBF and text[i + 2] >= 0xBE {
+            c == 0xEF and text[i + 1] == 0xBF and text[i + 2] >= 0xBE =>
                 return Err(self.wrong("the characters U+FFFE and U+FFFF have no place in XML"))
-            }
         }
         Ok(())
     }
@@ -269,7 +260,7 @@ pub Printer := (
         mut from := 0
         for i in 0..text.len() {
             c := text[i]
-            if c != '&' and c != '<' and c != '>' and c != '\r' { continue }
+            c != '&' and c != '<' and c != '>' and c != '\r' => continue
             self.out.push_slice(text, from, i)
             from = i + 1
             self.out.push_str(c is {

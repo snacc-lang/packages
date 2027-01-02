@@ -111,7 +111,7 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
     mut from := cursor.Cursor(src, 0, .Png)
     _ = from.take(8, "the signature")?
     for i in 0..8 {
-        if src[i] != format.signature[i] { return Err(from.broken("no PNG signature")) }
+        src[i] != format.signature[i] => return Err(from.broken("no PNG signature"))
     }
     mut file := File(0, 0, format.Form(.Gray, 8), False, [], [], [], 0, Meta())
     mut first := True
@@ -121,21 +121,20 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(File, Error) {
         place := from.at
         length := from.be32("the length of a chunk")?
         bad := (what: str) -> Error { Error(Some(.Png), place, Broken(what)) }
-        if length > 0x7FFF_FFFF { return Err(bad("a chunk of {length} bytes")) }
+        length > 0x7FFF_FFFF => return Err(bad("a chunk of {length} bytes"))
         name := from.take(4, "the name of a chunk")?
         // Four letters, by the specification: the messages repeat the name, and whoever wrote the
         // file must not get to write to a terminal.
         for i in name..name + 4 {
-            if not src[i].is_letter() { return Err(bad("the name of a chunk is not four letters")) }
+            not src[i].is_letter() => return Err(bad("the name of a chunk is not four letters"))
         }
         kind := str.from(&src.slice(name, name + 4))
         start := from.take(length, "the `{kind}` chunk")?
         end := start + length
         sum := from.be32("the check sum of `{kind}`")?
-        if int(crc32.of(src, from = name, to = end)) != sum {
+        int(crc32.of(src, from = name, to = end)) != sum =>
             return Err(bad("the check sum of the `{kind}` chunk does not fit"))
-        }
-        if first != (kind == "IHDR") { return Err(bad("`IHDR` has to come first, and once")) }
+        first != (kind == "IHDR") => return Err(bad("`IHDR` has to come first, and once"))
         first = False
         before := last
         last = kind

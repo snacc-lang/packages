@@ -122,9 +122,8 @@ pub decode := (
                 Some(ac) := &tables.ac[spot.ac] else => return Err(from.fault("no table"))
                 to := spot.first + column * spot.step
                 out := &mut of.parts[spot.part].coefficients
-                if block(&mut from.data, dc, ac, out, to, &mut last[spot.part]) is Some(wrong) {
+                block(&mut from.data, dc, ac, out, to, &mut last[spot.part]) is Some(wrong) =>
                     return Err(from.fault("{wrong} that the data cannot have"))
-                }
             }
         }
         for member in &scan.members {

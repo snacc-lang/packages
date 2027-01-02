@@ -25,8 +25,8 @@ pub tag := (src: &List(u8), from: int, quote: &mut u8) -> Option(int) {
             continue
         }
         c := src[at]
-        if c == '>' { return Some(at + 1) }
-        if c == '<' { return Some(at) }
+        c == '>' => return Some(at + 1)
+        c == '<' => return Some(at)
         if c == '"' or c == '\'' { quote = c }
         at += 1
     }

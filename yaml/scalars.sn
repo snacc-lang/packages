@@ -18,16 +18,15 @@ scan.Reader {
         mut end := self.at
         while {
             c := self.peek()
-            if scan.ends(c) { break }
+            scan.ends(c) => break
             if c == ':' {
                 next := self.peek(1)
                 if scan.blankz(next) or (flow and scan.flowing(next)) { break }
             }
-            if flow and scan.flowing(c) { break }
-            if c == '#' and self.at > self.line and scan.blank(self.src[self.at - 1]) { break }
-            if c == 0x7F or (c == 0xC2 and self.control()) {
+            flow and scan.flowing(c) => break
+            c == '#' and self.at > self.line and scan.blank(self.src[self.at - 1]) => break
+            c == 0x7F or (c == 0xC2 and self.control()) =>
                 return Err(self.fault(fault.Problem.Std(problem.Control(c))))
-            }
             self.at += 1
             if not scan.blank(c) { end = self.at }
         }
@@ -63,7 +62,7 @@ scan.Reader {
             while {
                 self.newline()
                 _ = self.blanks()
-                if self.peek() != '\n' and self.peek() != '\r' { break }
+                self.peek() != '\n' and self.peek() != '\r' => break
                 empty += 1
             }
             c := self.peek()
@@ -109,7 +108,7 @@ scan.Reader {
                 self.at += 1
                 return Ok(self.src.slice(from, self.at - 1))
             }
-            if scan.ends(c) or (c == '\\' and quote == '"') { break }
+            scan.ends(c) or (c == '\\' and quote == '"') => break
             self.at += 1
         }
         mut out: List(u8) = []
@@ -118,7 +117,7 @@ scan.Reader {
         mut kept := 0
         while {
             c := self.peek()
-            if c == 0 { return Err(fault.Fault.std(start, problem.Unterminated)) }
+            c == 0 => return Err(fault.Fault.std(start, problem.Unterminated))
             if c == quote {
                 self.at += 1
                 if quote != '\'' or self.peek() != '\'' { break }
@@ -155,9 +154,9 @@ scan.Reader {
         mut empty := 0
         while {
             self.newline()
-            if self.marker_here() { return Err(self.expected("the closing quote")) }
+            self.marker_here() => return Err(self.expected("the closing quote"))
             _ = self.blanks()
-            if self.peek() != '\n' and self.peek() != '\r' { break }
+            self.peek() != '\n' and self.peek() != '\r' => break
             empty += 1
         }
         not self.eof() and self.indent <= n => Err(self.fault(fault.Indent))

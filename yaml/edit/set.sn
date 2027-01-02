@@ -55,7 +55,7 @@ pub splice(T) := (
     // A comment inside of what is replaced would be lost. That of a `|` or `>` line is kept.
     mut kept := ""
     for place in &tree.comments {
-        if place < from or place >= end { continue }
+        place < from or place >= end => continue
         if node.kind is Scalar(_, style) and (style is Literal or style is Folded) {
             mut to := place
             while to < src.len() and src[to] != '\n' and src[to] != '\r' { to += 1 }
@@ -101,7 +101,7 @@ follows := (src: &str, from: int, to: int) -> bool {
     for i in from..to {
         if src[i] == '#' { comment = True }
         if src[i] == '\n' or src[i] == '\r' { comment = False }
-        if src[i] == ':' and not comment { return True }
+        src[i] == ':' and not comment => return True
     }
     False
 }

@@ -33,10 +33,10 @@ wire.Wire(S: tls.Transport) {
             self.sync()
             self.flush()?
             error := self.bound(sql) is { Ok(_) => return Ok(prepared), Err(error) => error }
-            if not is_stale(&error) { return Err(error) }
+            not is_stale(&error) => return Err(error)
             _ = self.cache.remove(sql)
             self.closing.push(prepared.name.copy())
-            if not again { return Err(error) }
+            not again => return Err(error)
             again = False
         }
     }
@@ -44,10 +44,10 @@ wire.Wire(S: tls.Transport) {
     pub(engine) bound := (&mut self, sql: &str) -> Result((), errors.Error) {
         while {
             frame := self.next()?
-            if frame.tag == '2' { return Ok(()) }
+            frame.tag == '2' => return Ok(())
             // What was queued before: a statement that is closed, or parsed again.
-            if frame.tag == '1' or frame.tag == '3' { continue }
-            if frame.tag != 'E' { return Err(self.unexpected(frame.tag)) }
+            frame.tag == '1' or frame.tag == '3' => continue
+            frame.tag != 'E' => return Err(self.unexpected(frame.tag))
             error := self.failed(&frame, sql)
             _ = self.ready(sql)
             return Err(error)
@@ -97,9 +97,9 @@ wire.Wire(S: tls.Transport) {
     discard := (&mut self, sql: &str) -> Result((), errors.Error) {
         while {
             frame := self.next()?
-            if frame.tag == 'd' or frame.tag == 'c' { continue }
-            if frame.tag == 'C' { return Ok(()) }
-            if frame.tag == 'E' { return Err(self.failed(&frame, sql)) }
+            frame.tag == 'd' or frame.tag == 'c' => continue
+            frame.tag == 'C' => return Ok(())
+            frame.tag == 'E' => return Err(self.failed(&frame, sql))
             return Err(self.unexpected(frame.tag))
         }
     }

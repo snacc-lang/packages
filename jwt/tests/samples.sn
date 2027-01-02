@@ -58,7 +58,7 @@ held := (keys: &List(json.Raw), token: &json.Value) -> bool {
     String(text) := token else => return False
     for key in keys {
         Ok(verifier) := jwt.Verifier.from_jwk(&key.str()) else => continue
-        if jwt.open(text, &verifier) is Ok(_) { return True }
+        jwt.open(text, &verifier) is Ok(_) => return True
     }
     False
 }

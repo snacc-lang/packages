@@ -45,9 +45,8 @@ pub Login := Password(user: str, password: str) | Token(user: str, token: str) {
         (user, secret) := self is { Password(a, b) => (a, b), Token(a, b) => (a, b) }
         for text in [&user, &secret] {
             // Zero and one end the fields of PLAIN and of XOAUTH2.
-            if text == "" or text.find_by((c) { c < ' ' }) is Some(_) {
+            text == "" or text.find_by((c) { c < ' ' }) is Some(_) =>
                 return Err(Config("the login has an empty field, or a control character in one"))
-            }
         }
         Ok(())
     }

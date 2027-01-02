@@ -1,5 +1,7 @@
 use image
+use std.io
 use std.lists
+use std.time
 
 // Turns files into raw samples and back, for comparing with other libraries, and times decoding.
 //   decode IN OUT           every frame as 16-bit RGBA behind a line `width height frames`
@@ -171,18 +173,25 @@ bench := (sys: System, src: &List(u8), times: int) -> Result {
     timed(sys, src, times, none)
 }
 
-best := (sys: &System, only: &str, name: str, pixels: int, work: () -> int) {
+best := (
+    clock: &time.SystemClock
+    stdout: &io.Output
+    only: &str
+    name: str
+    pixels: int
+    work: () -> int
+) {
     if only != "all" and only != name { return }
     mut least := int.max()
     mut seen := 0
     for _ in 0..3 {
-        start := sys.clock.steady()
+        start := clock.steady()
         seen = work()
-        took := sys.clock.steady() - start
+        took := clock.steady() - start
         if took < least { least = took }
     }
     rate := f64(pixels) * 1000.0 / f64(least)
-    sys.stdout.print("{name}: {rate.fixed(1)} Mpx/s ({seen})")
+    stdout.print("{name}: {rate.fixed(1)} Mpx/s ({seen})")
 }
 
 // Writing and the functions on pictures, in megapixels of the source per second.
@@ -192,26 +201,26 @@ work := (sys: System, src: &List(u8), only: &str) -> Result {
     size := (as: image.Format) -> int {
         image.print(&pic, as) is { Ok(bytes) => bytes.len(), Err(_) => 0 }
     }
-    best(&sys, only, "jpeg", count, () { size(.Jpeg()) })
-    best(&sys, only, "jpeg444", count, () { size(.Jpeg((chroma = .Full))) })
-    best(&sys, only, "png", count, () { size(.Png()) })
-    best(&sys, only, "png8", count, () { size(.Png((tries = 8))) })
-    best(&sys, only, "qoi", count, () { size(.Qoi) })
+    best(&sys.clock, &sys.stdout, only, "jpeg", count, () { size(.Jpeg()) })
+    best(&sys.clock, &sys.stdout, only, "jpeg444", count, () { size(.Jpeg((chroma = .Full))) })
+    best(&sys.clock, &sys.stdout, only, "png", count, () { size(.Png()) })
+    best(&sys.clock, &sys.stdout, only, "png8", count, () { size(.Png((tries = 8))) })
+    best(&sys.clock, &sys.stdout, only, "qoi", count, () { size(.Qoi) })
     qoi := { only == "all" or only == "unqoi" => image.print(&pic, .Qoi)?, [] }
-    best(&sys, only, "unqoi", count, () {
+    best(&sys.clock, &sys.stdout, only, "unqoi", count, () {
         read: Result(image.Picture(image.Rgb(u8)), image.Error) = image.parse(&qoi)
         read is { Ok(got) => got.pixels.len(), Err(_) => 0 }
     })
-    best(&sys, only, "halve", count, () {
+    best(&sys.clock, &sys.stdout, only, "halve", count, () {
         pic.resized(pic.width / 2, pic.height / 2).pixels.len()
     })
-    best(&sys, only, "halve8", count, () {
+    best(&sys.clock, &sys.stdout, only, "halve8", count, () {
         pic.resized(pic.width / 2, pic.height / 2, cores = 8).pixels.len()
     })
-    best(&sys, only, "double", count * 4, () {
+    best(&sys.clock, &sys.stdout, only, "double", count * 4, () {
         pic.resized(pic.width * 2, pic.height * 2).pixels.len()
     })
-    best(&sys, only, "turn", count, () { pic.turned(1).pixels.len() })
+    best(&sys.clock, &sys.stdout, only, "turn", count, () { pic.turned(1).pixels.len() })
     Ok(())
 }
 

@@ -37,7 +37,7 @@ pub past_blank := (src: &str, at: int) -> int {
     while to < src.len() {
         from := next(src, to)
         stop := text(src, from)
-        if stop >= src.len() or (src[stop] != '\n' and src[stop] != '\r') { break }
+        stop >= src.len() or (src[stop] != '\n' and src[stop] != '\r') => break
         to = stop
     }
     to
@@ -53,7 +53,7 @@ pub before := (src: &str, comments: &List(int), at: int) -> int {
         line := start(src, to - 1)
         mut comment := -1
         for place in comments { if place >= line and place < to { comment = place } }
-        if comment < 0 { return to - 1 }
+        comment < 0 => return to - 1
         to = comment
     }
     -1
@@ -80,8 +80,8 @@ pub pulled := (src: &str, comments: &List(int), from: int) -> int {
     at == from or at == 0 or src[at - 1] != ':' => from
     for place in comments {
         // Behind the `:` stands a comment, or the `:` is a part of one.
-        if place >= at and place < from { return from }
-        if place < at and not src.slice(place, at).has("\n") { return from }
+        place >= at and place < from => return from
+        place < at and not src.slice(place, at).has("\n") => return from
     }
     { src.slice(at, from).has("\n") => at, from }
 }

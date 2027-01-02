@@ -49,20 +49,20 @@ kinds: List(Kind) = [
 // text, which for a text is the same. Arrays of the known ones are binary.
 pub is_binary := (oid: u32) -> bool {
     for one in &kinds {
-        if one.oid == oid { return one.binary }
-        if one.array == oid { return True }
+        one.oid == oid => return one.binary
+        one.array == oid => return True
     }
     False
 }
 // What an array of this number holds.
 pub element := (oid: u32) -> Option(u32) {
-    for one in &kinds { if one.array == oid { return Some(one.oid) } }
+    for one in &kinds { one.array == oid => return Some(one.oid) }
     None
 }
 pub name := (oid: u32) -> str {
     for one in &kinds {
-        if one.oid == oid { return one.name }
-        if one.array == oid { return "{one.name}[]" }
+        one.oid == oid => return one.name
+        one.array == oid => return "{one.name}[]"
     }
     "the type with oid {oid}"
 }

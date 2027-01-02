@@ -53,7 +53,7 @@ pub read := (raw: &str) -> List(Param) {
 // A value without quotes, which ends in front of a comment.
 bare := (text: &str) -> str {
     for at in 1..text.len() {
-        if text[at] == '(' and text[at - 1].is_space() { return text.view(0, at).trim() }
+        text[at] == '(' and text[at - 1].is_space() => return text.view(0, at).trim()
     }
     text.trim()
 }
@@ -102,8 +102,8 @@ extended := (parts: &List(Part)) -> str {
     mut charset: Option(charsets.Charset) = None
     mut next := numbers.max(parts[0].place, 0)
     for one in parts {
-        if one.place > next { break }
-        if one.place >= 0 and one.place < next { continue }
+        one.place > next => break
+        one.place >= 0 and one.place < next => continue
         mut text := one.value.view(0, one.value.len())
         if one.coded
                 and charset is None
@@ -171,7 +171,7 @@ pub is_token := (c: u8) -> bool { c > ' ' and c < 127 and not c.is_in("()<>@,;:\
 
 test "parameters that are read" {
     read_one := (text: str, name: str) -> str {
-        for one in read(&text) { if one.name == name { return one.value } }
+        for one in read(&text) { one.name == name => return one.value }
         "none"
     }
     read_one("; charset=utf-8", "charset") == "utf-8"

@@ -20,7 +20,7 @@ wire.Wire(S: tls.Transport) {
     pub(engine) prepare := (&mut self, sql: &str) -> Result(Prepared, errors.Error) {
         self.cache.get(sql) is Some(kept) => Ok(kept.copy())
         for i in 0..sql.len() {
-            if sql[i] == 0 { return Err(errors.Parameter("the SQL has a byte 0 at {i}", "")) }
+            sql[i] == 0 => return Err(errors.Parameter("the SQL has a byte 0 at {i}", ""))
         }
         for name in replace(&mut self.closing, []) {
             self.out.begin('C')

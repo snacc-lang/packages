@@ -169,7 +169,7 @@ pub Verifier :=
 }
 // The name of the algorithm as RFC 7518 and RFC 8037 have it.
 named(T) := (key: &T) -> str {
-    for v in @T.variants { if v.has(key) { return @record.name(v.attr(), v.name) } }
+    for v in @T.variants { v.has(key) => return @record.name(v.attr(), v.name) }
     panic("a key is one of the variants")
 }
 same := (sum: &List(u8), signature: &List(u8)) -> bool {

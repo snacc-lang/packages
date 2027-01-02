@@ -64,7 +64,7 @@ State := (from: pace.Pace, run: int) {
                 continue
             }
             k += zeros
-            if k > scan.to { return Some("a run past the end of a band") }
+            k > scan.to => return Some("a run past the end of a band")
             value := self.from.data.signed(size) * bits.shl(1, scan.low)
             part.coefficients[at + int(format.zigzag[k])] = coefficient(value)
             k += 1
@@ -120,7 +120,7 @@ State := (from: pace.Pace, run: int) {
                     }
                     zeros -= next - k
                     k = next
-                    if k > scan.to { break }
+                    k > scan.to => break
                     self.sharpen(part, at + int(format.zigzag[k]), step)
                     rest = bits.and(rest, rest -% 1)
                     k += 1
@@ -194,9 +194,8 @@ pub decode := (
                 for j in 0..high {
                     for i in 0..wide {
                         to := ((row * high + j) * part.wide + column * wide + i) * 64
-                        if state.block(tables, scan, member, part, to) is Some(what) {
+                        state.block(tables, scan, member, part, to) is Some(what) =>
                             return Err(state.from.fault("{what} that the data cannot have"))
-                        }
                     }
                 }
             }

@@ -187,7 +187,7 @@ one := (
 }
 // The first carriage return that no line feed follows.
 returns := (src: &str, from: int, to: int) -> Option(int) {
-    for i in from..to { if src[i] == '\r' and src.get(i + 1) != Some('\n') { return Some(i) } }
+    for i in from..to { src[i] == '\r' and src.get(i + 1) != Some('\n') => return Some(i) }
     None
 }
 // What `Content-Disposition` says, and how many parameters it has. A word that is unknown means a

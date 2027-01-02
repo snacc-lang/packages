@@ -50,7 +50,7 @@ pub Scope := (all: List(Declaration) = []) {
         mut at := numbers.min(below, self.all.len())
         while at > 0 {
             at -= 1
-            if self.all[at].prefix == prefix { return Some(self.all[at].ns.copy()) }
+            self.all[at].prefix == prefix => return Some(self.all[at].ns.copy())
         }
         prefix == "" => Some("")
         prefix == "xml" => Some(xml_space)

@@ -36,7 +36,7 @@ scan.Reader {
         mut out := Props()
         while {
             c := self.peek()
-            if c != '&' and c != '!' { return Ok(out) }
+            c != '&' and c != '!' => return Ok(out)
             if not out.any() { out.from = self.at }
             if c == '&' {
                 if out.anchor is Some(_) { return Err(self.expected("one anchor")) }
@@ -47,9 +47,7 @@ scan.Reader {
             }
             before := self.at
             _ = self.blanks()
-            if self.at == before and not scan.ends(self.peek()) {
-                return Ok(out)
-            }
+            self.at == before and not scan.ends(self.peek()) => return Ok(out)
         }
     }
     // The name behind `&` or `*`.

@@ -70,7 +70,7 @@ pub Value :=
 // The number of an item as a pointer writes it.
 pub index := (token: &str) -> Option(int) {
     token.len() > 1 and token.starts_with("0") => None
-    for c in token { if not c.is_digit() { return None } }
+    for c in token { not c.is_digit() => return None }
     int.parse(token)
 }
 

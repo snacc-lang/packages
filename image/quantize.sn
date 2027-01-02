@@ -75,7 +75,7 @@ pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
             found := widest(&all, boxes[i].from, boxes[i].to)
             if found.spread > split.spread { pick = i, split = found }
         }
-        if pick < 0 { break }
+        pick < 0 => break
         range := boxes[pick].copy()
         mut part := all.slice(range.from, range.to)
         which := split.which
@@ -87,7 +87,7 @@ pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
         for i in 0..part.len() - 1 {
             before += part[i].count
             cut = i + 1
-            if before * 2 >= total { break }
+            before * 2 >= total => break
         }
         for i in 0..part.len() { all[range.from + i] = part[i].copy() }
         boxes[pick] = (from = range.from, to = range.from + cut)

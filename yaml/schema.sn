@@ -61,7 +61,7 @@ pub magnitude := (text: &str) -> Option((bool, u64)) {
     mut out := u64(0)
     for i in at..text.len() {
         digit := u64(text[i].digit(int(base))?)
-        if out > (u64.max() - digit) / base { return None }
+        out > (u64.max() - digit) / base => return None
         out = out * base + digit
     }
     Some((negative, out))
@@ -80,7 +80,7 @@ pub spelled := (text: &str) -> str {
     mut out: List(u8) = []
     for i in 0..text.len() {
         c := text[i]
-        if c == '+' and i == 0 { continue }
+        c == '+' and i == 0 => continue
         if c == '.' and (out.len() == 0 or not out[out.len() - 1].is_digit()) { out.push('0') }
         out.push(c)
         if c == '.' and not (text.get(i + 1) is Some(next) and next.is_digit()) { out.push('0') }

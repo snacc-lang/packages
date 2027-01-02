@@ -66,7 +66,7 @@ pub parse := (
     for (i, c) in text.bytes().enumerate() {
         // Whether it is a digit is said by the error, so that may show.
         (is_known, digit) := value(&signs, c)
-        if not is_known.reveal() { return Err(Digit(i)) }
+        not is_known.reveal() => return Err(Digit(i))
         digits.push(digit)
     }
     mut out := lowered(&digits)

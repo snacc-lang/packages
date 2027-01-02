@@ -69,7 +69,7 @@ word_end := (sql: &str, from: int) -> int {
 number := (sql: &str, from: int, to: int) -> int {
     mut n := 0
     for i in from..to {
-        if sql[i] < '0' or sql[i] > '9' { break }
+        sql[i] < '0' or sql[i] > '9' => break
         // More than SQLite takes, and it says so itself.
         if n < 100_000 { n = n * 10 + int(sql[i] - '0') }
     }

@@ -35,7 +35,7 @@ pub Pool := priv (
             mut one := { found }
             lain := self.client.clock.steady() - one.since
             // A server that was restarted leaves connections that only a question shows to be dead.
-            if lain > self.fresh and one.wire.ping() is Err(_) { continue }
+            lain > self.fresh and one.wire.ping() is Err(_) => continue
             Idle(wire, key, _) := one
             held := connection.new(self.client, self.to.copy(), key, wire)
             return Ok(Lease(self, permit, held))

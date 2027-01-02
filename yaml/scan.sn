@@ -82,7 +82,7 @@ pub Reader := (
         while {
             _ = self.blanks()
             self.comment()
-            if self.peek() != '\n' and self.peek() != '\r' { break }
+            self.peek() != '\n' and self.peek() != '\r' => break
             self.newline()
         }
     }

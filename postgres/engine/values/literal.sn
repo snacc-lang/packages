@@ -24,7 +24,7 @@ pub read := (src: &str) -> Option(List(Option(str))) {
         } else {
             while at < end and src[at] != ',' {
                 // An array within an array.
-                if src[at] == '{' or src[at] == '}' or src[at] == '"' { return None }
+                src[at] == '{' or src[at] == '}' or src[at] == '"' => return None
                 item.push(src[at])
                 at += 1
             }
@@ -33,9 +33,9 @@ pub read := (src: &str) -> Option(List(Option(str))) {
         text := str.from(&item)
         out.push({ not quoted and text == "NULL" => None, Some(text) })
         at == end => break
-        if src[at] != ',' { return None }
+        src[at] != ',' => return None
         at += 1
-        if at >= end { return None }
+        at >= end => return None
     }
     Some(out)
 }

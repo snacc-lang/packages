@@ -176,7 +176,7 @@ pub(engine) script := (db: &database.Database, sql: &str) -> Result((), errors.E
     while at < sql.len() {
         (stmt, next) := prepared(db, sql, at, 0)?
         at = next
-        if stmt.at == 0 { continue }
+        stmt.at == 0 => continue
         out: Result((), errors.Error) = db.locked((conn) {
             mut code := ready
             while code == ready { code = int(linked.step(stmt)) }
@@ -191,7 +191,7 @@ pub(engine) script := (db: &database.Database, sql: &str) -> Result((), errors.E
 // SQLite stops at a 0, and what stands behind it would be left out without a word.
 refuse_zero := (sql: &str) -> Result((), errors.Error) {
     for i in 0..sql.len() {
-        if sql[i] == 0 { return Err(errors.Parameter("the SQL has a byte 0 at {i}", "")) }
+        sql[i] == 0 => return Err(errors.Parameter("the SQL has a byte 0 at {i}", ""))
     }
     Ok(())
 }

@@ -151,7 +151,7 @@ main := (sys: System) -> Result((), io.Error) {
         log.view(&mut frame, &name)
         screen.show(frame)?
         Some(event) := screen.next()? else => continue
-        if not log.update(&event) { return Ok(()) }
+        not log.update(&event) => return Ok(())
     }
 }
 

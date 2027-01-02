@@ -97,11 +97,10 @@ sexagesimal := (text: &str) -> bool {
     parts.len() < 2 => False
     for i in 0..parts.len() {
         part := &parts[i]
-        if part.len() == 0 { return False }
+        part.len() == 0 => return False
         for c in part {
-            if not c.is_digit() and c != '_' and not (c == '.' and i == parts.len() - 1) {
+            not c.is_digit() and c != '_' and not (c == '.' and i == parts.len() - 1) =>
                 return False
-            }
         }
     }
     True

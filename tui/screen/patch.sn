@@ -14,7 +14,7 @@ pub patch := (old: &frame.Frame, new: &frame.Frame, depth: &style.Depth) -> List
     mut at: Option((int, int)) = None
     mut look: Option(u64) = None
     for y in 0..new.height {
-        if new.is_row_of(old, y) { continue }
+        new.is_row_of(old, y) => continue
         // Whether the terminal may have drawn one before wider than its cells, over those behind
         // it: each part of a joined picture by itself, say. Then the rest of the row is written
         // again.

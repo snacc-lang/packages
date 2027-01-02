@@ -26,11 +26,11 @@ steps := (from: &mut cursor.Cursor, end: int, tables: &mut frame.Tables) -> Resu
         head := from.byte("`DQT`")?
         wide := head / 16
         id := head % 16
-        if wide > 1 or id > 3 { return Err(from.broken("a quantization table of no kind")) }
+        wide > 1 or id > 3 => return Err(from.broken("a quantization table of no kind"))
         mut table: List(i32) = List.repeat(i32(0), 64)
         for i in 0..64 {
             value := { wide == 1 => from.be16("`DQT`")?, from.byte("`DQT`")? }
-            if value == 0 { return Err(from.broken("a quantization step of 0")) }
+            value == 0 => return Err(from.broken("a quantization step of 0"))
             table[int(format.zigzag[i])] = i32(value)
         }
         tables.steps[id] = Some(table)
@@ -43,7 +43,7 @@ codes := (from: &mut cursor.Cursor, end: int, tables: &mut frame.Tables) -> Resu
         head := from.byte("`DHT`")?
         class := head / 16
         id := head % 16
-        if class > 1 or id > 3 { return Err(from.broken("a Huffman table of no kind")) }
+        class > 1 or id > 3 => return Err(from.broken("a Huffman table of no kind"))
         counts := from.take(16, "`DHT`")?
         mut total := 0
         for i in 0..16 { total += int(from.src[counts + i]) }
@@ -81,11 +81,10 @@ header := (
         table := from.byte("the frame header")?
         h := sampling / 16
         v := sampling % 16
-        if h < 1 or h > 4 or v < 1 or v > 4 or table > 3 {
+        h < 1 or h > 4 or v < 1 or v > 4 or table > 3 =>
             return Err(from.broken("a component with sampling {h} by {v} and table {table}"))
-        }
         for other in &out.parts {
-            if other.id == id { return Err(from.broken("two components with the number {id}")) }
+            other.id == id => return Err(from.broken("two components with the number {id}"))
         }
         out.parts.push(
             frame.Component(id, h, v, table, 0, 0, 0, 0, 0, 0, [], [], [], False, 0)
@@ -139,11 +138,11 @@ begin := (
         for i in 0..of.parts.len() {
             if of.parts[i].id == id { found = i }
         }
-        if found < 0 { return Err(from.broken("a scan of component {id}, which is not there")) }
+        found < 0 => return Err(from.broken("a scan of component {id}, which is not there"))
         for member in &out.members {
-            if member.part == found { return Err(from.broken("component {id} twice in a scan")) }
+            member.part == found => return Err(from.broken("component {id} twice in a scan"))
         }
-        if table / 16 > 3 or table % 16 > 3 { return Err(from.broken("a table above 3")) }
+        table / 16 > 3 or table % 16 > 3 => return Err(from.broken("a table above 3"))
         units += of.parts[found].h * of.parts[found].v
         out.members.push(frame.Member(found, table / 16, table % 16))
     }
@@ -168,21 +167,18 @@ begin := (
     }
     for member in &out.members {
         first := out.from == 0 and out.high == 0
-        if first and tables.dc[member.dc] is None {
+        first and tables.dc[member.dc] is None =>
             return Err(from.broken("a scan with a Huffman table that was never given"))
-        }
-        if out.to > 0 and tables.ac[member.ac] is None {
+        out.to > 0 and tables.ac[member.ac] is None =>
             return Err(from.broken("a scan with a Huffman table that was never given"))
-        }
         part := &mut of.parts[member.part]
         if part.steps.len() == 0 {
             Some(steps) := &tables.steps[part.table] else =>
                 return Err(from.broken("a quantization table that was never given"))
             part.steps = steps.copy()
         }
-        if not of.progressive and part.seen {
+        not of.progressive and part.seen =>
             return Err(from.broken("a second scan of a component that had all of it"))
-        }
         if out.from == 0 { part.seen = True }
     }
     Ok(out)
@@ -200,7 +196,7 @@ marker := (from: &mut cursor.Cursor) -> Result(int, Error) {
 starts := (from: &List(u8), at: int, end: int, with: &str) -> bool {
     at + with.len() > end => False
     for i in 0..with.len() {
-        if from[at + i] != with[i] { return False }
+        from[at + i] != with[i] => return False
     }
     True
 }
@@ -218,13 +214,12 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
     mut scans := 0
     while {
         code := marker(&mut from)?
-        if code == 0xD9 { break }
+        code == 0xD9 => break
         // Markers that stand alone have no place between segments.
-        if code == 0x01 or (code >= 0xD0 and code <= 0xD8) or code == 0 {
+        code == 0x01 or (code >= 0xD0 and code <= 0xD8) or code == 0 =>
             return Err(from.broken("a marker that cannot be here"))
-        }
         length := from.be16("the length of a segment")?
-        if length < 2 { return Err(from.broken("a segment of {length} bytes")) }
+        length < 2 => return Err(from.broken("a segment of {length} bytes"))
         start := from.take(length - 2, "a segment")?
         end := start + length - 2
         mut part := cursor.Cursor(src, start, .Jpeg)
@@ -266,13 +261,12 @@ pub read := (src: &List(u8), limits: &Limits, headers: bool) -> Result(File, Err
         } else if code == 0xFE {
             said.text.push(meta.comment(&src.slice(start, end)))
         }
-        if part.at > end { return Err(from.broken("a segment that is longer than it says")) }
+        part.at > end => return Err(from.broken("a segment that is longer than it says"))
     }
     Some(done) := found else => return Err(from.broken("no picture before the end marker"))
     for part in &done.parts {
-        if not headers and not part.seen {
+        not headers and not part.seen =>
             return Err(from.broken("the file ends without a scan of each component"))
-        }
     }
     Ok(File(done, said, adobe, jfif))
 }

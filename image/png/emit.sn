@@ -121,12 +121,10 @@ stored := (from: &Sheet, form: &format.Form) -> Result(Stored, Error) {
     }
     for at in 0..count {
         p := wide(from, at)
-        if gray and (p.r != p.g or p.g != p.b) {
+        gray and (p.r != p.g or p.g != p.b) =>
             return Err(unfit("a color does not fit a gray form: convert the picture first"))
-        }
-        if not see and p.a != 65_535 {
+        not see and p.a != 65_535 =>
             return Err(unfit("transparency does not fit a form without alpha"))
-        }
         put(&mut out.data, p.r)?
         if not gray {
             put(&mut out.data, p.g)?
@@ -173,14 +171,11 @@ describe := (out: &mut List(u8), meta: &Meta, tries: int) -> Result((), Error) {
     if meta.exif.len() > 0 { chunk(out, "eXIf", &meta.exif) }
     for text in &meta.text {
         key := latin(&text.key).or([])
-        if key.len() < 1 or key.len() > 79 or key.has(&0) {
+        key.len() < 1 or key.len() > 79 or key.has(&0) =>
             return Err(unfit("the key `{text.key}` is not 1 to 79 characters of Latin-1"))
-        }
         mut data := key
         data.push(0)
-        if not text.value.is_utf8() {
-            return Err(unfit("the text `{text.key}` is not UTF-8"))
-        }
+        not text.value.is_utf8() => return Err(unfit("the text `{text.key}` is not UTF-8"))
         latin(&text.value) is {
             Some(value) => {
                 // Packing pays for itself only for longer text.
@@ -224,7 +219,7 @@ pub write := (from: &Sheet, options: &format.Options) -> Result(List(u8), Error)
     for pass in &format.passes(options.interlaced) {
         width := format.part(from.width, pass.x, pass.right)
         height := format.part(from.height, pass.y, pass.down)
-        if width == 0 or height == 0 { continue }
+        width == 0 or height == 0 => continue
         mut part: List(u8) = []
         if options.interlaced {
             part.reserve(width * height * pixel)

@@ -21,7 +21,7 @@ pub Kind := priv (main: str, sub: str, params: List(params.Param)) {
     pub is_of := (&self, main: &str) -> bool { self.main == main }
     // A parameter by its name in lower case.
     pub param := (&self, name: &str) -> Option(str) {
-        for one in &self.params { if one.name == name { return Some(one.value) } }
+        for one in &self.params { one.name == name => return Some(one.value) }
         None
     }
     pub(reading) count := (&self) -> int { self.params.len() }
@@ -44,7 +44,7 @@ pub read := (raw: &str) -> Option(Kind) {
     end := raw.find(";").or(raw.len())
     mut kept: List(u8) = []
     for one in scan.pieces(raw.view(0, end)) {
-        if one.token is scan.Comment(_) { continue }
+        one.token is scan.Comment(_) => continue
         kept.push_slice(raw, one.from, one.to)
     }
     (main, sub) := str.from(&kept).cut("/")?

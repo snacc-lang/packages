@@ -37,7 +37,7 @@ Element {
     // The value of an attribute. Without `ns` it is one that has no namespace.
     pub attr := (&self, local: &str, ns: str = "") -> Option(str) {
         for one in &self.attributes {
-            if one.name.matches(local, ns) { return Some(one.value.copy()) }
+            one.name.matches(local, ns) => return Some(one.value.copy())
         }
         None
     }

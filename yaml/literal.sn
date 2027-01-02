@@ -63,7 +63,7 @@ scan.Reader {
                 if blanks_only(&self.src, to) { return Err(fault.Fault.new(to, fault.Tab)) }
                 break
             }
-            if indent < widest { return Err(fault.Fault.new(to, fault.Indent)) }
+            indent < widest => return Err(fault.Fault.new(to, fault.Indent))
             return Ok(indent)
         }
         widest > n => Ok(widest)
@@ -98,9 +98,7 @@ scan.Reader {
                     breaks += 1
                     continue
                 }
-                if spaces < indent or (indent == 0 and (self.marker('-') or self.marker('.'))) {
-                    break
-                }
+                spaces < indent or (indent == 0 and (self.marker('-') or self.marker('.'))) => break
                 self.at += spaces
                 if self.eof() {
                     // Blanks at the very end are a line like any other.
@@ -110,9 +108,8 @@ scan.Reader {
                 from := self.at
                 mut solid := False
                 while not scan.ends(self.peek()) {
-                    if self.peek() == 0x7F {
+                    self.peek() == 0x7F =>
                         return Err(self.fault(fault.Problem.Std(problem.Control(0x7F))))
-                    }
                     if not scan.blank(self.peek()) { solid = True }
                     self.at += 1
                 }

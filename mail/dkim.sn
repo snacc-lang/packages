@@ -26,8 +26,8 @@ pub SigningKey := Rsa(rsa.PrivateKey) | Ed25519(ed25519.PrivateKey) {
         wrong := (why: str) -> problem.InputError { problem.InputError("the key", "(hidden)", why) }
         blocks := pem.parse(text).map_err((_) { wrong("it is no PEM") })?
         for one in &blocks {
-            if ed25519.PrivateKey.from_der(&one.bytes) is Ok(key) { return Ok(Ed25519(key)) }
-            if rsa.PrivateKey.from_der(&one.bytes) is Ok(key) { return Ok(Rsa(key)) }
+            ed25519.PrivateKey.from_der(&one.bytes) is Ok(key) => return Ok(Ed25519(key))
+            rsa.PrivateKey.from_der(&one.bytes) is Ok(key) => return Ok(Rsa(key))
         }
         Err(wrong("there is no Ed25519 key in it, and no RSA key of 2048 bits or more"))
     }
@@ -85,11 +85,9 @@ pub Signer := priv (domain: str, selector: str, key: SigningKey) {
             address.checked_domain(name).map_err((why) {
                 problem.InputError("the domain", name.copy(), why)
             })?
-            if name.find_by((c) { c > 127 }) is Some(_) or name.starts_with("[") {
-                return Err(
-                    problem.InputError("the domain", name.copy(), "give it as DNS has it, `xn--..`")
-                )
-            }
+            name.find_by((c) { c > 127 }) is Some(_) or name.starts_with("[") => return Err(
+                problem.InputError("the domain", name.copy(), "give it as DNS has it, `xn--..`")
+            )
         }
         Ok(Signer(domain, selector, key))
     }
@@ -106,7 +104,7 @@ pub Signer := priv (domain: str, selector: str, key: SigningKey) {
         mut names: List(str) = []
         for name in &signed {
             count := block.spans.count_by((one) { src.slice(one.from, one.end).lower() == name })
-            if name == "from" and count != 1 { return Err(From(count)) }
+            name == "from" and count != 1 => return Err(From(count))
             extra := { closed.has(name) => 1, 0 }
             for _ in 0..count + extra { names.push(name.copy()) }
         }
@@ -251,7 +249,7 @@ pub Signature := (
         senders != 1 => Err(From(senders))
         for name in headers.single.concat(&headers.described) {
             told := self.headers.count_by((one) { one == name.lower() })
-            if told > 0 and all.count(&name) > told { return Err(Twice(name)) }
+            told > 0 and all.count(&name) > told => return Err(Twice(name))
         }
         Ok(())
     }
@@ -309,8 +307,8 @@ pub signatures := (bytes: &List(u8)) -> List(Result(Signature, SignatureError)) 
     Some(block) := headers.split(&src, 0, src.len(), many) else =>
         return [Err(Malformed("headers"))]
     for one in &block.spans {
-        if out.len() == 10 { break }
-        if src.slice(one.from, one.end).lower() != "dkim-signature" { continue }
+        out.len() == 10 => break
+        src.slice(one.from, one.end).lower() != "dkim-signature" => continue
         out.push(read(&src.slice(one.value, one.to), one))
     }
     out
@@ -328,9 +326,8 @@ read := (value: &str, at: &headers.Span) -> Result(Signature, SignatureError) {
     names := all.list("h").or([]).map((name) { name.lower() })
     not names.has("from") => Err(Malformed("h"))
     for (name, text) in [("d", &domain), ("s", &selector)] {
-        if address.checked_domain(text) is Err(_) or text.starts_with("[") {
+        address.checked_domain(text) is Err(_) or text.starts_with("[") =>
             return Err(Malformed(name))
-        }
     }
     // Who signed is one of the domain.
     if all.dense("i") is Some(who) {

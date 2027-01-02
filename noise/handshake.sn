@@ -186,7 +186,7 @@ pub Handshake := priv (
     }
     psk := (&self, place: int) -> &keys.Key(32) {
         for one in &self.psks {
-            if one.place == place and one.key is Some(key) { return &key }
+            one.place == place and one.key is Some(key) => return &key
         }
         panic("the shared key of place {place} is still missing: `share` gives it")
     }

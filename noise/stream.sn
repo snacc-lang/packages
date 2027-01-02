@@ -34,7 +34,7 @@ exactly := (from: &io.Reader, count: int) -> Result(List(u8), io.Error) {
     mut out: List(u8) = []
     while out.len() < count {
         piece := from.read(count - out.len())?
-        if piece.len() == 0 { break }
+        piece.len() == 0 => break
         out.extend(&piece)
     }
     Ok(out)

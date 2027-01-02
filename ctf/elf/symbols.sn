@@ -1,6 +1,5 @@
 use elf.layout
 use elf.source
-use std.lists
 use std.maps
 use std.strings
 
@@ -22,11 +21,11 @@ pub defined := (
     mut seen: maps.Map((str, u64), ()) = maps.Map.new()
     for wanted in [layout.symbol_table, layout.dynamic_symbols] {
         for table in &of.sections {
-            if table.code() != wanted { continue }
+            table.code() != wanted => continue
             names := texts(of, table)
             for at in &entries(src, table, src.place(24, 16))? {
                 one := symbol(src, at, names, room)? is { Some(one) => one, None => continue }
-                if seen.has((one.name, one.address)) { continue }
+                seen.has((one.name, one.address)) => continue
                 seen.set((one.name, one.address), ())
                 out.push(one)
             }
@@ -97,9 +96,9 @@ pub got := (
     mut others: List(Import) = []
     for table in &of.sections {
         kind := table.code()
-        if kind != layout.relocations and kind != layout.relocations_with { continue }
+        kind != layout.relocations and kind != layout.relocations_with => continue
         Some(symbols) := of.sections.get(table.linked()) else => continue
-        if symbols.code() != layout.dynamic_symbols { continue }
+        symbols.code() != layout.dynamic_symbols => continue
         names := texts(of, symbols)
         with := { kind == layout.relocations_with => 1, 0 }
         for at in &entries(src, table, src.step() * (2 + with))? {
@@ -108,10 +107,10 @@ pub got := (
             number := bits.shr(about, shift)
             type := int(about -% bits.shl(number, shift))
             is_call := call == Some(type)
-            if number == 0 or not (is_call or data.has(&type)) { continue }
+            number == 0 or not (is_call or data.has(&type)) => continue
             place := symbols.offset + int(number) * src.place(24, 16)
             name := name_of(src, place, names, room)?
-            if name == "" { continue }
+            name == "" => continue
             one := Import(name, src.wide_word(at, "a relocation")?)
             if is_call { out.push(one) } else { others.push(one) }
         }

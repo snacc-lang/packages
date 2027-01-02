@@ -209,7 +209,7 @@ variant(T) := (
     }
     for v in @T.variants {
         name := @record.name(v.attr(), v.name)
-        if several and tag != name { continue }
+        several and tag != name => continue
         bare := @(v.fields.len() == 0)
         if several and inside == bare {
             what := {
@@ -218,9 +218,8 @@ variant(T) := (
             }
             return Err(expected(node, what))
         }
-        if bare and not several and not (node.kind is Scalar(_, _) and values.kind(node)? is Null) {
+        bare and not several and not (node.kind is Scalar(_, _) and values.kind(node)? is Null) =>
             return Err(expected(node, "null"))
-        }
         got: Result(T, fault.Fault) = fields(all, payload, trail, @v.name)
         got is Err(fault) and several => return Err(fault.in_field(&name))
         return got
@@ -235,7 +234,7 @@ fields(T) := (
     tag: str
 ) -> Result(T, fault.Fault) {
     for v in @T.variants {
-        if @v.name != tag { continue }
+        @v.name != tag => continue
         form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
         shape: &record.Shape(T) = &@record.Shape.of(v.name)
         bare := @(v.fields.len() == 0)
@@ -303,11 +302,9 @@ fields(T) := (
                 }
             }
         })
-        if matched < members.len()
-                and not form.skips
-                and stranger(all, &members, &shape.names) is Some(fault) {
-            return Err(fault)
-        }
+        matched < members.len()
+            and not form.skips
+            and stranger(all, &members, &shape.names) is Some(fault) => return Err(fault)
         return Ok(value)
     }
     panic("a tag names one of the variants")

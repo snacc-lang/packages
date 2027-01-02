@@ -101,12 +101,11 @@ pub Wire(S: tls.Transport) := (
                 said := { is_secret => hidden, problem.shown(&text) }
                 return Err(self.refuse("it said `{said}` after {step}"))
             }
-            if all.len() > 0 and one != code {
+            all.len() > 0 and one != code =>
                 return Err(self.refuse("one answer has the codes {code} and {one}"))
-            }
             code = one
             all.push({ is_secret => hidden, rest })
-            if not more { break }
+            not more => break
         }
         out := reply.joined(code, &all)
         if code == 421 { self.spoil("the server said {out}") }
@@ -117,9 +116,8 @@ pub Wire(S: tls.Transport) := (
         mut from := self.at
         while {
             while from < self.inbox.len() and self.inbox[from] != '\n' { from += 1 }
-            if from - self.at >= room {
+            from - self.at >= room =>
                 return Err(self.refuse("an answer has more than {most} bytes"))
-            }
             if from < self.inbox.len() {
                 text := str.from(&self.inbox.slice(self.at, from))
                 self.at = from + 1
@@ -129,7 +127,7 @@ pub Wire(S: tls.Transport) := (
                 }
                 return Ok(text.strip_suffix("\r").or(&text).copy())
             }
-            if self.hold(end) is Err(why) { return Err(self.failed(why, step)) }
+            self.hold(end) is Err(why) => return Err(self.failed(why, step))
             self.below.read(4096) is {
                 Err(why) => return Err(self.failed(why, step))
                 Ok(got) => {

@@ -76,7 +76,7 @@ Shower := (src: &List(u8), at: int, left: int, depth: int, indent: int, out: Lis
                 self.at += 1
                 break
             }
-            if not is_open and count == start.n { break }
+            not is_open and count == start.n => break
             if count > 0 { self.out.push_str({ self.indent == 0 => ", ", "," }) }
             self.line(level + 1)
             self.item(level + 1)?
@@ -106,9 +106,8 @@ Shower := (src: &List(u8), at: int, left: int, depth: int, indent: int, out: Lis
             is_first = False
             at := self.at
             part := self.start()?
-            if part.major != start.major or part.more == 31 {
+            part.major != start.major or part.more == 31 =>
                 return Err(problem.Fault.new(at, wire.bad(self.src[at])))
-            }
             self.piece(&part, at)?
         }
         self.at += 1

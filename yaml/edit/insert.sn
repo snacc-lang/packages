@@ -126,9 +126,9 @@ absorbs := (src: &str, at: int, indent: int) -> bool {
     while to < src.len() {
         from := lines.next(src, to)
         stop := lines.text(src, from)
-        if stop < src.len() and src[stop] == '#' { return stop - from >= indent }
-        if stop < src.len() and src[stop] != '\n' and src[stop] != '\r' { break }
-        if stop - from > indent { return True }
+        stop < src.len() and src[stop] == '#' => return stop - from >= indent
+        stop < src.len() and src[stop] != '\n' and src[stop] != '\r' => break
+        stop - from > indent => return True
         to = stop
     }
     False
@@ -140,9 +140,8 @@ compact := (src: &str, tree: &nodes.Tree) -> bool {
         column := node.start - lines.start(src, node.start)
         for i in 0..items.len() / 2 {
             value := &tree.all[items[i * 2 + 1]]
-            if value.kind is Sequence(_, False) {
+            value.kind is Sequence(_, False) =>
                 return value.start - lines.start(src, value.start) == column
-            }
         }
     }
     False
@@ -154,10 +153,10 @@ heading := (src: &str, comments: &List(int), line: int, column: int) -> int {
     while i >= 0 {
         comment := comments[i]
         i -= 1
-        if comment >= head { continue }
+        comment >= head => continue
         from := lines.start(src, comment)
         alone := lines.text(src, from) == comment and comment - from == column
-        if not alone or lines.next(src, lines.end(src, comment)) != head { break }
+        not alone or lines.next(src, lines.end(src, comment)) != head => break
         head = from
     }
     head

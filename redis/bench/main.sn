@@ -1,4 +1,6 @@
 use redis
+use std.io
+use std.testing
 use std.time
 
 // The same work as `goredis.go`: one command at a time, pipelines of 100, and 50 tasks on a pool.
@@ -27,10 +29,15 @@ piped := (db: &redis.Connection, value: &str, rounds: int) -> Result((), redis.E
     }
     Ok(())
 }
-many := (sys: &System, pool: &redis.Pool, value: &str, rounds: int) -> Result((), redis.Error) {
+many := (
+    work: &testing.Tasks
+    pool: &redis.Pool
+    value: &str
+    rounds: int
+) -> Result((), redis.Error) {
     mut tasks: List(int) = []
     for i in 0..50 { tasks.push(i) }
-    for done in sys.tasks.over(&tasks, 50, (who) -> Result((), redis.Error) {
+    for done in work.over(&tasks, 50, (who) -> Result((), redis.Error) {
         for i in 0..rounds / 50 {
             pool.run(redis.set("bench:{who}:{i % 100}", value.copy()))?
             got: Option(str) = pool.run(redis.get("bench:{who}:{i % 100}"))?
@@ -43,10 +50,10 @@ many := (sys: &System, pool: &redis.Pool, value: &str, rounds: int) -> Result(()
     }
     Ok(())
 }
-told := (sys: &System, name: str, from: int, commands: int) {
-    took := sys.clock.steady() - from
+told := (clock: &time.SystemClock, stdout: &io.Output, name: str, from: int, commands: int) {
+    took := clock.steady() - from
     each := took / commands
-    sys.stdout.print("{name} {took / time.millisecond} ms, {each} ns each")
+    stdout.print("{name} {took / time.millisecond} ms, {each} ns each")
 }
 
 main := (sys: System) -> Result {
@@ -62,13 +69,13 @@ main := (sys: System) -> Result {
         rounds := { size > 10_000 => 5_000, 50_000 }
         mut from := sys.clock.steady()
         singles(&db, &value, rounds)?
-        told(&sys, "single-{size}", from, rounds * 2)
+        told(&sys.clock, &sys.stdout, "single-{size}", from, rounds * 2)
         from = sys.clock.steady()
         piped(&db, &value, rounds * 10)?
-        told(&sys, "pipeline-{size}", from, rounds * 10)
+        told(&sys.clock, &sys.stdout, "pipeline-{size}", from, rounds * 10)
         from = sys.clock.steady()
-        many(&sys, &pool, &value, rounds * 2)?
-        told(&sys, "pool50-{size}", from, rounds * 4)
+        many(&sys.tasks, &pool, &value, rounds * 2)?
+        told(&sys.clock, &sys.stdout, "pool50-{size}", from, rounds * 4)
     }
     Ok(())
 }

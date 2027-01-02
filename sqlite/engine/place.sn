@@ -20,7 +20,7 @@ pub(engine) of := (dir: &fs.Dir, name: &str, makes: bool) -> Result(str, errors.
     no := (why: str) -> errors.Error { errors.Refused(name.copy(), why) }
     base := paths.name(name)
     base is "" | "." | ".." or name.ends_with("/") => Err(no("that is no name of a file"))
-    for i in 0..name.len() { if name[i] == 0 { return Err(no("a byte 0")) } }
+    for i in 0..name.len() { name[i] == 0 => return Err(no("a byte 0")) }
     process.system == "windows" and not plain(&base) =>
         Err(no("Windows gives this name another meaning"))
     above := paths.dir(name)
@@ -66,7 +66,7 @@ names_others := (folder: &fs.Dir, name: &str) -> Result(bool, io.Error) {
     file.seek(size - 16)?
     end := file.read(16)?
     end.len() != 16 => Ok(False)
-    for i in 0..8 { if end[8 + i] != super[i] { return Ok(False) } }
+    for i in 0..8 { end[8 + i] != super[i] => return Ok(False) }
     // A name of no length names nothing.
     Ok(end[0] != 0 or end[1] != 0 or end[2] != 0 or end[3] != 0)
 }

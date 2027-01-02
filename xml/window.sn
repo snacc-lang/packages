@@ -141,7 +141,7 @@ pub Window := (
         }
         while at < size {
             at = special(piece, at)
-            if at >= size { break }
+            at >= size => break
             c := piece[at]
             if c == '\r' {
                 self.held.extend_slice(piece, from, at)
@@ -166,7 +166,7 @@ pub Window := (
             mut got := 1
             while got < need and at + got < size {
                 next := piece[at + got]
-                if next < 0x80 or next >= 0xC0 { break }
+                next < 0x80 or next >= 0xC0 => break
                 code = code * 64 + next - 0x80
                 got += 1
             }
@@ -259,12 +259,12 @@ special := (src: &List(u8), from: int) -> int {
         low := (block -% Simd.splat(0x20)).lt(Simd.splat(0x60)).not()
         plain := block.eq(Simd.splat('\n')).or(block.eq(Simd.splat('\t')))
         found := low.and(plain.not()).bits()
-        if found != 0 { return at + numbers.trailing_zeros(found) }
+        found != 0 => return at + numbers.trailing_zeros(found)
         at += 32
     }
     while at < src.len() {
         c := src[at]
-        if (c < 0x20 and c != '\n' and c != '\t') or c >= 0x80 { return at }
+        (c < 0x20 and c != '\n' and c != '\t') or c >= 0x80 => return at
         at += 1
     }
     at

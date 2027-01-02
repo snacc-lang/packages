@@ -17,25 +17,22 @@ pub completed := (
     declarations.lists.len() == 0 => Ok(())
     Some(found) := declarations.lists.get(&opening.name) else => return Ok(())
     for written in &mut opening.attributes {
-        if found.words.get(&written.name) != Some(&True) { continue }
+        found.words.get(&written.name) != Some(&True) => continue
         joined := entities.single_spaced(&written.value)
-        if joined == written.value { continue }
-        if declarations.added.spend(1, "changes the spaces of an attribute") is Err(problem) {
+        joined == written.value => continue
+        declarations.added.spend(1, "changes the spaces of an attribute") is Err(problem) =>
             return Err(errors.Bad(written.at, problem))
-        }
         written.value = joined
     }
     for one in &found.defaults {
         mut there := False
         for written in &opening.attributes { if written.name == one.name { there = True } }
-        if there { continue }
+        there => continue
         cost := one.name.len() + one.default.len() + 1
-        if declarations.added.spend(cost, "gives an attribute by default") is Err(problem) {
+        declarations.added.spend(cost, "gives an attribute by default") is Err(problem) =>
             return Err(errors.Bad(at, problem))
-        }
-        if opening.attributes.len() == most {
+        opening.attributes.len() == most =>
             return Err(errors.Bad(at, errors.Problem.TooMany("attributes", most)))
-        }
         colon := one.name.find(":")
         opening.attributes.push(markup.Written(one.name.copy(), colon, one.default.copy(), at))
     }
@@ -56,17 +53,14 @@ pub named := (
     for i in 0..count {
         one := &opening.attributes[i]
         for j in 0..i {
-            if opening.attributes[j].name == one.name {
+            opening.attributes[j].name == one.name =>
                 return Err(errors.Bad(one.at, errors.Problem.Duplicate(one.name.copy())))
-            }
         }
         Some(prefix) := declares_prefix(one) else => continue
-        if name.undeclarable(&prefix, &one.value) is Some(why) {
+        name.undeclarable(&prefix, &one.value) is Some(why) =>
             return Err(errors.Bad(one.at, errors.Problem.Broken(why)))
-        }
-        if scope.all.len() == most {
+        scope.all.len() == most =>
             return Err(errors.Bad(one.at, errors.Problem.TooMany("namespace declarations", most)))
-        }
         declaration := name.Declaration(prefix, one.value.copy())
         scope.all.push(declaration.copy())
         declares.push(declaration)
@@ -74,14 +68,13 @@ pub named := (
     element := resolved(scope, &opening.name, opening.colon, at, True)?
     mut attributes: List(name.Attribute) = []
     for one in &opening.attributes {
-        if declares_prefix(&one) is Some(_) { continue }
+        declares_prefix(&one) is Some(_) => continue
         called := resolved(scope, &one.name, one.colon, one.at, False)?
         // Two prefixes can stand for one namespace.
         if called.prefix != "" {
             for other in &attributes {
-                if other.name.matches(&called.local, &called.ns) {
+                other.name.matches(&called.local, &called.ns) =>
                     return Err(errors.Bad(one.at, errors.Problem.Duplicate(one.name.copy())))
-                }
             }
         }
         attributes.push(name.Attribute(called, one.value.copy()))

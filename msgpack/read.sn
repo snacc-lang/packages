@@ -48,7 +48,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
         size := wire.short(first)
         if size >= 0 {
             if size != name.len() or at + 1 + size > self.src.len() { return False }
-            for i in 0..size { if self.src[at + 1 + i] != name[i] { return False } }
+            for i in 0..size { self.src[at + 1 + i] != name[i] => return False }
             return True
         }
         back := self.at
@@ -201,7 +201,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
         }
         for v in @T.variants {
             written := @record.name(v.attr(), v.name)
-            if several and tag != written { continue }
+            several and tag != written => continue
             bare := @(v.fields.len() == 0)
             if several and inside == bare {
                 what := { bare => "a name alone", "the fields of {written}" }
@@ -232,7 +232,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
         while self.more(&mut left) {
             at := self.at
             key: K = self.read()?
-            if out.has(&key) { return Err(self.fault(at, problem.Duplicate("{key}"))) }
+            out.has(&key) => return Err(self.fault(at, problem.Duplicate("{key}")))
             self.read() is {
                 Ok(one) => { out.set(&key, one) }
                 Err(fault) => return Err(fault.in_item(out.len()))
@@ -243,7 +243,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
     // The fields of the variant of this name.
     payload(T) := (&mut self, tag: str) -> Result(T, problem.Fault) {
         for v in @T.variants {
-            if @v.name != tag { continue }
+            @v.name != tag => continue
             shape: &record.Shape(T) = &@record.Shape.of(v.name)
             form := @{ it: record.Shape(T) = record.Shape.of(v.name), it.form }
             bare := @(v.fields.len() == 0)
@@ -339,9 +339,7 @@ pub Reader := (src: &List(u8), at: int, left: int, depth: int) {
                         key is Text(text) => not texts.add_new(text.copy())
                         not others.add_new(write.name(&key))
                     }
-                    if twice {
-                        return Err(self.fault(at, problem.Duplicate(write.called(&key))))
-                    }
+                    twice => return Err(self.fault(at, problem.Duplicate(write.called(&key))))
                     self.item() is {
                         Ok(one) => out.push((key, one))
                         Err(fault) => return Err(fault.in_item(out.len()))

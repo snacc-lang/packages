@@ -226,11 +226,9 @@ record_of(T) := (from: &value.Value) -> Result(T, str) {
                 }
             }
         })
-        if by_name and taken != named.len() and not @(T.attr() is Some(record.Ignored)) {
-            return Err(
-                "a member that no field of {T.name} takes: add one, or mark the type `@redis.Unknown.Ignored`"
-            )
-        }
+        by_name and taken != named.len() and not @(T.attr() is Some(record.Ignored)) => return Err(
+            "a member that no field of {T.name} takes: add one, or mark the type `@redis.Unknown.Ignored`"
+        )
         return Ok(out)
     }
     panic("a type has a variant")
@@ -238,7 +236,7 @@ record_of(T) := (from: &value.Value) -> Result(T, str) {
 find := (all: &List((str, value.Value)), key: &str) -> Option(int) {
     for i in 0..all.len() {
         (name, _) := &all[i]
-        if name == key { return Some(i) }
+        name == key => return Some(i)
     }
     None
 }

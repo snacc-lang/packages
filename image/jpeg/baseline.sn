@@ -76,9 +76,8 @@ head := (
         entropy.segment(&mut out, 0xE1, &data)
     }
     for text in &meta.text {
-        if text.key != "Comment" or text.value.len() > 65_533 {
+        text.key != "Comment" or text.value.len() > 65_533 =>
             return Err(unfit("JPEG keeps only texts called `Comment`, of at most 65 533 bytes"))
-        }
         mut data: List(u8) = []
         data.push_str(&text.value)
         entropy.segment(&mut out, 0xFE, &data)

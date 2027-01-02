@@ -28,8 +28,8 @@ pub Timers := (priv all: List(Timer), priv last: int) {
     pub due := (&mut self, now: int) -> Option(int) {
         mut found: Option(int) = None
         for (i, one) in self.all.enumerate() {
-            if one.due > now { continue }
-            if found is Some(at) and self.all[at].due <= one.due { continue }
+            one.due > now => continue
+            found is Some(at) and self.all[at].due <= one.due => continue
             found = Some(i)
         }
         at := found?

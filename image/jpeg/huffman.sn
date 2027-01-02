@@ -68,7 +68,7 @@ pub build := (from: &format.Lengths, class: Class) -> Option(Table) {
         count := int(from.counts[length - 1])
         table.first[length] = at - code
         for _ in 0..count {
-            if code >= bits.shl(1, length) or at >= from.symbols.len() { return None }
+            code >= bits.shl(1, length) or at >= from.symbols.len() => return None
             if length <= near {
                 from_code := bits.shl(code, near - length)
                 symbol := int(from.symbols[at])

@@ -51,7 +51,7 @@ pub Value :=
         self is Object(pairs) => {
             for pair in pairs {
                 (Text(key), found) := pair else => continue
-                if key == name { return Some(found) }
+                key == name => return Some(found)
             }
             None
         }

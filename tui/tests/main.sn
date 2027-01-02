@@ -56,19 +56,19 @@ End := Quit(str) | Panic | Signal
 
 all := (sys: &System) -> Result((), io.Error) {
     me := sys.process.current()?
-    keys := run(sys, &me, "child", Quit("a\x1B"))?
+    keys := run(&sys.clock, &me, "child", Quit("a\x1B"))?
     expect(&keys, "a\"), Escape.")
     expect(&keys, "saw ticked, ")
     expect(&keys, "50 by 12, ")
     given_back(&keys)
-    pointer := run(sys, &me, "mouse", Quit("\x1B[<0;3;4M\x1B[<65;1;1Mx\x1B"))?
+    pointer := run(&sys.clock, &me, "mouse", Quit("\x1B[<0;3;4M\x1B[<65;1;1Mx\x1B"))?
     expect(&pointer, "Click(Primary) 2 3, WheelDown 0 0, Char(\"x\"), Escape.")
     expect(&pointer, "\x1B[?1000l")
     given_back(&pointer)
-    panicked := run(sys, &me, "mouse", Panic)?
+    panicked := run(&sys.clock, &me, "mouse", Panic)?
     expect(&panicked, "\x1B[?1000l")
     given_back(&panicked)
-    given_back(&run(sys, &me, "mouse", Signal)?)
+    given_back(&run(&sys.clock, &me, "mouse", Signal)?)
     sys.stdout.print("✓ keys, the mouse, a new size, timers, a panic and a signal")
     Ok(())
 }
@@ -84,7 +84,12 @@ given_back := (got: &str) {
 }
 
 // All that the program wrote.
-run := (sys: &System, me: &process.Program, part: str, end: End) -> Result(str, io.Error) {
+run := (
+    clock: &time.SystemClock
+    me: &process.Program
+    part: str
+    end: End
+) -> Result(str, io.Error) {
     child := me.terminal(
         &[part]
         (40, 10)
@@ -93,7 +98,7 @@ run := (sys: &System, me: &process.Program, part: str, end: End) -> Result(str, 
     mut out := ""
     while out.find("ready") is None { out = "{out}{str.from(&child.read(4096)?)}" }
     // The first timers, so that the keys come while more of them do.
-    sys.clock.sleep(200 * time.millisecond)?
+    clock.sleep(200 * time.millisecond)?
     // All of the screen is written again at a new size.
     child.resize((50, 12))?
     mut again := ""
@@ -103,7 +108,7 @@ run := (sys: &System, me: &process.Program, part: str, end: End) -> Result(str, 
         Quit(typed) => {
             child.write(&typed.bytes())?
             // An escape is a key only when nothing follows it soon.
-            sys.clock.sleep(300 * time.millisecond)?
+            clock.sleep(300 * time.millisecond)?
             child.write(&"q".bytes())?
         }
         Panic => child.write(&"p".bytes())?
@@ -111,7 +116,7 @@ run := (sys: &System, me: &process.Program, part: str, end: End) -> Result(str, 
     }
     while {
         bytes := child.read(4096)?
-        if bytes.len() == 0 { break }
+        bytes.len() == 0 => break
         out = "{out}{str.from(&bytes)}"
     }
     Ok(out)

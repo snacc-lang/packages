@@ -204,7 +204,7 @@ Reader(R: io.Reader) {
     // Whether `count` bytes are there from `at` on, once more have been read as needed.
     have := (&mut self, count: int) -> Result(bool, errors.Error) {
         while self.window.held.len() - self.window.at < count {
-            if not self.more()? { return Ok(False) }
+            not self.more()? => return Ok(False)
         }
         Ok(True)
     }
@@ -212,7 +212,7 @@ Reader(R: io.Reader) {
     looks := (&mut self, word: &str) -> Result(bool, errors.Error) {
         not self.have(word.len())? => Ok(False)
         for i in 0..word.len() {
-            if self.window.held[self.window.at + i] != word[i] { return Ok(False) }
+            self.window.held[self.window.at + i] != word[i] => return Ok(False)
         }
         Ok(True)
     }
@@ -239,7 +239,7 @@ Reader(R: io.Reader) {
                 Text => from = size
                 Until(stop) => if size - stop.len() + 1 > from { from = size - stop.len() + 1 }
             }
-            if not self.more()? { return Ok(self.window.held.len()) }
+            not self.more()? => return Ok(self.window.held.len())
         }
     }
 
@@ -275,10 +275,10 @@ Reader(R: io.Reader) {
             }
             _ = self.have(2)?
             next := self.window.held.get(self.window.at + 1)
-            if next == Some('/') { return Ok(Some(Event.End(self.end_tag()?))) }
-            if next == Some('?') { return Ok(Some(self.instruction()?)) }
-            if next != Some('!') { return Ok(Some(Event.Start(self.start_tag()?))) }
-            if self.looks("<!--")? { return Ok(Some(self.comment()?)) }
+            next == Some('/') => return Ok(Some(Event.End(self.end_tag()?)))
+            next == Some('?') => return Ok(Some(self.instruction()?))
+            next != Some('!') => return Ok(Some(Event.Start(self.start_tag()?)))
+            self.looks("<!--")? => return Ok(Some(self.comment()?))
             if self.looks("<![CDATA[")? {
                 if self.open.len() == 0 {
                     return Err(self.broken("CDATA stands only in the root element"))
@@ -286,7 +286,7 @@ Reader(R: io.Reader) {
                 if self.text()? is Some(text) { return Ok(Some(Event.Text(text))) }
                 continue
             }
-            if self.looks("<!DOCTYPE")? { return Ok(Some(self.doctype()?)) }
+            self.looks("<!DOCTYPE")? => return Ok(Some(self.doctype()?))
             return Err(self.broken("`<!` begins a comment, a CDATA section or a DOCTYPE"))
         }
     }
@@ -376,9 +376,8 @@ Reader(R: io.Reader) {
             }
             // What was read is held until the text ends, whether or not it adds to it.
             read := self.window.gone + self.window.at - start
-            if self.from is Some(_) and numbers.max(read, out.len()) > self.limits.size {
+            self.from is Some(_) and numbers.max(read, out.len()) > self.limits.size =>
                 return Err(self.fail(errors.Problem.TooLong(self.limits.size)))
-            }
         }
         out.len() == 0 => Ok(None)
         Ok(Some(str.from(&out)))

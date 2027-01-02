@@ -76,20 +76,17 @@ pub Members := (
         skips: bool
     ) -> problem.Fault {
         for i in 0..self.passed.len() {
-            if self.passed[i].used { continue }
+            self.passed[i].used => continue
             from.at = self.passed[i].key
             other := from.next() is { Ok(Chars(text)) => text, _ => "" }
             for at in &self.taken {
-                if from.same(at, &other) {
+                from.same(at, &other) =>
                     return from.fault(self.passed[i].key, problem.Duplicate(other.copy()))
-                }
             }
-            if not skips and not fields.has(&other) {
-                return from.fault(
-                    self.passed[i].key
-                    problem.Unknown(other.copy(), other.nearest(fields))
-                )
-            }
+            not skips and not fields.has(&other) => return from.fault(
+                self.passed[i].key
+                problem.Unknown(other.copy(), other.nearest(fields))
+            )
         }
         from.fault(start, problem.Missing(name.copy()))
     }
@@ -100,29 +97,27 @@ pub Members := (
         skips: bool
     ) -> Result((), problem.Fault) {
         while self.open {
-            if not from.more(&mut self.left) { break }
+            not from.more(&mut self.left) => break
             at := from.at
             self.pass(from, at)?
         }
         self.open = False
         end := from.at
         for i in 0..self.passed.len() {
-            if self.passed[i].used { continue }
+            self.passed[i].used => continue
             at := self.passed[i].key
             from.at = at
             head := from.next()?
             Chars(name) := head else => return Err(from.expected(at, "a name", &head))
             mut known: List(str) = []
             for place in &self.taken {
-                if from.same(place, &name) {
+                from.same(place, &name) =>
                     return Err(from.fault(at, problem.Duplicate(name.copy())))
-                }
                 from.at = place
                 if not skips and from.next() is Ok(Chars(text)) { known.push(text) }
             }
-            if not skips {
+            not skips =>
                 return Err(from.fault(at, problem.Unknown(name.copy(), name.nearest(&known))))
-            }
         }
         from.at = end
         Ok(())

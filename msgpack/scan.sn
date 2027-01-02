@@ -32,7 +32,7 @@ pub Scan := (depth: int, at: int = 0, open: List(int) = []) {
                     continue
                 }
             }
-            if self.closed() { break }
+            self.closed() => break
         }
         size := self.at
         self.at = 0
@@ -43,7 +43,7 @@ pub Scan := (depth: int, at: int = 0, open: List(int) = []) {
         while self.open.len() > 0 {
             top := self.open.len() - 1
             self.open[top] -= 1
-            if self.open[top] > 0 { return False }
+            self.open[top] > 0 => return False
             _ = self.open.pop()
         }
         True

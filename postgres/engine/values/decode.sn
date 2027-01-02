@@ -112,9 +112,8 @@ Cell {
             not self.is_text() => return Err("")
             name := self.text()
             for v in @T.variants {
-                if name == @record.name(v.attr(), v.name) {
+                name == @record.name(v.attr(), v.name) =>
                     return Ok(v.new(for _ in @v.fields { self.get()? }))
-                }
             }
             return Err("it is no variant of {T.name}")
         } else {
@@ -243,7 +242,7 @@ pub held := (oid: u32, bytes: &List(u8), from: int, to: int) -> int {
     while to - at >= 4 {
         size := int(read_i32(bytes, at))
         at += 4
-        if size > to - at { break }
+        size > to - at => break
         out += held(element, bytes, { size < 0 => -1, at }, at + size)
         if size > 0 { at += size }
     }
