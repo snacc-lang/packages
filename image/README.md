@@ -46,7 +46,7 @@ Writing never drops or rounds anything. A picture that a format cannot hold is a
 
 PNG options are `interlaced`, `form` to store the pixels another way (such as `image.PngForm(.Indexed, 4)`), `meta` and `tries`. JPEG options are `quality`, `chroma` and `meta`. JPEG keeps `exif` and texts called `Comment`.
 
-`info` gives the comments of a GIF too, and reads the whole file for them, so a cut GIF is an error. A text of `meta` is always UTF-8. A comment of JPEG or GIF that is not is read as Latin-1, a PNG whose `iTXt` is not is refused, and so is writing a text that is not.
+`info` gives the comments of a GIF too, and reads the whole file for them, so a cut GIF is an error. Reading a picture or an animation leaves them out: ask `info`, and hand them to `print` to keep them. A text of `meta` is always UTF-8. A comment of JPEG or GIF that is not is read as Latin-1, a PNG whose `iTXt` is not is refused, and so is writing a text that is not.
 
 ## Working on pictures
 
