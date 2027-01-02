@@ -56,7 +56,7 @@ test "a message" {
 
 A [draft](https://datatracker.ietf.org/doc/draft-ietf-cbor-edn-literals/) is about to change the notation. What is only in there is not here yet: `dt''`, `ip''`, raw strings, floats in base 16, and lists without commas.
 
-Use `first` when the bytes are all there or come in a few pieces. It begins at the first byte each time, so an item of many values that arrives in small pieces costs far more than its size. `reader` keeps its place and looks at each byte once: use it for a socket or a file, with `most` as the bound on one item.
+Use `first` when the bytes are all there or come in a few pieces. It begins at the first byte each time, so an item of many values that arrives in small pieces costs far more than its size. For bytes that come in pieces use `feed`: `add` each piece, take items by `next` until it gives `None`, and ask `end` when no more will come. `reader` does the same for an `io.Reader`, and keeps its place and looks at each byte once: use it for a socket or a file, with `most` as the bound on one item.
 
 Every name, in one test:
 

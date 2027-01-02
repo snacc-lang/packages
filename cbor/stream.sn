@@ -9,70 +9,70 @@ use std.lists
 chunk := 64 * 1024
 
 pub new(T, R: io.Reader) := (from: &R, depth: int, most: int) -> Reader(T, R) {
-    Reader(from, scan.Scan(depth), most, [], 0, 0, False)
+    items: Feed(T) = feed(depth, most)
+    Reader(from, items, False)
+}
+pub feed(T) := (depth: int, most: int) -> Feed(T) {
+    Feed(scan.Scan(depth), most, [], 0, 0, False)
 }
 
-// Each item of a stream as a `T`.
-pub Reader(T, R: io.Reader) := priv (
-    from: &R
+// Items of bytes that come in pieces, each as a `T`. Each byte is looked at once.
+pub Feed(T) := priv (
     scan: scan.Scan
     most: int
     held: List(u8)
     // Where the next item begins in `held`, and how many bytes were let go in front of it.
     at: int
     gone: int
-    done: bool
+    broken: bool
 ) {
-    // The next item, and None when the stream ends between two. Behind an item that is no `T` the
-    // next one follows. After any other error there is no more.
+    // Takes the next piece. After an error other than of a `T` it is dropped.
+    pub add := (&mut self, piece: &List(u8)) {
+        if self.broken { return }
+        self.compact()
+        self.held.extend(piece)
+    }
+    // The next item that is all there, and None until more is added. Behind an item that is no
+    // `T` the next one follows. After any other error there is no more.
     pub next := (&mut self) -> Option(Result(T, problem.BinaryError)) {
-        while not self.done {
-            start := self.gone + self.at
-            self.scan.end(&self.held, self.at) is {
-                Err(fault) => {
-                    wrong := fault.binary()
-                    return self.stop(start + wrong.at, wrong.problem.copy())
-                }
-                Ok(Some(size)) => {
-                    if size > self.most { return self.stop(start, problem.TooLong(self.most)) }
-                    item := self.held.slice(self.at, self.at + size)
-                    self.at += size
-                    got: Result(T, problem.BinaryError) = read.all(&item, self.scan.depth)
-                    return Some(got.map_err((wrong) {
-                        problem.BinaryError(
-                            start + wrong.at
-                            wrong.path.copy()
-                            wrong.problem.copy()
-                        )
-                    }))
-                }
-                Ok(None) => ()
+        self.broken => None
+        start := self.gone + self.at
+        self.scan.end(&self.held, self.at) is {
+            Err(fault) => {
+                wrong := fault.binary()
+                self.stop(start + wrong.at, wrong.problem.copy())
             }
-            rest := self.held.len() - self.at
-            if rest > self.most { return self.stop(start, problem.TooLong(self.most)) }
-            self.compact()
-            self.from.read(chunk) is {
-                Ok(piece) => {
-                    if piece.len() > 0 {
-                        self.held.extend(&piece)
-                    } else if rest > 0 {
-                        what := problem.Expected("more bytes", "the end")
-                        return self.stop(self.gone + self.held.len(), what)
-                    } else {
-                        self.done = True
-                    }
-                }
-                Err(error) => return self.stop(self.gone + self.held.len(), problem.Io(error))
+            Ok(Some(size)) => {
+                if size > self.most { return self.stop(start, problem.TooLong(self.most)) }
+                item := self.held.slice(self.at, self.at + size)
+                self.at += size
+                got: Result(T, problem.BinaryError) = read.all(&item, self.scan.depth)
+                Some(got.map_err((wrong) {
+                    problem.BinaryError(start + wrong.at, wrong.path.copy(), wrong.problem.copy())
+                }))
+            }
+            Ok(None) => {
+                self.held.len() - self.at > self.most =>
+                    self.stop(start, problem.TooLong(self.most))
+                None
             }
         }
-        None
+    }
+    // For when no more will come: an error where the bytes end inside of an item.
+    pub end := (&self) -> Result((), problem.BinaryError) {
+        self.broken or self.at == self.held.len() => Ok(())
+        Err(self.short(problem.Expected("more bytes", "the end")))
+    }
+    // An error behind all that was added.
+    short := (&self, what: problem.Problem) -> problem.BinaryError {
+        problem.BinaryError(self.gone + self.held.len(), "", what)
     }
     stop := (
         &mut self
         at: int
         what: problem.Problem
     ) -> Option(Result(T, problem.BinaryError)) {
-        self.done = True
+        self.broken = True
         self.held = []
         self.at = 0
         Some(Err(problem.BinaryError(at, "", what)))
@@ -86,5 +86,32 @@ pub Reader(T, R: io.Reader) := priv (
         self.held = rest
         self.gone += self.at
         self.at = 0
+    }
+}
+
+// Each item of a stream as a `T`.
+pub Reader(T, R: io.Reader) := priv (from: &R, items: Feed(T), done: bool) {
+    // The next item, and None when the stream ends between two. Behind an item that is no `T` the
+    // next one follows. After any other error there is no more.
+    pub next := (&mut self) -> Option(Result(T, problem.BinaryError)) {
+        while not self.done {
+            if self.items.next() is Some(got) { return Some(got) }
+            if self.items.broken { break }
+            self.from.read(chunk) is {
+                Ok(piece) => {
+                    if piece.len() > 0 {
+                        self.items.add(&piece)
+                    } else {
+                        self.done = True
+                        if self.items.end() is Err(why) { return Some(Err(why)) }
+                    }
+                }
+                Err(error) => {
+                    self.done = True
+                    return Some(Err(self.items.short(problem.Io(error))))
+                }
+            }
+        }
+        None
     }
 }
