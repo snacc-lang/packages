@@ -25,7 +25,7 @@ pub open(C: time.Clock) := (
     env: &process.Env
     clock: &C
     mouse: bool = False
-) -> Result(Screen(C), io.Error) {
+) -> Result(Screen, io.Error) {
     keys := terminal.open(input, output, screen = True, mouse = mouse)?
     colors := ansi.detect(env, True)
     Ok(Screen(
@@ -44,10 +44,10 @@ size := (output: &io.Output) -> (int, int) {
 }
 
 // `shown` is what stands on the terminal now.
-pub Screen(C: time.Clock) := priv (
+pub Screen := priv (
     keys: terminal.Terminal
     output: &io.Output
-    clock: &C
+    clock: &any time.Clock
     depth: style.Depth
     ascii: bool
     shown: Frame
