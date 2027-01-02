@@ -26,8 +26,8 @@ pub SigningKey := Rsa(rsa.PrivateKey) | Ed25519(ed25519.PrivateKey) {
         wrong := (why: str) -> problem.InputError { problem.InputError("the key", "(hidden)", why) }
         blocks := pem.parse(text).map_err((_) { wrong("it is no PEM") })?
         for one in &blocks {
-            if ed25519.PrivateKey.from_der(&one.bytes) is Some(key) { return Ok(Ed25519(key)) }
-            if rsa.PrivateKey.from_der(&one.bytes) is Some(key) { return Ok(Rsa(key)) }
+            if ed25519.PrivateKey.from_der(&one.bytes) is Ok(key) { return Ok(Ed25519(key)) }
+            if rsa.PrivateKey.from_der(&one.bytes) is Ok(key) { return Ok(Rsa(key)) }
         }
         Err(wrong("there is no Ed25519 key in it, and no RSA key of 2048 bits or more"))
     }
@@ -291,7 +291,7 @@ verifies := (
     text == "" => Err(Revoked)
     Ok(bytes) := base64.parse(&text) else => return Err(Key("`p` is no base64"))
     if kind == "rsa" {
-        Some(key) := rsa.PublicKey.from_der(&bytes) else =>
+        Ok(key) := rsa.PublicKey.from_der(&bytes) else =>
             return Err(Key("`p` is no RSA key of 2048 to 8192 bits"))
         Some(one) := rsa.Signature.from(signature) else => return Ok(False)
         return Ok(key.verifies_pkcs1(told, &one, rsa.Hash.Sha256))

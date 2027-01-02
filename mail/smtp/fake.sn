@@ -90,7 +90,7 @@ Server {
         source: &R
         clock: &C
     ) -> List(str) {
-        identity := tls.Identity.from(&chain, &secret).expect("an identity")
+        identity := tls.Identity.from(&chain, &secret.bytes()).expect("an identity")
         maker := tls.Server(&identity, source, clock)
         mut says := self.says.copy()
         mut peer := Peer(
