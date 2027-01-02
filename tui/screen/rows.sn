@@ -1,0 +1,95 @@
+use screen.frame
+use std.lists
+use std.numbers
+use std.sort
+use std.strings
+use std.terminal.editing
+use std.unicode
+
+// Where a text is broken into rows, and how places in it and cells on the screen belong together.
+
+wide := frame.width
+
+// A tab as it is drawn.
+pub shown := (text: &str) -> str { text.replace("\t", "    ") }
+// The cells of a text with its tabs.
+pub cells := (text: &str) -> int {
+    { text.has("\t") => wide(&shown(text)), wide(text) }
+}
+// The rows of one line, each from where to where: broken behind a blank, or inside a word that is
+// longer than a row. Blanks at the end of a row can stand over its edge. The rows behind the first
+// have `rest` cells.
+pub broken := (text: &str, width: int, rest: int) -> List((from: int, to: int)) {
+    mut room := numbers.max(width, 1)
+    mut out: List((from: int, to: int)) = []
+    mut from := 0
+    // Where the last word began, and how many cells there are in front of it and in all.
+    mut word := 0
+    mut before := 0
+    mut used := 0
+    mut at := 0
+    while at < text.len() {
+        // Most are one of these, which has one cell.
+        is_plain := text[at] > 0x20
+            and text[at] < 0x7F
+            and (at + 1 == text.len() or text[at + 1] < 0x80)
+        end := { is_plain => at + 1, editing.behind(text, at) }
+        taken := { is_plain => 1, cells(&text.slice(at, end)) }
+        is_blank := text[at] == ' ' or text[at] == '\t'
+        if not is_blank and used + taken > room and at > from {
+            cut := { word > from => word, at }
+            out.push((from, cut))
+            used -= { word > from => before, used }
+            before = 0
+            from = cut
+            word = cut
+            room = numbers.max(rest, 1)
+            continue
+        }
+        used += taken
+        at = end
+        if is_blank {
+            word = at
+            before = used
+        }
+    }
+    out.push((from, text.len()))
+    out
+}
+// The row that has a place.
+pub row_of := (rows: &List((from: int, to: int)), at: int) -> int {
+    numbers.max(rows.partition_point((row) { row.from <= at }) - 1, 0)
+}
+// The place behind the characters that fit into so many cells from `from` on, and the cells that
+// they take.
+pub reach := (text: &str, from: int, to: int, room: int) -> (at: int, used: int) {
+    mut at := from
+    mut used := 0
+    while at < to {
+        end := unicode.cluster(text, at)
+        taken := cells(&text.slice(at, end))
+        used + taken > room => break
+        used += taken
+        at = end
+    }
+    (at, used)
+}
+// The nearest place that is not inside of a character.
+pub settled := (text: &str, at: int) -> int {
+    mut out := numbers.clamp(at, 0, text.len())
+    while out > 0 and out < text.len() and text[out] >= 0x80 and text[out] < 0xC0 { out -= 1 }
+    out
+}
+
+test "rows end behind a word, and later ones can be shorter" {
+    rows := (text: str, width: int, rest: int) -> List(str) {
+        broken(&text, width, rest).map((row) { text.slice(row.from, row.to) })
+    }
+    rows("one two three", 7, 7) == ["one two ", "three"]
+    rows("one two three four", 9, 5) == ["one two ", "three ", "four"]
+    rows("longerthan", 4, 3) == ["long", "ert", "han"]
+    rows("語語語 a", 4, 4) == ["語語", "語 a"]
+    rows("", 4, 4) == [""]
+    row_of(&broken("one two three", 7, 7), 8) == 1
+    reach("a\t語b", 0, 6, 6) == (2, 5)
+}

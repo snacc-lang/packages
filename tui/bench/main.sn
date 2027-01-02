@@ -68,7 +68,13 @@ fill := (frame: &mut tui.Frame, turn: int) {
 child := (sys: &System) -> Result((), io.Error) {
     mut said: List(str) = []
     {
-        mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock)?
+        mut screen := tui.open(
+            &sys.stdin
+            &sys.stdout
+            &sys.env
+            &sys.clock
+            theme = Some(tui.Theme())
+        )?
         for (what, is_whole) in [("full", True), ("cell", False)] {
             mut drawn: List(int) = []
             mut shown: List(int) = []

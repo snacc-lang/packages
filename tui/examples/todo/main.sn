@@ -8,6 +8,8 @@ use tui
 
 Todo := (title: str, done: bool = False)
 
+Act := Add | Toggle | Delete | Quit | Keep | Cancel
+
 Board := (
     todos: List(Todo) = []
     picked: tui.Selection = tui.Selection()
@@ -18,43 +20,61 @@ Board := (
     // Whether the program goes on.
     update := (&mut self, event: &tui.Event) -> bool {
         Typed(press) := event else => return True
-        press == tui.Press(terminal.Char("c"), ctrl = True) => False
-        self.adding => {
-            self.typed(press)
-            True
-        }
-        _ = self.picked.press(press, self.todos.len())
-        &press.key is {
-            terminal.Escape => return False
-            terminal.Enter => self.toggle()
-            terminal.Delete => self.delete()
-            terminal.Char(c) => c is {
-                "q" => return False
-                " " => self.toggle()
-                "a" => { self.adding = True }
-                "d" => self.delete()
-                _ => ()
-            }
-            _ => ()
-        }
-        True
-    }
-    typed := (&mut self, press: &terminal.Press) {
-        &press.key is {
-            terminal.Escape => {
+        self.commands().find(press) is {
+            Some(Quit) => return False
+            Some(Add) => self.adding = True
+            Some(Toggle) => self.toggle()
+            Some(Delete) => self.delete()
+            Some(Keep) => self.keep()
+            Some(Cancel) => {
                 _ = self.field.take()
                 self.adding = False
             }
-            terminal.Enter => {
-                title := self.field.take().trim().copy()
-                if title != "" {
-                    self.todos.push(Todo(title))
-                    self.picked.move(self.todos.len(), self.todos.len())
+            None => {
+                _ = {
+                    self.adding => self.field.press(press)
+                    self.picked.press(press, self.todos.len())
                 }
-                self.adding = False
             }
-            _ => { _ = self.field.press(press) }
         }
+        True
+    }
+    // What the keys do now, which is not the same while a title is typed.
+    commands := (&self) -> tui.Commands(Act) {
+        self.adding => tui.Commands([
+            tui.Command(Act.Keep, "add", [tui.Press(terminal.Enter)])
+            tui.Command(Act.Cancel, "cancel", [tui.Press(terminal.Escape)])
+            tui.Command(Act.Quit, "quit", [tui.ctrl("c")])
+        ])
+        is_any := self.todos.len() > 0
+        tui.Commands([
+            tui.Command(Act.Add, "add", [tui.letter("a")])
+            tui.Command(
+                Act.Toggle
+                "done"
+                [tui.letter(" "), tui.Press(terminal.Enter)]
+                on = is_any
+            )
+            tui.Command(
+                Act.Delete
+                "delete"
+                [tui.letter("d"), tui.Press(terminal.Delete)]
+                on = is_any
+            )
+            tui.Command(Act.Quit, "quit", [
+                tui.letter("q")
+                tui.ctrl("c")
+                tui.Press(terminal.Escape)
+            ])
+        ])
+    }
+    keep := (&mut self) {
+        title := self.field.take().trim().copy()
+        if title != "" {
+            self.todos.push(Todo(title))
+            self.picked.move(self.todos.len(), self.todos.len())
+        }
+        self.adding = False
     }
     toggle := (&mut self) {
         if self.picked.at < self.todos.len() {
@@ -72,23 +92,25 @@ Board := (
             frame
             &parts[0].inner()
         )
-        inside := tui.Block("todo").draw(frame, &parts[1])
+        inside := tui.Block("todo", focused = not self.adding).draw(frame, &parts[1])
         marks := { frame.ascii => ("[x]", "[ ]"), ("✔", "○") }
         (yes, no) := marks
-        items := self.todos.map((one) {
-            one.done => tui.Span("{yes} {one.title}", tui.Style(fg = tui.green, dim = True))
-            tui.Span("{no} {one.title}")
-        })
-        tui.Menu(items, empty = "nothing to do, press a").draw(frame, &inside, &mut self.picked)
-        tui.scrollbar(frame, &parts[1].inner(0, 1), self.picked.top, self.todos.len())
-        look := { self.adding => tui.Style(fg = tui.cyan), tui.Style(dim = True) }
-        line := tui.Block("new", style = look).draw(frame, &parts[2])
+        todos := &self.todos
+        (good, muted) := (frame.theme.good, frame.theme.muted)
+        tui.Menu("nothing to do, press a", focused = not self.adding).draw(
+            frame
+            &inside
+            &mut self.picked
+            todos.len()
+            (i) {
+                one := &todos[i]
+                one.done => tui.Line([tui.Span("{yes} ", good), tui.Span(one.title, muted)])
+                tui.Line([tui.Span("{no} ", muted), tui.Span(one.title)])
+            }
+        )
+        line := tui.Block("new", focused = self.adding).draw(frame, &parts[2])
         self.field.draw(frame, &line, placeholder = "what is next?", focused = self.adding)
-        keys := {
-            self.adding => [("enter", "add"), ("esc", "cancel")]
-            [("a", "add"), ("space", "done"), ("d", "delete"), ("q", "quit")]
-        }
-        tui.Keys(keys).draw(frame, &parts[3].inner())
+        self.commands().draw(frame, &parts[3].inner())
     }
 }
 

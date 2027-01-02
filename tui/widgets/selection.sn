@@ -1,6 +1,7 @@
 use screen.rect
 use std.numbers
 use std.terminal
+use widgets.scroll
 
 // Which row of a list is selected, and how far it is scrolled. The program keeps it between two
 // pictures.
@@ -10,40 +11,41 @@ Rect := rect.Rect
 // `at` is the selected row and `top` the first that is shown. `rows` is where the last picture had
 // them, which says how long a page is and what a click is on.
 pub Selection := (at: int = 0, top: int = 0, rows: Rect = Rect(0, 0, 0, 0)) {
-    // Up, Down, PageUp, PageDown, Home and End in a list of `len` rows. Whether it was one of them.
+    // The keys of a `Scroll` in a list of `len` rows. Whether it was one of them.
     pub press := (&mut self, press: &terminal.Press, len: int) -> bool {
-        press.ctrl or press.alt => False
-        &press.key is {
-            terminal.Up => self.move(-1, len)
-            terminal.Down => self.move(1, len)
-            terminal.PageUp => self.move(-numbers.max(self.rows.height, 1), len)
-            terminal.PageDown => self.move(numbers.max(self.rows.height, 1), len)
-            terminal.Home => self.move(-len, len)
-            terminal.End => self.move(len, len)
-            _ => return False
-        }
+        Some(by) := scroll.steps(press, self.rows.height, len) else => return False
+        self.move(by, len)
         True
     }
-    // The wheel scrolls, and a click selects. Whether the pointer was on the rows.
+    // The wheel scrolls, a click selects, and the bar can be dragged. Whether the pointer was on
+    // the rows.
     pub click := (&mut self, pointer: &terminal.Pointer, len: int) -> bool {
         not self.rows.has(pointer.x, pointer.y) => False
         &pointer.act is {
             WheelUp => self.move(-3, len)
             WheelDown => self.move(3, len)
-            Click(button) and button == .Primary => {
-                row := self.top + pointer.y - self.rows.y
-                if row < len { self.at = row }
+            Click(button) | Drag(button) and button == .Primary => {
+                if scroll.dragged(pointer, &self.rows, len) is Some(top) {
+                    // As far down in the window as in the whole list.
+                    self.top = top
+                    self.at = numbers.clamp(self.at, top, top + self.rows.height - 1)
+                    self.move(0, len)
+                } else if self.row(pointer, len) is Some(row) {
+                    self.at = row
+                }
             }
             _ => ()
         }
         True
     }
+    // The row below the pointer.
+    pub row := (&self, pointer: &terminal.Pointer, len: int) -> Option(int) {
+        not self.rows.has(pointer.x, pointer.y) => None
+        row := self.top + pointer.y - self.rows.y
+        { row < len => Some(row), None }
+    }
     pub move := (&mut self, by: int, len: int) {
-        self.at = numbers.clamp(
-            numbers.add(self.at, by).or({ by < 0 => 0, len })
-            0
-            numbers.max(len - 1, 0)
-        )
+        self.at = numbers.clamp(rect.plus(self.at, by), 0, numbers.max(len - 1, 0))
     }
     // Keeps both inside a list of `len` rows that is drawn in `rows`, with the selected one in
     // sight. A widget calls it when it is drawn.
@@ -73,11 +75,15 @@ test "the selected row stays in sight" {
     (one.at, one.top) == (0, 0)
     not one.press(&terminal.Press(terminal.Enter), 2)
 }
-test "a click selects what it is on" {
+test "a click selects what it is on, and the bar scrolls" {
     mut one := Selection(top = 2, rows = Rect(0, 5, 10, 3))
     one.click(&terminal.Pointer(1, 6, .Click(.Primary)), 10)
     one.at == 3
     not one.click(&terminal.Pointer(1, 9, .Click(.Primary)), 10)
     one.click(&terminal.Pointer(1, 6, .WheelDown), 10)
     one.at == 6
+    one.click(&terminal.Pointer(9, 7, .Drag(.Primary)), 10)
+    (one.at, one.top) == (7, 7)
+    one.click(&terminal.Pointer(9, 5, .Drag(.Primary)), 10)
+    (one.at, one.top) == (2, 0)
 }

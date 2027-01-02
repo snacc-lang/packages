@@ -1,0 +1,81 @@
+use screen.frame
+use screen.rect
+use std.lists
+use std.terminal
+
+// Names beside each other, of which one is chosen.
+
+Frame := frame.Frame
+Rect := rect.Rect
+
+// `at` is the chosen one. The program keeps it between two pictures.
+pub Tabs := (at: int = 0, priv places: List(Rect) = []) {
+    // With the first one chosen, or another.
+    pub new := (at: int = 0) -> Tabs { Tabs(at) }
+    // Left and Right, and the digits from 1 on. Whether it was one of them.
+    pub press := (&mut self, press: &terminal.Press) -> bool {
+        len := self.places.len()
+        press.ctrl or press.alt or len == 0 => False
+        &press.key is {
+            terminal.Left => self.at = (self.at + len - 1) % len
+            terminal.Right => self.at = (self.at + 1) % len
+            terminal.Char(it) => {
+                Some(n) := int.parse(it) else => return False
+                n < 1 or n > len => return False
+                self.at = n - 1
+            }
+            _ => return False
+        }
+        True
+    }
+    // Whether a name was clicked, which is chosen then.
+    pub click := (&mut self, pointer: &terminal.Pointer) -> bool {
+        not (pointer.act is Click(_)) => False
+        Some(at) := self.places.find_by((one) { one.has(pointer.x, pointer.y) }) else =>
+            return False
+        self.at = at
+        True
+    }
+    // Draws the names into the first row of `area`, and a line below the chosen one where there is
+    // a second row.
+    pub draw := (&mut self, frame: &mut Frame, area: &Rect, names: &List(str)) {
+        self.places = []
+        if self.at >= names.len() { self.at = 0 }
+        mut x := area.x
+        for (i, name) in names.enumerate() {
+            is_chosen := i == self.at
+            look := {
+                not is_chosen => frame.theme.muted
+                mut it := frame.theme.accent
+                it.bold = True
+                it.underline = area.height < 2
+                it
+            }
+            room := area.right() - x
+            used := { area.height > 0 and room > 0 => frame.write(x, area.y, name, look, room), 0 }
+            if is_chosen and area.height > 1 {
+                frame.fill(&Rect(x, area.y + 1, used, 1), look, { frame.ascii => "=", "━" })
+            }
+            self.places.push(Rect(x, area.y, used, { area.height > 1 => 2, 1 }))
+            x += used + 3
+        }
+    }
+}
+
+test "names are chosen by keys and clicks" {
+    names := ["one", "語", "three"]
+    mut tabs := Tabs()
+    mut one := Frame.new(14, 2)
+    tabs.draw(&mut one, &one.area(), &names)
+    one.str() == "one   語   thr\n━━━"
+    tabs.press(&terminal.Press(terminal.Left)) and tabs.at == 2
+    tabs.press(&terminal.Press(terminal.Right)) and tabs.at == 0
+    tabs.press(&terminal.Press(terminal.Char("2"))) and tabs.at == 1
+    not tabs.press(&terminal.Press(terminal.Char("4")))
+    not tabs.press(&terminal.Press(terminal.Char("x")))
+    tabs.click(&terminal.Pointer(13, 1, .Click(.Primary))) and tabs.at == 2
+    not tabs.click(&terminal.Pointer(4, 0, .Click(.Primary)))
+    mut flat := Frame.new(8, 1)
+    tabs.draw(&mut flat, &flat.area(), &["a", "b"])
+    flat.str() == "a   b" and tabs.at == 0 and flat.cell(0, 0).style.underline
+}

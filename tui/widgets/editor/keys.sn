@@ -1,0 +1,30 @@
+use std.strings
+use std.terminal
+
+// Which keys an editor takes, so that all others stay with the program.
+
+pub ctrl := (letter: str) -> terminal.Press { terminal.Press(terminal.Char(letter), ctrl = True) }
+// Whether a key changes an editor or moves in it, besides those for the last change and the
+// selection.
+pub is_own := (press: &terminal.Press) -> bool {
+    press.ctrl => &press.key is {
+        terminal.Char(it) => "abdefknpuwy".has(it)
+        terminal.Home | terminal.End => True
+        _ => False
+    }
+    &press.key is {
+        terminal.Char(it) => not press.alt or "bdf".has(it)
+        terminal.Backspace | terminal.Left | terminal.Right | terminal.Enter => True
+        terminal.Escape | terminal.Tab | terminal.Insert | terminal.Function(_) => False
+        _ => not press.alt
+    }
+}
+
+test "the program keeps its keys" {
+    is_own(&terminal.Press(terminal.Char("a"))) and is_own(&terminal.Press(terminal.Up))
+    for key in [terminal.Escape, terminal.Tab, terminal.Function(1)] {
+        not is_own(&terminal.Press(key))
+    }
+    not is_own(&terminal.Press(terminal.Char("s"), ctrl = True))
+    not is_own(&terminal.Press(terminal.Up, alt = True))
+}

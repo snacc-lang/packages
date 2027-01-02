@@ -1,51 +1,71 @@
 use screen.frame
+use screen.line
 use screen.rect
 use screen.style
 use std.numbers
+use widgets.block
 use widgets.selection
-use widgets.text
 
-// Rows of which one is selected, and the same in columns with headings.
+// Rows of which one is selected.
 
 Frame := frame.Frame
 Rect := rect.Rect
-Style := style.Style
-Span := text.Span
 Selection := selection.Selection
 
-// A list to choose from.
 pub Menu := (
-    items: List(Span)
-    // How the selected row differs.
-    chosen: Style = Style(reverse = True)
-    // What stands where there is no item.
+    // What stands where there is no row.
     empty: str = ""
+    // Whether the keys go here, which the selected row shows.
+    focused: bool = True
+    // Blank columns on both sides of the rows, which the selected one fills.
+    pad: int = 1
 ) {
-    pub draw := (&self, frame: &mut Frame, area: &Rect, selection: &mut Selection) {
-        self.draw_some(frame, area, selection, self.items.len(), (i) { self.items[i].copy() })
-    }
-    // The same for `len` rows that `item` gives, which is asked for those that are seen. `items` do
-    // not count here.
-    pub draw_some := (
+    // Draws `len` rows. `item` is asked for those that are seen, so there can be millions.
+    pub draw := (
         &self
         frame: &mut Frame
         area: &Rect
         selection: &mut Selection
         len: int
-        item: (int) -> Span
+        item: (int) -> line.Line
     ) {
         selection.reveal(len, area)
-        if len == 0 and area.height > 0 {
-            _ = frame.write(area.x, area.y, &self.empty, Style(dim = True), area.width)
+        room := block.scrollbar(frame, area, selection.top, len)
+        if len == 0 {
+            line.Line.from(self.empty.copy(), frame.theme.muted)
+                .draw(frame, &room.row(0).inner(self.pad, 0))
         }
-        shown := numbers.min(area.height, len - selection.top)
-        for row in 0..shown {
-            i := selection.top + row
-            one := item(i)
-            _ = frame.write(area.x, area.y + row, &one.text, one.style, area.width)
-            if i == selection.at {
-                frame.paint(&Rect(area.x, area.y + row, area.width, 1), &self.chosen)
-            }
+        for y in 0..numbers.min(area.height, len - selection.top) {
+            i := selection.top + y
+            row := room.row(y)
+            item(i).draw(frame, &row.inner(self.pad, 0))
+            if i == selection.at { frame.paint(&row, &look(frame, self.focused)) }
         }
     }
+}
+// How the selected row differs.
+pub(widgets) look := (frame: &Frame, focused: bool) -> style.Style {
+    { focused => frame.theme.chosen, frame.theme.idle }
+}
+
+test "rows are asked for only where they are seen" {
+    mut one := Frame.new(10, 3)
+    mut at := Selection(at = 999_998)
+    Menu().draw(&mut one, &one.area(), &mut at, 1_000_000, (i) {
+        if i < 999_996 { panic("row {i} is not seen") }
+        line.Line.from(i.str())
+    })
+    one.str() == " 999996\n 999997  ┃\n 999998"
+    one.cell(0, 2).style.reverse and not one.cell(9, 2).style.reverse
+    one.cell(0, 1).style == style.Style()
+}
+test "no row, and keys that go somewhere else" {
+    mut one := Frame.new(9, 1)
+    mut at := Selection()
+    Menu("nothing").draw(&mut one, &one.area(), &mut at, 0, (_) { line.Line([]) })
+    one.str() == " nothing" and one.cell(1, 0).style.dim
+    Menu(focused = False, pad = 0).draw(&mut one, &one.area(), &mut at, 1, (_) {
+        line.Line.from("a")
+    })
+    one.str() == "anothing" and one.cell(0, 0).style.bold and not one.cell(0, 0).style.reverse
 }

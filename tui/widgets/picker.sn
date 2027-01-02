@@ -1,0 +1,154 @@
+use screen.frame
+use screen.line
+use screen.rect
+use screen.style
+use std.lists
+use std.numbers
+use std.sort
+use std.terminal
+use widgets.field
+use widgets.fuzzy
+use widgets.menu
+use widgets.selection
+
+// Somebody types, and the rows that fit are left, the best one first: for files, commands and all
+// that there is too much of to look through.
+
+Frame := frame.Frame
+Rect := rect.Rect
+wide := frame.width
+
+// The program keeps it between two pictures.
+pub Picker := (
+    field: field.Field = field.Field()
+    at: selection.Selection = selection.Selection()
+    priv found: List(int) = []
+) {
+    // With nothing typed.
+    pub new := () -> Picker { Picker() }
+    // The arrows move, and the rest is typed. Whether it was a key for one of both: Enter and
+    // Escape are the program's.
+    pub press := (&mut self, press: &terminal.Press) -> bool {
+        is_list := &press.key is {
+            terminal.Up | terminal.Down | terminal.PageUp | terminal.PageDown => not press.ctrl
+            _ => False
+        }
+        is_list => self.at.press(press, self.found.len())
+        step := &press.key is {
+            terminal.Char("n") and press.ctrl => 1
+            terminal.Char("p") and press.ctrl => -1
+            _ => 0
+        }
+        if step != 0 {
+            self.at.move(step, self.found.len())
+            return True
+        }
+        before := self.field.text.copy()
+        not self.field.press(press) => False
+        // The best one is selected again.
+        if self.field.text != before { self.at = selection.Selection(rows = self.at.rows) }
+        True
+    }
+    pub click := (&mut self, pointer: &terminal.Pointer) -> bool {
+        self.at.click(pointer, self.found.len())
+    }
+    // Which of the items is selected. None when nothing fits.
+    pub chosen := (&self) -> Option(int) { self.found.get(self.at.at).copy() }
+    // Draws the field, and below it those of `len` rows that fit. All of them are asked for in each
+    // picture, and the text from the left is what is searched.
+    pub draw := (
+        &mut self
+        frame: &mut Frame
+        area: &Rect
+        len: int
+        item: (int) -> line.Line
+        placeholder: str = ""
+        empty: str = ""
+    ) {
+        parts := area.rows(&[.Fixed(1), .Fill(1)])
+        mut fits: List((int, int, int)) = []
+        if self.field.text.len() == 0 {
+            self.found = List.generate(len, (i) { i })
+        } else {
+            for i in 0..len {
+                text := item(i).plain()
+                if fuzzy.fuzzy(&self.field.text, &text) is Some(it) {
+                    fits.push((-it.score, text.len(), i))
+                }
+            }
+            fits.sort()
+            self.found = fits.map(((_, _, i)) { i })
+        }
+        head := parts[0].inner()
+        sign := { frame.ascii => "> ", "› " }
+        _ = frame.write(head.x, head.y, sign, frame.theme.accent, numbers.min(head.width, 2))
+        count := "{self.found.len()}/{len}"
+        room := head.columns(&[.Fixed(2), .Fill(1), .Fixed(wide(&count))], 0)
+        self.field.draw(frame, &room[1], placeholder)
+        _ = frame.write(room[2].x, room[2].y, &count, frame.theme.muted, room[2].width)
+        wanted := self.field.text.copy()
+        look := frame.theme.found
+        menu.Menu(empty).draw(frame, &parts[1], &mut self.at, self.found.len(), (i) {
+            marked(item(self.found[i]), &wanted, &look)
+        })
+    }
+}
+// The pieces of a line, with those that were typed in another style.
+marked := (from: line.Line, wanted: &str, look: &style.Style) -> line.Line {
+    Some(found) := fuzzy.fuzzy(wanted, &from.plain()) else => return from
+    mut out := line.Line([], from.end)
+    mut at := 0
+    for span in &from.all {
+        end := at + span.text.len()
+        mut here := at
+        for (begin, stop) in &found.places {
+            (a, b) := (numbers.clamp(begin, here, end), numbers.clamp(stop, here, end))
+            a >= b => continue
+            if a > here {
+                out.all.push(line.Span(span.text.slice(here - at, a - at), span.style, span.link))
+            }
+            out.all.push(
+                line.Span(span.text.slice(a - at, b - at), span.style.under(look), span.link)
+            )
+            here = b
+        }
+        if here < end {
+            out.all.push(
+                line.Span(span.text.slice(here - at, span.text.len()), span.style, span.link)
+            )
+        }
+        at = end
+    }
+    out
+}
+
+names := ["open file", "save", "quit without saving", "close file"]
+test "what is typed leaves the rows that fit" {
+    mut picker := Picker()
+    shown := (it: &mut Picker) -> str {
+        mut one := Frame.new(24, 4)
+        it.draw(&mut one, &one.area(), names.len(), (i) { line.Line.from(names[i]) })
+        one.str()
+    }
+    shown(
+        &mut picker
+    ) == " ›                  4/4\n open file             ┃\n save                  ┃\n quit without saving"
+    picker.press(&terminal.Press(terminal.Down)) and picker.chosen() == Some(1)
+    for c in ["s", "a"] { picker.press(&terminal.Press(terminal.Char(c))) }
+    shown(&mut picker) == " › sa               2/4\n save\n quit without saving\n"
+    picker.chosen() == Some(1)
+    picker.press(&terminal.Press(terminal.Char("n"), ctrl = True)) and picker.chosen() == Some(2)
+    picker.press(&terminal.Press(terminal.Char("x")))
+    _ = shown(&mut picker)
+    picker.chosen() == None and not picker.press(&terminal.Press(terminal.Enter))
+}
+test "what was typed is marked across the pieces" {
+    bold := style.Style(bold = True)
+    found := style.Style(fg = style.yellow)
+    marked(line.Line([line.Span("ab"), line.Span("cd", bold)]), &"bc", &found) == line.Line([
+        line.Span("a")
+        line.Span("b", found)
+        line.Span("c", bold.under(&found))
+        line.Span("d", bold)
+    ])
+}

@@ -1,45 +1,54 @@
 use screen.frame
+use screen.line
 use screen.rect
-use screen.style
 use std.layout
 use std.lists
 use std.numbers
+use std.terminal
+use widgets.block
 use widgets.menu
 use widgets.selection
-use widgets.text
 
 // Rows in columns, each column as wide as its constraint says.
 
 Frame := frame.Frame
 Rect := rect.Rect
-Style := style.Style
 wide := frame.width
-Span := text.Span
+Span := line.Span
 Selection := selection.Selection
 
-// `side` and `cut` are those of the tables of `std.layout`.
+// `side` and `cut` are those of the tables of `std.layout`. Where the room is too small for all,
+// the column with the highest `rank` goes first, and one of rank 0 never does.
 pub Column := (
     name: str = ""
     size: rect.Size = .Fill(1)
     side: layout.Side = layout.Left
     cut: layout.Cut = layout.End
+    rank: int = 0
 )
 
-// Every row has one piece for each column.
+// The column that the rows are sorted by, and whether the largest comes first. The program sorts.
+pub Order := (column: int = 0, down: bool = False) {
+    // By another column from its smallest on, or by the same one the other way.
+    pub turn := (&mut self, column: int) {
+        self = { column == self.column => Order(column, not self.down), Order(column) }
+    }
+}
+
 pub Table := (
     columns: List(Column)
-    rows: List(List(Span))
-    chosen: Style = Style(reverse = True)
-    heading: Style = Style(bold = True)
+    // Shown with an arrow in the headings.
+    order: Option(Order) = None
+    // What stands where there is no row.
     empty: str = ""
+    // Whether the keys go here, which the selected row shows.
+    focused: bool = True
+    // Blank columns on both sides of the rows, which the selected one fills.
+    pad: int = 1
 ) {
-    // With a heading row when a column has a name.
-    pub draw := (&self, frame: &mut Frame, area: &Rect, selection: &mut Selection) {
-        self.draw_some(frame, area, selection, self.rows.len(), (i) { self.rows[i].copy() })
-    }
-    // The same for `len` rows that `row` gives, which is asked for those that are seen. `rows` do
-    // not count here.
-    pub draw_some := (
+    // Draws `len` rows, below a row of headings when a column has a name. `row` is asked for those
+    // that are seen, and gives a piece for each column.
+    pub draw := (
         &self
         frame: &mut Frame
         area: &Rect
@@ -47,18 +56,26 @@ pub Table := (
         len: int
         row: (int) -> List(Span)
     ) {
-        named := self.columns.any((one) { one.name != "" })
-        top := { named => 1, 0 }
+        top := { self.columns.any((one) { one.name != "" }) => 1, 0 }
         body := Rect(area.x, area.y + top, area.width, numbers.max(area.height - top, 0))
-        cells := area.columns(&self.columns.map((one) { one.size.copy() }), gap = 1)
-        if named and area.height > 0 {
+        selection.reveal(len, &body)
+        room := block.scrollbar(frame, &body, selection.top, len)
+        cells := self.cells(&room)
+        if top == 1 and area.height > 0 {
             for (i, column) in self.columns.enumerate() {
-                self.put(frame, &cells[i], area.y, &Span(column.name, self.heading), column, False)
+                Some(cell) := &cells[i] else => continue
+                look := frame.theme.muted
+                sign := {
+                    self.order is Some(order) and order.column == i =>
+                        arrow(order.down, frame.ascii)
+                    ""
+                }
+                self.put(frame, cell, area.y, &Span("{column.name}{sign}", look), column)
             }
         }
-        selection.reveal(len, &body)
-        if len == 0 and body.height > 0 {
-            _ = frame.write(body.x, body.y, &self.empty, Style(dim = True), body.width)
+        if len == 0 {
+            line.Line.from(self.empty.copy(), frame.theme.muted)
+                .draw(frame, &room.row(0).inner(self.pad, 0))
         }
         for y in 0..numbers.min(body.height, len - selection.top) {
             i := selection.top + y
@@ -69,48 +86,85 @@ pub Table := (
                 )
             }
             for (c, column) in self.columns.enumerate() {
-                self.put(frame, &cells[c], body.y + y, &pieces[c], column, frame.ascii)
+                if &cells[c] is Some(cell) { self.put(frame, cell, body.y + y, &pieces[c], column) }
             }
-            if i == selection.at {
-                frame.paint(&Rect(body.x, body.y + y, body.width, 1), &self.chosen)
-            }
+            if i == selection.at { frame.paint(&room.row(y), &menu.look(frame, self.focused)) }
         }
     }
-    put := (
-        &self
-        frame: &mut Frame
-        cell: &Rect
-        y: int
-        span: &Span
-        column: &Column
-        ascii: bool
-    ) {
-        mark := { ascii => "...", "…" }
+    // The column whose heading was clicked, in the table that `selection` was drawn with last.
+    pub heading := (&self, pointer: &terminal.Pointer, selection: &Selection) -> Option(int) {
+        not (pointer.act is Click(_)) or pointer.y != selection.rows.y - 1 => None
+        self.cells(&selection.rows).find_by((cell) {
+            cell is Some(it) and pointer.x >= it.x and pointer.x < it.right()
+        })
+    }
+    // Where each column stands. None for one without room.
+    cells := (&self, room: &Rect) -> List(Option(Rect)) {
+        inside := room.inner(self.pad, 0)
+        mut kept := List.generate(self.columns.len(), (i) { i })
+        while self.needed(&kept) > inside.width {
+            last := kept.max_on((i) { self.columns[i].rank })
+            last is Some(i) and self.columns[i].rank > 0 => {
+                kept.retain((one) { one != i })
+                continue
+            }
+            break
+        }
+        sizes := kept.map((i) { self.columns[i].size.copy() })
+        mut out: List(Option(Rect)) = List.repeat(None, self.columns.len())
+        for (i, cell) in kept.zip(&inside.columns(&sizes, 2)) { out[i] = Some(cell.copy()) }
+        out
+    }
+    // The cells that these columns want at least, with the gaps between them.
+    needed := (&self, columns: &List(int)) -> int {
+        columns.sum_on((i) {
+            &self.columns[i].size is { Fixed(n) | Least(n) => n + 2, _ => 3 }
+        }) - 2
+    }
+    put := (&self, frame: &mut Frame, cell: &Rect, y: int, span: &Span, column: &Column) {
+        mark := { frame.ascii => "...", "…" }
         short := layout.shorten(span.text, cell.width, column.cut, mark)
         free := numbers.max(cell.width - wide(&short), 0)
         left := { column.side == layout.Right => free, 0 }
-        _ = frame.write(cell.x + left, y, &short, span.style, cell.width - left)
+        used := frame.write(cell.x + left, y, &short, span.style, cell.width - left)
+        if span.link != "" { frame.link(&Rect(cell.x + left, y, used, 1), &span.link) }
     }
 }
+arrow := (down: bool, ascii: bool) -> str {
+    ascii => { down => " v", " ^" }
+    { down => " ↓", " ↑" }
+}
 
+columns := [Column("name"), Column("size", .Fixed(6), layout.Right, rank = 1)]
+rows := [[Span("a"), Span("7")], [Span("a long name"), Span("120")]]
+test "columns with headings, and a selected row" {
+    mut one := Frame.new(17, 4)
+    mut at := Selection(at = 1)
+    table := Table(columns.copy(), Some(Order(1, True)), pad = 0)
+    table.draw(&mut one, &one.area(), &mut at, 2, (i) { rows[i].copy() })
+    one.str() == "name       size ↓\na               7\na long n…     120\n"
+    one.cell(0, 2).style.reverse and not one.cell(0, 1).style.reverse
+    table.heading(&terminal.Pointer(12, 0, .Click(.Primary)), &at) == Some(1)
+    table.heading(&terminal.Pointer(9, 0, .Click(.Primary)), &at) == None
+    table.heading(&terminal.Pointer(12, 1, .Click(.Primary)), &at) == None
+    mut order := Order()
+    order.turn(0)
+    order == Order(0, True)
+    order.turn(1)
+    order == Order(1)
+}
+test "a column goes where there is too little room" {
+    mut one := Frame.new(8, 3)
+    mut at := Selection(at = 1)
+    Table(columns.copy(), pad = 0).draw(&mut one, &one.area(), &mut at, 2, (i) { rows[i].copy() })
+    one.str() == "name\na\na long …"
+}
 test "a million rows are asked for only where they are seen" {
     mut one := Frame.new(9, 3)
     mut at := Selection(at = 999_998)
-    seen := (i: int) -> Span {
+    Table([Column()], pad = 0).draw(&mut one, &one.area(), &mut at, 1_000_000, (i) {
         if i < 999_996 { panic("row {i} is not seen") }
-        Span(i.str())
-    }
-    Table([Column()], []).draw_some(&mut one, &one.area(), &mut at, 1_000_000, (i) { [seen(i)] })
-    one.str() == "999996\n999997\n999998"
-    menu.Menu([]).draw_some(&mut one, &one.area(), &mut at, 1_000_000, seen)
-    one.str() == "999996\n999997\n999998"
-}
-test "columns with headings, and a selected row" {
-    mut one := Frame.new(12, 4)
-    mut at := Selection(at = 1)
-    columns := [Column("name"), Column("size", .Fixed(4), layout.Right)]
-    rows := [[Span("a"), Span("7")], [Span("a long name"), Span("120")]]
-    Table(columns, rows).draw(&mut one, &one.area(), &mut at)
-    one.str() == "name    size\na          7\na long…  120\n"
-    one.cell(0, 2).style.reverse and not one.cell(0, 1).style.reverse
+        [Span(i.str())]
+    })
+    one.str() == "999996\n999997  ┃\n999998"
 }

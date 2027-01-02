@@ -1,4 +1,3 @@
-use std.ansi
 use std.lists
 use std.numbers
 use std.process
@@ -23,6 +22,22 @@ pub Color := Default | Index(u8) | Rgb(r: u8, g: u8, b: u8) {
         all >= 0x100_0000 => .Index(u8(all % 0x100)),
         .Default
     }
+    // Red, green and blue from 0 to 255. None for the default, which only the terminal knows, and
+    // the values of xterm for an index.
+    pub rgb := (&self) -> Option((int, int, int)) {
+        self is {
+            Default => None
+            Index(n) => Some({ n < 16 => basic[int(n)], parts(int(n)) })
+            Rgb(r, g, b) => Some((int(r), int(g), int(b)))
+        }
+    }
+    // So many of a hundred on the way from this one to another. A default is on no way, and stays.
+    pub mixed := (&self, other: &Color, share: int) -> Color {
+        (Some((r, g, b)), Some((x, y, z))) := (self.rgb(), other.rgb()) else => return self
+        part := numbers.clamp(share, 0, 100)
+        between := (from: int, to: int) -> u8 { u8(from + (to - from) * part / 100) },
+        .Rgb(between(r, x), between(g, y), between(b, z))
+    }
     // `base` is 30 for the text and 40 for what is behind it.
     code := (&self, depth: &Depth, base: int) -> str {
         depth == Mono => ""
@@ -38,9 +53,13 @@ pub Color := Default | Index(u8) | Rgb(r: u8, g: u8, b: u8) {
 }
 
 color_bits := u64(0x3FF_FFFF)
+dimmed := bits.shl(u64(1), 53)
+reversed := bits.shl(u64(1), 56)
 // One packed look with another on top: its colors where it names one, and the flags of both.
 pub(screen) laid := (under: u64, over: u64) -> u64 {
-    mut out := bits.or(under, bits.and(over, bits.shl(u64(31), 52)))
+    mut out := bits.or(under, bits.and(over, bits.shl(u64(63), 52)))
+    // Dim signs cannot be read on the color of a text, which is what reverse puts behind them.
+    if bits.and(over, reversed) != 0 { out = bits.and(out, bits.not(dimmed)) }
     for shift in [0, 26] {
         mine := bits.shl(color_bits, shift)
         color := bits.and(over, mine)
@@ -59,19 +78,6 @@ pub cyan := Color.Index(6)
 pub white := Color.Index(7)
 pub gray := Color.Index(8)
 
-// The color of `std.ansi` with this name.
-pub named := (color: ansi.Color) -> Color {
-    color is {
-        ansi.Red => red
-        ansi.Green => green
-        ansi.Yellow => yellow
-        ansi.Blue => blue
-        ansi.Magenta => magenta
-        ansi.Cyan => cyan
-        ansi.Gray => gray
-    }
-}
-
 pub Style := (
     fg: Color = .Default
     bg: Color = .Default
@@ -80,6 +86,7 @@ pub Style := (
     italic: bool = False
     underline: bool = False
     reverse: bool = False
+    strike: bool = False
 ) {
     // The codes of this style, from a terminal without any.
     pub codes := (&self, depth: &Depth) -> str {
@@ -89,12 +96,20 @@ pub Style := (
         if self.italic { out = "{out};3" }
         if self.underline { out = "{out};4" }
         if self.reverse { out = "{out};7" }
+        if self.strike { out = "{out};9" }
         "{out}{self.fg.code(depth, 30)}{self.bg.code(depth, 40)}m"
     }
     // All of it in one number, which frames keep: 26 bits for each color, and a bit for each flag
     // above them. A style that says nothing is 0.
     pub(screen) packed := (&self) -> u64 {
-        flags := [self.bold, self.dim, self.italic, self.underline, self.reverse]
+        flags := [
+            self.bold
+            self.dim
+            self.italic
+            self.underline
+            self.reverse
+            self.strike
+        ]
         mut out := bits.or(u64(self.fg.packed()), bits.shl(u64(self.bg.packed()), 26))
         for (i, set) in flags.enumerate() {
             if set { out = bits.or(out, bits.shl(u64(1), 52 + i)) }
@@ -111,6 +126,7 @@ pub Style := (
             italic = set(2)
             underline = set(3)
             reverse = set(4)
+            strike = set(5)
         )
     }
     // This one with what `over` says on top of it.
@@ -119,7 +135,7 @@ pub Style := (
     }
 }
 
-// How many colors there are. `Mono` still has bold, underline and reverse.
+// How many colors a terminal shows. `Mono` still has bold, underline and reverse.
 pub Depth := Mono | Basic | Palette | Full
 
 // Follows NO_COLOR and FORCE_COLOR as `ansi.detect` does, then COLORTERM and TERM.
@@ -213,14 +229,30 @@ test "a terminal gets the colors that it has" {
     Style(fg = gray, bg = Color.Index(15)).codes(&Basic) == "\x1B[0;90;107m"
     Style(bg = Color.Index(244)).codes(&Palette) == "\x1B[0;48;5;244m"
 }
+test "one color on the way to another" {
+    black.mixed(.Rgb(200, 100, 0), 50) == .Rgb(100, 50, 0)
+    Color.Rgb(10, 10, 10).mixed(.Index(231), 100) == .Rgb(255, 255, 255)
+    Color.Default.mixed(&red, 50) == .Default and red.mixed(.Default, 50) == red
+}
 test "a style comes out of its number as it went in" {
     for one in [
         Style()
         Style(fg = Color.Rgb(1, 2, 3), bg = Color.Index(244), bold = True, reverse = True)
-        Style(bg = Color.Rgb(255, 255, 255), dim = True, italic = True, underline = True)
+        Style(
+            bg = Color.Rgb(255, 255, 255)
+            dim = True
+            italic = True
+            underline = True
+            strike = True
+        )
     ] {
         Style.unpacked(one.packed()) == one
     }
     Style(fg = red, bold = True).under(&Style(bg = blue)) == Style(fg = red, bg = blue, bold = True)
     Style(fg = red).under(&Style(fg = green, dim = True)) == Style(fg = green, dim = True)
+}
+test "what is selected is never dim" {
+    Style(dim = True, bold = True).under(&Style(reverse = True))
+        == Style(bold = True, reverse = True)
+    Style(dim = True).under(&Style(bold = True)) == Style(bold = True, dim = True)
 }

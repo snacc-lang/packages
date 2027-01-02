@@ -10,44 +10,85 @@ Rect := rect.Rect
 // `top` is the first row that is shown. `rows` is where the last picture had them, which says how
 // long a page is.
 pub Scroll := (top: int = 0, rows: Rect = Rect(0, 0, 0, 0)) {
-    // Up, Down, PageUp, PageDown, Home and End in `len` rows. Whether it was one of them.
+    // The arrows, PageUp, PageDown, Home and End in `len` rows, and the letters of pagers: `j`,
+    // `k`, `g`, `G`, and Ctrl with `d` and `u` for half a page. Whether it was one of them.
     pub press := (&mut self, press: &terminal.Press, len: int) -> bool {
-        press.ctrl or press.alt => False
-        page := numbers.max(self.rows.height, 1)
-        &press.key is {
-            terminal.Up => self.move(-1, len)
-            terminal.Down => self.move(1, len)
-            terminal.PageUp => self.move(-page, len)
-            terminal.PageDown => self.move(page, len)
-            terminal.Home => self.move(-len, len)
-            terminal.End => self.move(len, len)
-            _ => return False
-        }
+        Some(by) := steps(press, self.rows.height, len) else => return False
+        self.move(by, len)
         True
     }
-    // Whether the wheel was turned on the rows, which then move.
-    pub wheel := (&mut self, pointer: &terminal.Pointer, len: int) -> bool {
+    // The wheel on the rows, and the bar beside them, which can be clicked and dragged. Whether it
+    // was one of these.
+    pub click := (&mut self, pointer: &terminal.Pointer, len: int) -> bool {
         not self.rows.has(pointer.x, pointer.y) => False
-        &pointer.act is {
-            WheelUp => self.move(-3, len)
-            WheelDown => self.move(3, len)
-            _ => return False
+        by := &pointer.act is {
+            WheelUp => -3
+            WheelDown => 3
+            Click(_) | Drag(_) => {
+                Some(top) := dragged(pointer, &self.rows, len) else => return False
+                top - self.top
+            }
+            Release(_) => return False
         }
+        self.move(by, len)
         True
     }
     // So many rows down, and never past the last page.
     pub move := (&mut self, by: int, len: int) {
         most := numbers.max(len - self.rows.height, 0)
-        self.top = numbers.clamp(numbers.add(self.top, by).or({ by < 0 => 0, most }), 0, most)
+        self.top = numbers.clamp(rect.plus(self.top, by), 0, most)
     }
     // Whether the last of `len` rows is seen, so that a list that grows can stay at its end.
     pub is_end := (&self, len: int) -> bool { self.top + self.rows.height >= len }
-    // Keeps it inside `len` rows that are drawn in `rows`. `Text.scroll` calls it, and whoever
-    // draws rows of their own.
+    // Keeps it inside `len` rows that are drawn in `rows`. What scrolls calls it, and whoever draws
+    // rows of their own.
     pub reveal := (&mut self, len: int, rows: &Rect) {
         self.rows = rows.copy()
         self.move(0, len)
     }
+}
+// How far a key goes in `len` rows, of which `page` are seen.
+pub(widgets) steps := (press: &terminal.Press, page: int, len: int) -> Option(int) {
+    whole := numbers.max(page, 1)
+    half := numbers.max(page / 2, 1)
+    press.alt => None
+    press.ctrl => &press.key is {
+        terminal.Char("d") => Some(half)
+        terminal.Char("u") => Some(-half)
+        _ => None
+    }
+    &press.key is {
+        terminal.Up | terminal.Char("k") => Some(-1)
+        terminal.Down | terminal.Char("j") => Some(1)
+        terminal.PageUp => Some(-whole)
+        terminal.PageDown => Some(whole)
+        terminal.Home | terminal.Char("g") => Some(-len)
+        terminal.End | terminal.Char("G") => Some(len)
+        _ => None
+    }
+}
+// Where the bar of a list begins and how long it is, in `rows` rows of `total`. None is 0 long.
+pub(widgets) thumb := (top: int, total: int, rows: int) -> (at: int, size: int) {
+    rows <= 0 or total <= rows => (0, 0)
+    // A list of any length has one, so the products are made smaller first where they have to be.
+    scale := total / 0x4000_0000 + 1
+    (all, first) := (total / scale, top / scale)
+    size := numbers.max(rows * rows / all, 1)
+    at := numbers.clamp(first, 0, all - rows) * (rows - size) / numbers.max(all - rows, 1)
+    (at, size)
+}
+// The first row for a pointer on the bar, which is the last column of `rows`.
+pub(widgets) dragged := (pointer: &terminal.Pointer, rows: &Rect, len: int) -> Option(int) {
+    size := thumb(0, len, rows.height).size
+    size == 0 or rows.width < 2 or pointer.x != rows.right() - 1 => None
+    room := rows.height - size
+    room == 0 => Some(0)
+    at := numbers.clamp(pointer.y - rows.y - size / 2, 0, room)
+    // The part is taken first where the product would be too large.
+    Some({
+        len > 0x4000_0000 => (len - rows.height) / room * at
+        (len - rows.height) * at / room
+    })
 }
 
 test "it moves by rows and pages, and stops at both ends" {
@@ -57,13 +98,33 @@ test "it moves by rows and pages, and stops at both ends" {
     one.top == 4 and not one.is_end(10)
     one.press(&terminal.Press(terminal.PageDown), 10)
     one.top == 6 and one.is_end(10)
-    one.wheel(&terminal.Pointer(0, 0, .WheelUp), 10)
+    one.click(&terminal.Pointer(0, 0, .WheelUp), 10)
     one.top == 3
-    not one.wheel(&terminal.Pointer(0, 4, .WheelUp), 10)
+    not one.click(&terminal.Pointer(0, 4, .WheelUp), 10)
     not one.press(&terminal.Press(terminal.Enter), 10)
+    one.press(&terminal.Press(terminal.Char("g")), 10) and one.top == 0
+    one.press(&terminal.Press(terminal.Char("d"), ctrl = True), 10) and one.top == 2
     // It became shorter than the room for it.
     one.reveal(2, &Rect(0, 0, 5, 4))
     one.top == 0
     one.move(int.max(), 9)
     one.top == 5
+}
+test "the bar is dragged from one end to the other" {
+    mut one := Scroll()
+    one.reveal(100, &Rect(2, 1, 5, 10))
+    for (y, top) in [(1, 0), (5, 40), (10, 90)] {
+        one.click(&terminal.Pointer(6, y, .Drag(.Primary)), 100) and one.top == top
+        // The bar is where the pointer is then.
+        thumb(one.top, 100, 10) == (y - 1, 1)
+    }
+    not one.click(&terminal.Pointer(5, 1, .Drag(.Primary)), 100)
+    not one.click(&terminal.Pointer(6, 1, .Click(.Primary)), 10)
+    for len in [int.max(), 0x4000_0001] {
+        one.reveal(len, &Rect(2, 1, 5, 10))
+        one.move(int.max(), len)
+        thumb(one.top, len, 10) == (9, 1)
+        one.click(&terminal.Pointer(6, 10, .Drag(.Primary)), len)
+        one.top > len / 2
+    }
 }

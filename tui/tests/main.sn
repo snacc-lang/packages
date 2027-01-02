@@ -5,14 +5,15 @@ use std.terminal
 use std.time
 use tui
 
-// What only a terminal can show, which this program gets by starting itself in one: keys, the
-// mouse, timers, and that it is as before after each way to end. Windows starts no program in a
-// terminal of its own.
+// What only a terminal can show, which this program gets by starting itself in one: its colors,
+// keys, the mouse, timers, a program below the prompt, and that it is as before after each way to
+// end. Windows starts no program in a terminal of its own.
 
 main := (sys: System) -> Result((), io.Error) {
     sys.args().get(0) is {
-        Some("child") => child(&sys, False)
-        Some("mouse") => child(&sys, True)
+        Some("child") => child(&sys, .Whole())
+        Some("mouse") => child(&sys, .Whole(mouse = True))
+        Some("below") => child(&sys, .Below(3))
         _ => {
             process.system == "windows" => Ok(())
             all(&sys)
@@ -21,10 +22,14 @@ main := (sys: System) -> Result((), io.Error) {
 }
 
 // Collects what happens until `q`, and says it when the terminal is given back. `p` panics.
-child := (sys: &System, mouse: bool) -> Result((), io.Error) {
+child := (sys: &System, view: tui.View) -> Result((), io.Error) {
     mut seen: List(str) = []
+    is_below := view is Below(_)
     {
-        mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse)?
+        mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, view)?
+        // Only the answer of the terminal says that it is a light one.
+        if screen.theme.accent.fg != tui.Theme().accent.fg { seen.push("colors") }
+        if is_below { screen.print(tui.Line.from("above")) }
         // Faster than std waits for the rest of an escape sequence, and an escape still comes.
         _ = screen.every(10 * time.millisecond)
         mut ticks := 0
@@ -52,13 +57,19 @@ child := (sys: &System, mouse: bool) -> Result((), io.Error) {
     Ok(())
 }
 
+// The same terminal wherever the tests run.
+looks := process.Patch(set = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")], remove = [
+    "NO_COLOR"
+])
+
 End := Quit(str) | Panic | Signal
 
 all := (sys: &System) -> Result((), io.Error) {
     me := sys.process.current()?
     keys := run(&sys.clock, &me, "child", Quit("a\x1B"))?
     expect(&keys, "a\"), Escape.")
-    expect(&keys, "saw ticked, ")
+    expect(&keys, "saw colors, ")
+    expect(&keys, "ticked, ")
     expect(&keys, "50 by 12, ")
     given_back(&keys)
     pointer := run(&sys.clock, &me, "mouse", Quit("\x1B[<0;3;4M\x1B[<65;1;1Mx\x1B"))?
@@ -69,7 +80,13 @@ all := (sys: &System) -> Result((), io.Error) {
     expect(&panicked, "\x1B[?1000l")
     given_back(&panicked)
     given_back(&run(&sys.clock, &me, "mouse", Signal)?)
-    sys.stdout.print("✓ keys, the mouse, a new size, timers, a panic and a signal")
+    below := run(&sys.clock, &me, "below", Quit("b"))?
+    expect(&below, "above")
+    expect(&below, "b\").")
+    if below.has("\x1B[?1049h") { panic("it took the whole screen") }
+    sys.stdout.print(
+        "✓ colors, a prompt, keys, the mouse, a new size, timers, a panic and a signal"
+    )
     Ok(())
 }
 expect := (got: &str, part: &str) {
@@ -93,9 +110,13 @@ run := (
     child := me.terminal(
         &[part]
         (40, 10)
-        process.Options(timeout = Some(20 * time.second))
+        process.Options(timeout = Some(20 * time.second), env = looks.copy())
     )?
     mut out := ""
+    while out.find("\x1B[c") is None { out = "{out}{str.from(&child.read(4096)?)}" }
+    child.write(
+        &"\x1B]10;rgb:0000/0000/0000\x1B\\\x1B]11;rgb:ffff/ffff/ffff\x1B\\\x1B[?62c".bytes()
+    )?
     while out.find("ready") is None { out = "{out}{str.from(&child.read(4096)?)}" }
     // The first timers, so that the keys come while more of them do.
     clock.sleep(200 * time.millisecond)?
@@ -120,4 +141,40 @@ run := (
         out = "{out}{str.from(&bytes)}"
     }
     Ok(out)
+}
+
+// From outside of the package, where its private fields cannot be given.
+test "a program makes every widget and draws it" {
+    mut frame := tui.Frame.new(40, 12)
+    area := frame.area()
+    mut at := tui.Selection()
+    mut scroll := tui.Scroll()
+    mut tree: tui.Tree(str) = tui.Tree.new()
+    tree.draw(&mut frame, &area, (_) { [tui.Node("a", tui.Line.from("a"))] })
+    mut tabs := tui.Tabs.new()
+    tabs.draw(&mut frame, &area, &["one", "two"])
+    mut picker := tui.Picker.new()
+    picker.draw(&mut frame, &area, 2, (i) { tui.Line.from(i.str()) })
+    mut toasts := tui.Toasts.new()
+    toasts.add("saved", .Good)
+    toasts.draw(&mut frame, &area)
+    mut focus := tui.Focus.new("list")
+    focus.lay([("list", area.copy())])
+    mut page := tui.Page.new("a")
+    page.draw(&mut frame, &area, &mut scroll)
+    mut markdown := tui.Markdown.new("# a")
+    markdown.draw(&mut frame, &area, &mut scroll)
+    mut editor := tui.Editor.new("a", numbered = True)
+    editor.draw(&mut frame, &area, look = (_, _) { [tui.Mark(0, 1, tui.Style(bold = True))] })
+    mut dots := tui.Canvas.new(&area)
+    dots.line(0, 0, 9, 9)
+    dots.draw(&mut frame, &area)
+    tui.Table([tui.Column("n")], Some(tui.Order())).draw(&mut frame, &area, &mut at, 1, (_) {
+        [tui.Span("1")]
+    })
+    tui.Chart([tui.Series("a", [1, 2])]).draw(&mut frame, &area)
+    tui.Spark([1, 2]).draw(&mut frame, &area)
+    tui.pixels(&mut frame, &tui.Rect(0, 0, 2, 2), (_, _) { tui.red })
+    tui.Spinner("busy").draw(&mut frame, &area)
+    tui.fits(&"a", &"cat") is Some(_) and toasts.len() == 1 and focus.has("list")
 }

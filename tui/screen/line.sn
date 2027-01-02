@@ -1,0 +1,114 @@
+use screen.frame
+use screen.rect
+use screen.rows
+use screen.style
+use std.lists
+use std.numbers
+use std.strings
+
+// One line of pieces that look different.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+wide := frame.width
+
+// A piece of a line, with the address where it leads as a link.
+pub Span := (text: str, style: Style = Style(), link: str = "")
+
+// Pieces from the left, and some that stand at the right edge, such as a number or a key. Those go
+// first where there is little room.
+pub Line := (all: List(Span), end: List(Span) = []) {
+    // With one piece.
+    pub from := (text: str, style: Style = Style()) -> Line { Line([Span(text, style)]) }
+    // The cells that it wants.
+    pub width := (&self) -> int {
+        (left, right) := (wide_of(&self.all), wide_of(&self.end))
+        left + right + { left > 0 and right > 0 => 1, 0 }
+    }
+    // The text alone.
+    pub plain := (&self) -> str { self.all.map((one) { one.text }).join("") }
+    // Draws it into the first row of `area`. What has no room ends with a mark.
+    pub draw := (&self, frame: &mut Frame, area: &Rect) {
+        area.height <= 0 or area.width <= 0 => return
+        mut room := area.width
+        end := wide_of(&self.end)
+        wanted := wide_of(&self.all)
+        if end > 0 and (wanted + 1 + end <= room or (end + 1) * 2 <= room) {
+            put(frame, &self.end, area.right() - end, area.y, end)
+            room -= end + 1
+        }
+        put(frame, &self.all, area.x, area.y, room)
+        if wanted > room and room > 0 {
+            last := area.x + room - 1
+            _ = frame.write(
+                last
+                area.y
+                { frame.ascii => ">", "…" }
+                frame.cell(last, area.y).style
+            )
+        }
+    }
+    // The rows that it takes at this width, broken between words. The later ones begin with
+    // `indent` blanks. What stands at the right edge stays in the first.
+    pub wrapped := (&self, width: int, indent: int = 0) -> List(Line) {
+        text := self.plain()
+        mut out: List(Line) = []
+        for (i, (from, to)) in rows.broken(&text, width, width - indent).enumerate() {
+            mut one := Line([])
+            if i > 0 and indent > 0 { one.all.push(Span(" ".repeat(indent))) }
+            // Blanks where a row was broken are not seen.
+            end := { to < text.len() => from + text.view(from, to).trim_end(" ").len(), to }
+            mut at := 0
+            for span in &self.all {
+                begin := numbers.clamp(from - at, 0, span.text.len())
+                stop := numbers.clamp(end - at, 0, span.text.len())
+                if begin < stop {
+                    one.all.push(Span(span.text.slice(begin, stop), span.style, span.link))
+                }
+                at += span.text.len()
+            }
+            if i == 0 { one.end = self.end.copy() }
+            out.push(one)
+        }
+        out
+    }
+}
+wide_of := (all: &List(Span)) -> int { all.sum_on((one) { wide(&one.text) }) }
+put := (frame: &mut Frame, all: &List(Span), x: int, y: int, room: int) {
+    mut used := 0
+    for one in all {
+        cells := frame.write(x + used, y, &one.text, one.style, room - used)
+        if one.link != "" { frame.link(&Rect(x + used, y, cells, 1), &one.link) }
+        used += cells
+    }
+}
+
+test "pieces follow each other, and the end keeps its place" {
+    drawn := (line: &Line, width: int) -> str {
+        mut one := Frame.new(width, 1)
+        line.draw(&mut one, &one.area())
+        one.str()
+    }
+    line := Line([Span("ab"), Span("cdefg", Style(bold = True))], [Span("12")])
+    line.width() == 10 and line.plain() == "abcdefg"
+    drawn(&line, 12) == "abcdefg   12"
+    drawn(&line, 10) == "abcdefg 12"
+    drawn(&line, 8) == "abcd… 12"
+    // Too little for both.
+    drawn(&line, 5) == "abcd…"
+    drawn(&line, 0) == ""
+    mut one := Frame.new(5, 1, ascii = True)
+    line.draw(&mut one, &one.area())
+    one.str() == "abcd>" and one.cell(2, 0).style.bold
+}
+test "pieces stay what they are when a line is wrapped" {
+    bold := Style(bold = True)
+    line := Line([Span("one "), Span("two three", bold, "u"), Span("!")])
+    line.wrapped(7, 2) == [
+        Line([Span("one "), Span("two", bold, "u")])
+        Line([Span("  "), Span("three", bold, "u")])
+        Line([Span("  "), Span("!")])
+    ]
+    Line.from("").wrapped(4) == [Line([])]
+}

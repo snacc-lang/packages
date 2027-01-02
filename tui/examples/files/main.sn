@@ -17,6 +17,15 @@ use tui
 // So much of a file is shown.
 most := 64 * 1024
 
+Act := Open | Back | Quit
+commands := () -> tui.Commands(Act) {
+    tui.Commands([
+        tui.Command(Act.Open, "open", [tui.Press(terminal.Enter), tui.Press(terminal.Right)])
+        tui.Command(Act.Back, "back", [tui.Press(terminal.Backspace), tui.Press(terminal.Left)])
+        tui.Command(Act.Quit, "quit", [tui.letter("q"), tui.ctrl("c"), tui.Press(terminal.Escape)])
+    ])
+}
+
 Item := (name: str, is_dir: bool, size: int)
 
 Browser := (
@@ -79,15 +88,11 @@ Browser := (
     update(D: fs.Reader) := (&mut self, dir: &D, event: &tui.Event) -> bool {
         before := self.picked.at
         event is {
-            Typed(press) => {
-                _ = self.picked.press(press, self.items.len())
-                &press.key is {
-                    terminal.Escape => return False
-                    terminal.Char(c) and (c == "q" or (c == "c" and press.ctrl)) => return False
-                    terminal.Enter | terminal.Right => self.enter(dir)
-                    terminal.Backspace | terminal.Left => self.leave(dir)
-                    _ => ()
-                }
+            Typed(press) => commands().find(press) is {
+                Some(Quit) => return False
+                Some(Open) => self.enter(dir)
+                Some(Back) => self.leave(dir)
+                None => { _ = self.picked.press(press, self.items.len()) }
             }
             Mouse(pointer) => { _ = self.picked.click(pointer, self.items.len()) }
             // The directory can change while it is looked at.
@@ -99,14 +104,14 @@ Browser := (
     }
     enter(D: fs.Reader) := (&mut self, dir: &D) {
         Some(item) := self.items.get(self.picked.at) else => return
-        if not item.is_dir { return }
+        not item.is_dir => return
         self.path = paths.join(&self.path, &item.name)
         self.items = []
         self.picked = tui.Selection()
         self.load(dir)
     }
     leave(D: fs.Reader) := (&mut self, dir: &D) {
-        if self.path == "" { return }
+        self.path == "" => return
         name := paths.name(&self.path)
         self.path = paths.dir(&self.path)
         self.items = []
@@ -118,31 +123,33 @@ Browser := (
     view := (&mut self, frame: &mut tui.Frame) {
         parts := frame.area().rows(&[.Fill(1), .Fixed(1)])
         sides := parts[0].columns(&[.Percent(45), .Fill(1)])
-        look := tui.Style(fg = tui.gray)
         here := "./{self.path}"
-        list := tui.Block(here, style = look).draw(frame, &sides[0])
-        rows := self.items.map((one) {
-            one.is_dir => [
-                tui.Span("{one.name}/", tui.Style(fg = tui.blue, bold = True))
-                tui.Span("")
-            ]
-            [tui.Span(one.name.copy()), tui.Span(layout.bytes(one.size), tui.Style(dim = True))]
-        })
+        list := tui.Block(here).draw(frame, &sides[0])
+        theme := frame.theme
         columns := [
             tui.Column(cut = layout.Middle)
-            tui.Column(size = .Fixed(7), side = layout.Right)
+            tui.Column(size = .Fixed(7), side = layout.Right, rank = 1)
         ]
-        tui.Table(columns, rows, empty = "nothing here").draw(frame, &list, &mut self.picked)
-        tui.scrollbar(frame, &sides[0].inner(0, 1), self.picked.top, self.items.len())
+        items := &self.items
+        tui.Table(columns, empty = "nothing here").draw(
+            frame
+            &list
+            &mut self.picked
+            items.len()
+            (i) {
+                one := &items[i]
+                one.is_dir => [tui.Span("{one.name}/", theme.accent), tui.Span("")]
+                [tui.Span(one.name.copy()), tui.Span(layout.bytes(one.size), theme.muted)]
+            }
+        )
         title := self.items.get(self.picked.at).map((one) { one.name.copy() }).or("")
-        inside := tui.Block(title, style = look).draw(frame, &sides[1])
+        inside := tui.Block(title).draw(frame, &sides[1])
         _ = tui.Text(self.preview, wrap = False).draw(frame, &inside)
         foot := parts[1].inner()
         if &self.wrong is Some(why) {
-            tui.spans(frame, &foot, 0, &[tui.Span(why, tui.Style(fg = tui.red))])
+            tui.Line.from(why, theme.wrong).draw(frame, &foot)
         } else {
-            keys := [("enter", "open"), ("backspace", "back"), ("q", "quit")]
-            tui.Keys(keys).draw(frame, &foot)
+            commands().draw(frame, &foot)
         }
     }
 }
@@ -159,7 +166,7 @@ main := (sys: System) -> Result((), io.Error) {
         if arg == "--mouse" { mouse = True } else { start = arg.copy() }
     }
     dir := sys.fs.dir(&start)?
-    mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, mouse)?
+    mut screen := tui.open(&sys.stdin, &sys.stdout, &sys.env, &sys.clock, .Whole(mouse))?
     _ = screen.every(2 * time.second)
     mut browser := Browser()
     browser.load(&dir)

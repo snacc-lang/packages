@@ -1,0 +1,25 @@
+use std.lists
+use std.numbers
+use std.strings
+
+// Addresses of links, which a program often has from somebody else.
+
+// An address without what could end the command that it is written in.
+pub(screen) safe := (url: &str) -> str {
+    url.bytes().all((c) { c > 0x20 and c < 0x7F }) => url.copy()
+    mut out: List(u8) = []
+    for c in url {
+        if c > 0x20 and c < 0x7F {
+            out.push(c)
+        } else {
+            out.push('%')
+            out.push_str(numbers.print(int(c), 16).upper().pad_start(2, "0"))
+        }
+    }
+    str.from(&out)
+}
+
+test "no address ends the command that it is in" {
+    safe(&"https://a.example/?q=1") == "https://a.example/?q=1"
+    safe(&"a\x1B\\ \x07語") == "a%1B\\%20%07%E8%AA%9E"
+}

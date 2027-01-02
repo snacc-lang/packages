@@ -1,0 +1,99 @@
+use screen.frame
+use screen.line
+use screen.rect
+use screen.style
+use std.lists
+use std.numbers
+use std.time
+
+// Short news that lies above the rest for a while, and goes by itself.
+
+Frame := frame.Frame
+Rect := rect.Rect
+
+// What kind of news it is, which its sign and its color show.
+pub Mood := Note | Good | Warning | Wrong {
+    sign := (&self, ascii: bool) -> str {
+        self is {
+            Note => { ascii => "i", "●" }
+            Good => { ascii => "+", "✓" }
+            Warning => "!"
+            Wrong => { ascii => "x", "✗" }
+        }
+    }
+    look := (&self, frame: &Frame) -> style.Style {
+        self is {
+            Note => frame.theme.accent
+            Good => frame.theme.good
+            Warning => frame.theme.warning
+            Wrong => frame.theme.wrong
+        }
+    }
+}
+// `until` is known once it was drawn.
+Toast := (text: str, mood: Mood, lasts: int, until: Option(int))
+
+// The program keeps them between two pictures.
+pub Toasts := (priv all: List(Toast) = []) {
+    pub new := () -> Toasts { Toasts() }
+    // A piece of news for so many nanoseconds from the picture on that shows it first.
+    pub add := (&mut self, text: str, mood: Mood = .Note, lasts: int = 4 * time.second) {
+        self.all.push(Toast(text, mood, lasts, None))
+    }
+    pub len := (&self) -> int { self.all.len() }
+    // Draws them at the right edge of `area` from its first row down, the newest one first. Those
+    // whose time is over are gone, and a picture without them comes by itself.
+    pub draw := (&mut self, frame: &mut Frame, area: &Rect) {
+        now := frame.now
+        for one in &mut self.all {
+            if one.until is None { one.until = Some(rect.plus(now, one.lasts)) }
+        }
+        self.all.retain((one) { one.until.or(now) > now })
+        mut y := area.y
+        for one in self.all.reversed() {
+            frame.again(one.until.or(now) - now)
+            sign := one.mood.sign(frame.ascii)
+            look := frame.theme.raised.under(&one.mood.look(frame))
+            rows := line.Line.from(one.text)
+                .wrapped(numbers.max(numbers.min(area.width, 48) - 6, 1))
+            wide := rows.map((row) { row.width() }).max().or(0) + 6
+            box := Rect(area.right() - wide, y, wide, rows.len() + 2).within(area)
+            box.height < 3 => break
+            frame.fill(&box, frame.theme.raised)
+            edge := { frame.ascii => "|", "▌" }
+            frame.fill(&Rect(box.x, box.y, 1, box.height), look, edge)
+            _ = frame.write(box.x + 2, box.y + 1, &sign, look)
+            for (i, row) in rows.enumerate() {
+                place := box.row(i + 1)
+                for span in &row.all {
+                    _ = frame.write(
+                        place.x + 4
+                        place.y
+                        &span.text
+                        frame.theme.raised
+                        place.width - 5
+                    )
+                }
+            }
+            y += box.height + 1
+        }
+    }
+}
+
+test "news comes, and goes by itself" {
+    mut toasts := Toasts()
+    toasts.add("saved", .Good, 5 * time.second)
+    toasts.add("no connection to the server", .Wrong, 2 * time.second)
+    shown := (it: &mut Toasts, now: int) -> (str, int) {
+        mut one := Frame.new(24, 9)
+        one.now = now
+        it.draw(&mut one, &one.area())
+        (one.str(), it.len())
+    }
+    (first, _) := shown(&mut toasts, 7)
+    first == "  ▌\n  ▌ ✗ no connection to\n  ▌   the server\n  ▌\n\n             ▌\n             ▌ ✓ saved\n             ▌\n"
+    shown(&mut toasts, 7 + 2 * time.second)
+        == ("             ▌\n             ▌ ✓ saved\n             ▌\n\n\n\n\n\n", 1)
+    (_, left) := shown(&mut toasts, 7 + 5 * time.second)
+    left == 0
+}

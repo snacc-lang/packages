@@ -1,0 +1,66 @@
+use screen.rect
+use std.lists
+use std.terminal
+
+// Which part of a program gets the keys.
+
+Rect := rect.Rect
+
+// `at` is the part that has them, such as a variant of a type of the program.
+pub Focus(T: Eq) := (at: T, priv places: List((T, Rect)) = []) {
+    // With the keys at one part.
+    pub new := (at: T) -> Focus(T) { Focus(at) }
+    // Says where the parts of this picture are, in the order in which Tab goes through them. When
+    // the one that has the keys is gone, the first gets them.
+    pub lay := (&mut self, places: List((T, Rect))) {
+        self.places = places
+        if self.places.len() > 0 and not self.places.any(((part, _)) { part == self.at }) {
+            self.go(0)
+        }
+    }
+    go := (&mut self, at: int) {
+        (part, _) := &self.places[at]
+        self.at = part.copy()
+    }
+    pub has := (&self, part: &T) -> bool { self.at == part }
+    // Tab goes on to the next part, and with Shift back. Whether it was that key.
+    pub press := (&mut self, press: &terminal.Press) -> bool {
+        press.key != terminal.Tab or press.ctrl or press.alt or self.places.len() == 0 => False
+        len := self.places.len()
+        here := self.places.find_by(((part, _)) { part == self.at }).or(0)
+        self.go((here + { press.shift => len - 1, 1 }) % len)
+        True
+    }
+    // A click gives the keys to the part below it. Whether it was a click on one.
+    pub click := (&mut self, pointer: &terminal.Pointer) -> bool {
+        not (pointer.act is Click(_)) => False
+        Some(part) := self.find(pointer.x, pointer.y) else => return False
+        self.at = part
+        True
+    }
+    // The part that is at a place. Where two lie on each other it is the later one.
+    pub find := (&self, x: int, y: int) -> Option(T) {
+        at := self.places.find_last_by(((_, place)) { place.has(x, y) })?
+        (part, _) := &self.places[at]
+        Some(part.copy())
+    }
+}
+
+Part := Files | Text | Search
+test "Tab goes around, and a click goes there" {
+    mut focus := Focus(Part.Files)
+    not focus.press(&terminal.Press(terminal.Tab))
+    places := [(Part.Files, Rect(0, 0, 5, 5)), (Part.Text, Rect(5, 0, 5, 5))]
+    focus.lay(places.copy())
+    focus.press(&terminal.Press(terminal.Tab)) and focus.has(.Text)
+    focus.press(&terminal.Press(terminal.Tab)) and focus.has(.Files)
+    focus.press(&terminal.Press(terminal.Tab, shift = True)) and focus.has(.Text)
+    not focus.press(&terminal.Press(terminal.Enter))
+    focus.click(&terminal.Pointer(1, 1, .Click(.Primary))) and focus.has(.Files)
+    not focus.click(&terminal.Pointer(9, 9, .Click(.Primary)))
+    not focus.click(&terminal.Pointer(6, 1, .WheelUp))
+    // One that is not drawn any more gives the keys back.
+    focus.at = .Search
+    focus.lay(places)
+    focus.has(.Files)
+}

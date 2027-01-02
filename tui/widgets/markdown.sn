@@ -1,0 +1,277 @@
+use screen.frame
+use screen.line
+use screen.rect
+use screen.style
+use screen.theme
+use std.lists
+use std.markdown
+use std.numbers
+use std.strings
+use widgets.block
+use widgets.scroll
+
+// A text in Markdown, as people read it.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+Line := line.Line
+Span := line.Span
+wide := frame.width
+
+// The program keeps it between two pictures, since only another width, theme or text breaks it
+// into rows again.
+pub Markdown := (
+    priv blocks: List(markdown.Block)
+    priv rows: List(Line) = []
+    priv made: Option((int, theme.Theme, bool)) = None
+) {
+    pub new := (text: &str) -> Markdown { Markdown(markdown.parse(text)) }
+    // How many rows there were in the last picture, to scroll by.
+    pub height := (&self) -> int { self.rows.len() }
+    // Draws the rows from where `scroll` is, which it keeps inside them. The last two columns are
+    // for the bar.
+    pub draw := (&mut self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) {
+        width := numbers.max(area.width - { area.width > 8 => 2, 0 }, 1)
+        made := Some((width, frame.theme, frame.ascii))
+        if self.made != made {
+            self.rows = Page(frame.theme, frame.ascii).blocks(&self.blocks, width, False)
+            self.made = made
+        }
+        scroll.reveal(self.rows.len(), area)
+        if area.width > width { _ = block.scrollbar(frame, area, scroll.top, self.rows.len()) }
+        for y in 0..numbers.min(area.height, self.rows.len() - scroll.top) {
+            self.rows[scroll.top + y].draw(frame, &Rect(area.x, area.y + y, width, 1))
+        }
+    }
+}
+
+Page := (theme: theme.Theme, ascii: bool) {
+    sign := (&self, pretty: str, plain: str) -> str { { self.ascii => plain, pretty } }
+    // Blocks below each other, with an empty row between them but in a `tight` list.
+    blocks := (&self, all: &List(markdown.Block), width: int, tight: bool) -> List(Line) {
+        mut out: List(Line) = []
+        for one in all {
+            rows := self.block(one, numbers.max(width, 1))
+            rows.len() == 0 => continue
+            if out.len() > 0 and not tight { out.push(Line([])) }
+            out.extend(&rows)
+        }
+        out
+    }
+    block := (&self, one: &markdown.Block, width: int) -> List(Line) {
+        one is {
+            Paragraph(inner) => self.text(inner, Style(), width)
+            Heading(it) => {
+                look := {
+                    it.level == 1 => self.theme.accent.under(&self.theme.strong)
+                    self.theme.strong
+                }
+                mut out := self.text(&it.inner, look, width)
+                if it.level == 1 { out.push(self.rule(width)) }
+                out
+            }
+            Code(it) => self.code(it, width)
+            Quote(inner) => {
+                bar := Span(self.sign("▎ ", "| "), self.theme.accent)
+                self.blocks(inner, width - 2, False).map((row) { before(row, &bar) })
+            }
+            Listing(it) => self.listing(it, width)
+            Table(it) => self.table(it, width)
+            Html(text) => text.trim().lines().map((row) { Line.from(row, self.theme.muted) })
+            Rule => [self.rule(width)]
+        }
+    }
+    rule := (&self, width: int) -> Line {
+        Line.from(self.sign("─", "-").repeat(width), self.theme.faint)
+    }
+    code := (&self, it: &markdown.Code, width: int) -> List(Line) {
+        look := self.theme.block
+        text := self.theme.code.under(&look)
+        mut out: List(Line) = []
+        for (i, row) in it.text.trim_end("\n").split("\n").enumerate() {
+            shown := " {row.replace("\t", "    ")} "
+            // What the language is stands in the first row, where there is room.
+            lang := { i == 0 and it.lang != "" => "{it.lang} ", "" }
+            free := width - wide(&shown) - wide(&lang)
+            mut pieces := [Span(shown, text)]
+            if free > 0 {
+                pieces.push(Span(" ".repeat(free), look))
+                pieces.push(Span(lang, look.under(&self.theme.muted)))
+            } else if free + wide(&lang) > 0 {
+                pieces.push(Span(" ".repeat(free + wide(&lang)), look))
+            }
+            out.push(Line(pieces))
+        }
+        out
+    }
+    listing := (&self, it: &markdown.Listing, width: int) -> List(Line) {
+        mut out: List(Line) = []
+        // Numbers are as wide as the last one.
+        room := it.start.map((n) { wide(&"{n + it.items.len() - 1}.") }).or(1) + 1
+        for (i, item) in it.items.enumerate() {
+            mut sign := Span(self.sign("•", "-"), self.theme.accent)
+            if it.start is Some(n) { sign = Span("{n + i}.", self.theme.muted) }
+            (done, rest) := task(item)
+            if done is Some(is_done) {
+                sign = {
+                    is_done => Span(self.sign("✓", "x"), self.theme.good)
+                    Span(self.sign("○", "o"), self.theme.muted)
+                }
+            }
+            sign.text = "{" ".repeat(numbers.max(room - 1 - wide(&sign.text), 0))}{sign.text} "
+            if i > 0 and not it.tight { out.push(Line([])) }
+            rows := self.blocks(&rest, width - room, it.tight)
+            if rows.len() == 0 { out.push(Line([sign.copy()])) }
+            for (y, row) in rows.enumerate() {
+                out.push(before(row, &{ y == 0 => sign.copy(), Span(" ".repeat(room)) }))
+            }
+        }
+        out
+    }
+    table := (&self, it: &markdown.Table, width: int) -> List(Line) {
+        cell := (inner: &List(markdown.Inline), look: Style) -> Line {
+            rows := self.lines(inner, look)
+            rows.get(0).copy().or(Line([]))
+        }
+        head := it.head.map((one) { cell(one, self.theme.strong) })
+        rows := it.rows.map((row) { row.map((one) { cell(one, Style()) }) })
+        mut widths := head.map((one) { one.width() })
+        for row in &rows {
+            for (i, one) in row.enumerate() { widths[i] = numbers.max(widths[i], one.width()) }
+        }
+        // The widest column gives up room until all fit.
+        mut over := widths.sum() + 2 * (widths.len() - 1) - width
+        while over > 0 {
+            widest := widths.max().or(0)
+            widest <= 3 => break
+            at := widths.find(&widest).or(0)
+            next := widths.filter((n) { n < widest }).max().or(3)
+            by := numbers.clamp(widest - numbers.max(next, 3), 1, over)
+            widths[at] -= by
+            over -= by
+        }
+        mut out := self.row(&head, &widths, &it.aligns)
+        line := widths.map((n) { self.sign("─", "-").repeat(n) }).join("  ")
+        out.push(Line.from(line, self.theme.faint))
+        for row in &rows { out.extend(&self.row(row, &widths, &it.aligns)) }
+        out
+    }
+    // One row of a table, as high as its highest cell.
+    row := (
+        &self
+        cells: &List(Line)
+        widths: &List(int)
+        aligns: &List(markdown.Align)
+    ) -> List(Line) {
+        wrapped := List.generate(cells.len(), (i) { cells[i].wrapped(widths[i]) })
+        height := wrapped.map((one) { one.len() }).max().or(1)
+        List.generate(height, (y) {
+            mut out := Line([])
+            for (i, all) in wrapped.enumerate() {
+                part := all.get(y).copy().or(Line([]))
+                free := numbers.max(widths[i] - part.width(), 0)
+                left := &aligns[i] is { Right => free, Center => free / 2, _ => 0 }
+                out.all.push(Span(" ".repeat(left + { i > 0 => 2, 0 })))
+                out.all.extend(&part.all)
+                out.all.push(Span(" ".repeat(free - left)))
+            }
+            out
+        })
+    }
+    text := (&self, inner: &List(markdown.Inline), look: Style, width: int) -> List(Line) {
+        self.lines(inner, look).flat_map((one) { one.wrapped(width) })
+    }
+    // One line, and one more for each break that the text asks for.
+    lines := (&self, inner: &List(markdown.Inline), look: Style) -> List(Line) {
+        mut out := [Line([])]
+        self.spans(inner, look, "", &mut out)
+        out
+    }
+    spans := (
+        &self
+        all: &List(markdown.Inline)
+        look: Style
+        link: str
+        out: &mut List(Line)
+    ) {
+        put := (text: str, style: Style, to: &mut List(Line)) {
+            to[to.len() - 1].all.push(Span(text, style, link))
+        }
+        for one in all {
+            one is {
+                Text(text) => put(text, look, out)
+                Code(text) => put(text, look.under(&self.theme.code), out)
+                Emphasis(inner) => self.spans(inner, look.under(&Style(italic = True)), link, out)
+                Strong(inner) => self.spans(inner, look.under(&Style(bold = True)), link, out)
+                Strike(inner) => self.spans(inner, look.under(&Style(strike = True)), link, out)
+                Link(it) => {
+                    over := self.theme.accent.under(&Style(underline = True))
+                    self.spans(&it.inner, look.under(&over), it.address, out)
+                }
+                Image(it) => {
+                    sign := "{self.sign("▣", "#")} {it.inner.plain()}"
+                    out[out.len() - 1].all.push(
+                        Span(sign, look.under(&self.theme.muted), it.address)
+                    )
+                }
+                Html(text) => put(text, look.under(&self.theme.muted), out)
+                Soft => put(" ", look, out)
+                Hard => out.push(Line([]))
+            }
+        }
+    }
+}
+before := (row: &Line, sign: &Span) -> Line {
+    mut all := [sign.copy()]
+    all.extend(&row.all)
+    Line(all, row.end.copy())
+}
+// Whether an item is something to do, and its blocks without the box that says so.
+task := (item: &List(markdown.Block)) -> (Option(bool), List(markdown.Block)) {
+    item.get(0) is Some(Paragraph(inner)) and inner.get(0) is Some(Text(text)) => {
+        done := {
+            text.starts_with("[ ] ") => Some(False)
+            text.starts_with("[x] ") or text.starts_with("[X] ") => Some(True)
+            None
+        }
+        done is None => (None, item.copy())
+        mut words := inner.copy()
+        words[0] = .Text(text.slice(4, text.len()))
+        mut rest := item.copy()
+        rest[0] = .Paragraph(words)
+        (done, rest)
+    }
+    (None, item.copy())
+}
+
+shown := (text: &str, width: int, height: int) -> Frame {
+    mut one := Frame.new(width, height)
+    mut at := scroll.Scroll()
+    mut page := Markdown.new(text)
+    page.draw(&mut one, &one.area(), &mut at)
+    one
+}
+test "blocks as they are read" {
+    shown(
+        &"# A *b*\n\none two `three`\nfour\n\n- x\n- [x] y\n  1. z\n\n> q\n\n```sn\na\tb\n```"
+        16
+        13
+    ).str()
+        == "A b\n──────────────\n\none two three\nfour\n\n• x\n✓ y\n  1. z\n\n▎ q\n\n a    b    sn"
+}
+test "a table takes the room that there is" {
+    table := "| name | what |\n|---|--:|\n| one | a long text |\n| 語 | b |"
+    shown(&table, 30, 5).str()
+        == "name         what\n────  ───────────\none   a long text\n語              b\n"
+    shown(&table, 16, 5).str()
+        == "name      what\n────  ────────\none     a long\n          text\n語           b"
+}
+test "links, styles and hostile text" {
+    one := shown(&"[a](https://b.example) **c** ~~d~~ \x1B[2J", 30, 1)
+    one.str() == "a c d \xEF\xBF\xBD[2J"
+    one.cell(0, 0).style.underline and one.cell(2, 0).style.bold and one.cell(4, 0).style.strike
+    for width in 0..6 {
+        _ = shown(&"# 語\n\n| a | b |\n|-|-|\n| 1 | 2 |\n\n1. > - x\n\n```\n```", width, 4)
+    }
+}

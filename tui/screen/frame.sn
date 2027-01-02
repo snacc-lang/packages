@@ -1,6 +1,9 @@
+use screen.link
 use screen.rect
 use screen.style
+use screen.theme
 use std.layout
+use std.lists
 use std.numbers
 use std.strings
 use std.unicode
@@ -31,6 +34,18 @@ pub Frame := (
     cursor: Option((int, int)) = None
     // Whether widgets draw with ASCII only.
     ascii: bool = False
+    // Whether colors are seen.
+    colored: bool = True
+    // What widgets draw with, which a program can change for a part of the picture.
+    theme: theme.Theme = theme.Theme()
+    // The time in nanoseconds, from any start, for what moves.
+    now: int = 0
+    // How long this picture is good for. None until something happens.
+    priv lasts: Option(int) = None
+    // Where the links lead, and for each cell which of them it has, counted from 1. Empty while
+    // there is none.
+    priv targets: List(str) = []
+    priv links: List(u32) = []
 ) {
     pub new := (width: int, height: int, ascii: bool = False) -> Frame {
         (w, h) := (numbers.max(width, 0), numbers.max(height, 0))
@@ -47,6 +62,12 @@ pub Frame := (
         )
     }
     pub area := (&self) -> Rect { Rect(0, 0, self.width, self.height) }
+    // Asks for another picture after so many nanoseconds, for what moves by itself. The earliest
+    // one counts.
+    pub again := (&mut self, wait: int) {
+        self.lasts = Some(numbers.min(wait, self.lasts.or(wait)))
+    }
+    pub(screen) until := (&self) -> Option(int) { self.lasts.copy() }
     // The cell at a place, and a blank one outside.
     pub cell := (&self, x: int, y: int) -> Cell {
         not self.area().has(x, y) => Cell()
@@ -81,7 +102,8 @@ pub Frame := (
             // Printable bytes of ASCII, each its own cell.
             byte := text[from]
             if at >= 0 and is_plain(text, from) {
-                self.open(row + at)
+                began := row + at
+                self.open(began)
                 while at < end and from < text.len() and is_plain(text, from) {
                     self.glyphs[row + at] = u32(text[from])
                     self.looks[row + at] = look
@@ -89,6 +111,7 @@ pub Frame := (
                     from += 1
                 }
                 self.close(y, at)
+                self.unlink(began, row + at)
                 continue
             }
             (to, wide, loose) := glyph(text, from)
@@ -131,10 +154,11 @@ pub Frame := (
             self.looks[at + i] = look
         }
         self.close(y, x + cells)
+        self.unlink(at, at + cells)
     }
     // Before a cell is written: blanks what is left of a wide character that it cuts in two.
     open := (&mut self, at: int) {
-        if self.glyphs[at] != 0 { return }
+        self.glyphs[at] != 0 => return
         mut head := at
         while head % self.width != 0 and self.glyphs[head] == 0 { head -= 1 }
         for i in head..at { self.glyphs[i] = u32(' ') }
@@ -150,8 +174,70 @@ pub Frame := (
     // Fills an area with one character of one cell.
     pub fill := (&mut self, area: &Rect, style: Style = Style(), sign: str = " ") {
         inside := area.within(&self.area())
+        inside.width == 0 => return
+        if sign.len() != 1 or not is_plain(&sign, 0) {
+            for y in inside.y..inside.bottom() {
+                for x in inside.x..inside.right() { _ = self.write(x, y, &sign, style, 1) }
+            }
+            return
+        }
+        (glyph, look) := (u32(sign[0]), style.packed())
         for y in inside.y..inside.bottom() {
-            for x in inside.x..inside.right() { _ = self.write(x, y, &sign, style, 1) }
+            from := y * self.width + inside.x
+            self.open(from)
+            for at in from..from + inside.width {
+                self.glyphs[at] = glyph
+                self.looks[at] = look
+            }
+            self.close(y, inside.right())
+            self.unlink(from, from + inside.width)
+        }
+    }
+    // Makes what stands in an area a link, for terminals that know them.
+    pub link := (&mut self, area: &Rect, url: &str) {
+        inside := area.within(&self.area())
+        inside.width == 0 or inside.height == 0 => return
+        if self.links.len() == 0 { self.links = List.repeat(0, self.width * self.height) }
+        target := link.safe(url)
+        if self.targets.len() == 0 or self.targets[self.targets.len() - 1] != target {
+            self.targets.push(target)
+        }
+        for y in inside.y..inside.bottom() {
+            for x in inside.x..inside.right() {
+                self.links[y * self.width + x] = u32(self.targets.len())
+            }
+        }
+    }
+    // Where the link of a cell leads.
+    pub(screen) target := (&self, at: int) -> Option(&str) {
+        self.links.len() == 0 or self.links[at] == 0 => None
+        Some(&self.targets[int(self.links[at]) - 1])
+    }
+    unlink := (&mut self, from: int, to: int) {
+        self.links.len() == 0 => return
+        for at in from..to { self.links[at] = 0 }
+    }
+    // Draws another frame here from its row `top` on, as for a part that is larger than its room.
+    // What is cut at the edge of the area is not seen.
+    pub paste := (&mut self, other: &Frame, area: &Rect, top: int = 0) {
+        for y in 0..numbers.min(area.height, other.height - top) {
+            top + y < 0 => continue
+            mut x := 0
+            while x < numbers.min(area.width, other.width) {
+                at := (top + y) * other.width + x
+                cells := other.span(at, (top + y + 1) * other.width)
+                place := Rect(area.x + x, area.y + y, cells, 1)
+                if x + cells <= area.width and place.within(&self.area()) == place {
+                    glyph := int(other.glyphs[at])
+                    drawn := {
+                        glyph < long => other.glyphs[at]
+                        self.kept(place.y, other.odd[glyph - long].copy())
+                    }
+                    self.put(place.y, place.x, cells, drawn, other.looks[at])
+                    if other.target(at) is Some(url) { self.link(&place, url) }
+                }
+                x += cells
+            }
         }
     }
     // Lays a style over what is there, as for the row that is selected.
@@ -175,10 +261,33 @@ pub Frame := (
         }
         out.join("\n")
     }
+    // The rows with their looks, each on a line of its own, for a terminal that is no screen.
+    pub print := (&self, depth: &style.Depth) -> str {
+        mut out: List(str) = []
+        for y in 0..self.height {
+            from := y * self.width
+            mut end := from + self.width
+            while end > from and self.glyphs[end - 1] == ' ' and self.looks[end - 1] == 0 {
+                end -= 1
+            }
+            mut line: List(u8) = []
+            mut look := u64(0)
+            for at in from..end {
+                if self.looks[at] != look {
+                    look = self.looks[at]
+                    line.push_str(Style.unpacked(look).codes(depth))
+                }
+                self.spell(&mut line, at)
+            }
+            if look != 0 { line.push_str("\x1B[0m") }
+            out.push(str.from(&line))
+        }
+        out.join("\n")
+    }
     // Adds what stands in a cell: nothing for one behind a wide character.
     pub(screen) spell := (&self, out: &mut List(u8), at: int) {
         glyph := int(self.glyphs[at])
-        if glyph == 0 { return }
+        glyph == 0 => return
         if glyph < 128 {
             out.push(u8(glyph))
         } else if glyph < long {
@@ -190,6 +299,7 @@ pub Frame := (
     // Whether a row looks the same in both, which have the same size.
     pub(screen) is_row_of := (&self, other: &Frame, y: int) -> bool {
         self.mixed[y] or other.mixed[y] => False
+        self.links.len() > 0 or other.links.len() > 0 => False
         from := y * self.width
         end := from + self.width
         mut at := from
@@ -219,6 +329,7 @@ pub Frame := (
         for i in at..at + cells {
             self.glyphs[i] != other.glyphs[i] or self.looks[i] != other.looks[i] => return False
         }
+        self.target(at) != other.target(at) => False
         glyph := int(self.glyphs[at])
         glyph < long => True
         self.odd[glyph - long] == other.odd[glyph - long]
@@ -340,4 +451,42 @@ test "a cell holds no more than one can see" {
     mut one := Frame.new(4, 1)
     one.write(0, 0, &"e{"\xCC\x81".repeat(100_000)}x") == 2
     one.str().len() < 2 * longest
+}
+
+test "a part of a larger frame is drawn in another" {
+    mut large := Frame.new(6, 4)
+    for (y, text) in ["one", "語語語", "e\xCC\x81x", "four"].enumerate() {
+        _ = large.write(0, y, text, Style(bold = y == 1))
+    }
+    mut one := Frame.new(7, 3)
+    one.fill(&one.area(), sign = ".")
+    one.paste(&large, &Rect(1, 0, 5, 2), 1)
+    // Half of the third character has no room, and what was there stays.
+    one.str() == ".語語..\n.e\xCC\x81x   .\n......."
+    one.cell(1, 0).style.bold
+    one.paste(&large, &Rect(5, 2, 9, 9), 3)
+    one.str().ends_with(".....fo")
+}
+test "links go with their cells" {
+    mut one := Frame.new(4, 1)
+    _ = one.write(0, 0, "abcd")
+    one.link(&Rect(1, 0, 2, 1), "https://a.example/\x1B]é")
+    one.target(0) == None and one.target(2) == Some("https://a.example/%1B]%C3%A9")
+    _ = one.write(1, 0, "x")
+    one.target(1) == None and one.target(2) is Some(_)
+    mut two := Frame.new(4, 1)
+    two.paste(&one, &two.area())
+    two.is_cell_of(&one, 2, 1) and not two.is_cell_of(&Frame.new(4, 1), 2, 1)
+}
+test "a frame can be printed without a screen" {
+    mut one := Frame.new(6, 2)
+    _ = one.write(0, 0, "ab")
+    _ = one.write(2, 0, "c", Style(bold = True))
+    one.print(&style.Depth.Full) == "ab\x1B[0;1mc\x1B[0m\n"
+}
+test "the earliest wish for another picture counts" {
+    mut one := Frame.new(1, 1)
+    one.until() == None
+    for wait in [5, 3, 9] { one.again(wait) }
+    one.until() == Some(3)
 }

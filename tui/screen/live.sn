@@ -1,81 +1,145 @@
 use input.event
 use input.timers
+use screen.ask
 use screen.frame
+use screen.line
 use screen.patch
 use screen.style
+use screen.theme
 use std.ansi
+use std.encoding.base64
 use std.io
 use std.lists
 use std.numbers
 use std.process
+use std.strings
 use std.terminal
 use std.time
 
 // The terminal of a program: frames go out and events come in.
 
 Frame := frame.Frame
+Theme := theme.Theme
 
-// Takes the whole screen until the `Screen` is gone. What was there comes back then, and also when
-// the program ends by a panic, `exit` or a signal.
+// Where a program draws: on the whole screen, or in some rows below what the terminal already
+// shows, which stay there at the end. Those begin where the prompt stood, and no program knows
+// where that is, so only the whole screen has the mouse.
+pub View := Whole(mouse: bool = False) | Below(rows: int)
+
+// Takes the terminal until the `Screen` is gone. With `Whole` what was there comes back then, and
+// also when the program ends by a panic, `exit` or a signal.
 //
-// With `mouse` clicks and the wheel come as events.
+// Without a `theme` the terminal is asked for its colors, which takes as long as an answer needs.
 pub open(C: time.Clock) := (
     input: &io.Input
     output: &io.Output
     env: &process.Env
     clock: &C
-    mouse: bool = False
+    view: View = .Whole()
+    theme: Option(Theme) = None
 ) -> Result(Screen, io.Error) {
-    keys := terminal.open(input, output, screen = True, mouse = mouse)?
     colors := ansi.detect(env, True)
+    depth := style.depth(env, colors.on)
+    term := env.get("TERM").or("")
+    can_answer := term != "dumb" and term != "linux"
+    answer := {
+        theme is None and can_answer and (depth is Full | Palette) => ask.ask(input, output, clock)?
+        ask.Answer(None, [])
+    }
+    look := {
+        theme is Some(given) => given
+        depth is Mono => Theme.plain()
+        answer.colors.map((all) { Theme.from(&all) }).or(Theme())
+    }
+    (whole, mouse) := view is { Whole(mouse) => (True, mouse), Below(_) => (False, False) }
+    keys := terminal.open(input, output, screen = whole, mouse = mouse)?
     Ok(Screen(
+        look
         keys
         output
         clock
-        style.depth(env, colors.on)
+        patch.Means(depth, ansi.links(env, True, "") is Some(_))
         colors.ascii
         Frame.new(0, 0)
         timers.Timers.new()
         False
+        answer.typed.reversed()
+        clock.steady()
+        None
+        view is { Whole(_) => None, Below(rows) => Some(numbers.max(rows, 1)) }
+        { whole => .Absolute, .Below(0) }
+        []
     ))
 }
 size := (output: &io.Output) -> (int, int) {
     output.dimensions() is { Some(it) => (it.width, it.height), None => (80, 24) }
 }
 
-// `shown` is what stands on the terminal now.
-pub Screen := priv (
-    keys: terminal.Terminal
-    output: &io.Output
-    clock: &any time.Clock
-    depth: style.Depth
-    ascii: bool
-    shown: Frame
-    timers: timers.Timers
+pub Screen := (
+    // What the next frames are drawn with.
+    theme: Theme
+    priv keys: terminal.Terminal
+    priv output: &io.Output
+    priv clock: &any time.Clock
+    priv means: patch.Means
+    priv ascii: bool
+    // What stands on the terminal now.
+    priv shown: Frame
+    priv timers: timers.Timers
     // Whether the last event was a timer, so that input comes before the next one.
-    ticked: bool
+    priv ticked: bool
+    // What was typed before the terminal was taken, the first one last.
+    priv early: List(terminal.Press)
+    priv began: int
+    // When the picture wants to be drawn again.
+    priv due: Option(int)
+    // How many rows there are below a prompt, and None for the whole screen.
+    priv rows: Option(int)
+    priv way: patch.Way
+    // What goes above these rows with the next picture.
+    priv above: List(line.Line)
 ) {
-    // An empty frame as large as the screen, to draw into.
+    // The prompt of the shell goes on below what the last picture shows.
+    pub drop := (&mut self) {
+        if self.rows is None { return }
+        mut out: List(u8) = []
+        text := self.shown.str()
+        seen := text.trim_end("\n")
+        // Rows that are empty at the end are given back, and all of them where nothing is seen.
+        self.way.go(&mut out, 0, seen.count("\n"))
+        if seen.len() > 0 { out.push_str("\r\n") }
+        // Nobody is left who could hear that the terminal is gone.
+        _ = self.output.write(&out)
+    }
+    // An empty frame as large as the room for it, to draw into.
     pub frame := (&self) -> Frame {
         (width, height) := size(self.output)
-        Frame.new(width, height, self.ascii)
+        mut out := Frame.new(width, numbers.min(height, self.rows.or(height)), self.ascii)
+        out.theme = self.theme
+        out.colored = self.means.depth != .Mono
+        out.now = self.clock.steady() - self.began
+        out
     }
     // Puts a frame on the screen. Only what differs from the one before is written.
     pub show := (&mut self, frame: Frame) -> Result((), io.Error) {
+        self.due = frame.until().map((wait) { timers.later(self.clock.steady(), wait) })
         // The marks around all of it make a terminal that knows them show it at once. No line goes
         // on in the next one, which would move the picture when the window just became smaller.
         mut out := "\x1B[?2026h\x1B[?7l".bytes()
-        anew := frame.width != self.shown.width or frame.height != self.shown.height
+        anew := frame.width != self.shown.width
+            or frame.height != self.shown.height
+            or self.above.len() > 0
         if anew {
-            out.push_str("\x1B[0m\x1B[2J")
+            self.clear(&mut out, &frame)
             self.shown = Frame.new(frame.width, frame.height)
         }
-        changes := patch.patch(&self.shown, &frame, &self.depth)
+        changes := patch.patch(&self.shown, &frame, &self.means, &mut self.way)
         not anew and changes.len() == 0 and frame.cursor == self.shown.cursor => Ok(())
         out.push_str("\x1B[?25l")
         out.extend(&changes)
         if frame.cursor is Some((x, y)) and frame.area().has(x, y) {
-            out.push_str("\x1B[{y + 1};{x + 1}H\x1B[?25h")
+            self.way.go(&mut out, x, y)
+            out.push_str("\x1B[?25h")
         }
         out.push_str("\x1B[?7h\x1B[?2026l")
         if self.output.write(&out) is Err(why) {
@@ -86,8 +150,38 @@ pub Screen := priv (
         self.shown = frame
         Ok(())
     }
+    // Empties the room of the picture, and makes it below a prompt.
+    clear := (&mut self, out: &mut List(u8), frame: &Frame) {
+        out.push_str("\x1B[0m")
+        if self.rows is None {
+            out.push_str("\x1B[2J")
+            return
+        }
+        self.way.go(out, 0, 0)
+        out.push_str("\x1B[J")
+        for one in replace(&mut self.above, []) {
+            for row in one.wrapped(frame.width) {
+                mut alone := Frame.new(frame.width, 1, self.ascii)
+                row.draw(&mut alone, &alone.area())
+                out.push_str(alone.print(&self.means.depth))
+                out.push_str("\r\n")
+            }
+        }
+        for _ in 1..frame.height { out.push_str("\r\n") }
+        self.way = .Below(numbers.max(frame.height - 1, 0))
+    }
+    // Writes a line above the rows of a program below a prompt, where it stays and scrolls away
+    // like any output. It comes with the next picture.
+    pub print := (&mut self, line: line.Line) {
+        if self.rows is None { panic("there is nothing above a program that has the whole screen") }
+        self.above.push(line)
+    }
     // Writes all of the next frame, after something else wrote to the terminal.
     pub redraw := (&mut self) { self.shown = Frame.new(0, 0) }
+    // Puts a text into the clipboard, where the terminal lets a program do that.
+    pub clip := (&self, text: &str) -> Result((), io.Error) {
+        self.output.write(&"\x1B]52;c;{base64.print(&text.bytes())}\x07".bytes())
+    }
     // A timer that fires after each `period` nanoseconds. Gives the number of its events.
     pub every := (&mut self, period: int) -> int {
         if period <= 0 { panic("a timer every {period} ns: the period has to be more than 0") }
@@ -98,9 +192,15 @@ pub Screen := priv (
         self.timers.add(self.clock.steady(), numbers.max(wait, 0), None)
     }
     pub cancel := (&mut self, id: int) { self.timers.cancel(id) }
-    // The next event. None when there was none within `timeout` nanoseconds.
+    // The next event. None when there was none within `timeout` nanoseconds, or when something in
+    // the picture moves and wants to be drawn again.
     pub next := (&mut self, timeout: Option(int) = None) -> Result(Option(event.Event), io.Error) {
-        until := timeout.map((wait) { timers.later(self.clock.steady(), wait) })
+        self.early.pop() is Some(press) => Ok(Some(.Typed(press)))
+        given := timeout.map((wait) { timers.later(self.clock.steady(), wait) })
+        until := {
+            self.due is Some(due) => Some(numbers.min(due, given.or(due)))
+            given
+        }
         while {
             if not self.ticked and self.timers.due(self.clock.steady()) is Some(id) {
                 self.ticked = True
@@ -126,6 +226,10 @@ pub Screen := priv (
             Typed(press) => .Typed(press)
             Mouse(pointer) => .Mouse(pointer)
             Resized(width, height) => {
+                // Terminals break the rows below a prompt again, as they do all lines.
+                if self.way is Below(row) and width != self.shown.width {
+                    self.way = .Below(patch.broken(&self.shown, row, width))
+                }
                 // A terminal moves what it shows as it likes, so all is written again.
                 self.redraw(),
                 .Resized(width, height)

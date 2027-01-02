@@ -4,6 +4,7 @@ use screen.style
 use std.layout
 use std.numbers
 use std.strings
+use widgets.block
 use widgets.scroll
 
 // Text in an area, wrapped between words, aligned and scrolled.
@@ -14,9 +15,6 @@ Style := style.Style
 wide := frame.width
 
 pub Align := Start | Center | End
-
-// A piece of a line with its look.
-pub Span := (text: str, style: Style = Style())
 
 pub Text := (
     text: str
@@ -31,11 +29,16 @@ pub Text := (
     pub draw := (&self, frame: &mut Frame, area: &Rect) -> int {
         self.put(frame, area, &self.lines(area.width), self.top)
     }
-    // The same from where `scroll` is, which it keeps inside the lines. `top` does not count here.
+    // The same from where `scroll` is, which it keeps inside the lines, with a bar where not all of
+    // them are seen. `top` does not count here.
     pub scroll := (&self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) -> int {
-        lines := self.lines(area.width)
+        mut lines := self.lines(area.width)
+        // The bar takes two columns from them.
+        if lines.len() > area.height { lines = self.lines(area.width - 2) }
         scroll.reveal(lines.len(), area)
-        self.put(frame, area, &lines, scroll.top)
+        mut room := block.scrollbar(frame, area, scroll.top, lines.len())
+        if room.width < area.width { room.width -= 1 }
+        self.put(frame, &room, &lines, scroll.top)
     }
     put := (&self, frame: &mut Frame, area: &Rect, lines: &List(str), top: int) -> int {
         from := numbers.clamp(top, 0, lines.len())
@@ -51,16 +54,7 @@ pub Text := (
     pub lines := (&self, width: int) -> List(str) {
         // A tab would count as one cell here and as several in a terminal.
         plain := self.text.replace("\r\n", "\n").replace("\t", "    ")
-        layout.wrap(&plain, { self.wrap => width, 0 })
-    }
-}
-
-// Writes pieces behind each other in one row of `area`.
-pub spans := (frame: &mut Frame, area: &Rect, row: int, all: &List(Span)) {
-    if row < 0 or row >= area.height { return }
-    mut used := 0
-    for one in all {
-        used += frame.write(area.x + used, area.y + row, &one.text, one.style, area.width - used)
+        layout.wrap(&plain, { self.wrap => numbers.max(width, 1), 0 })
     }
 }
 
@@ -79,11 +73,5 @@ test "a text scrolls no further than its end" {
     mut one := Frame.new(5, 2)
     mut at := scroll.Scroll(top = 9)
     Text("a\nb\nc\nd").scroll(&mut one, &one.area(), &mut at) == 4
-    one.str() == "c\nd" and at.top == 2
-}
-test "pieces follow each other and stop at the edge" {
-    mut one := Frame.new(5, 2)
-    spans(&mut one, &one.area(), 1, &[Span("ab"), Span("cdefg", Style(bold = True))])
-    one.str() == "\nabcde"
-    one.cell(2, 1).style.bold
+    one.str() == "c\nd   ┃" and at.top == 2
 }

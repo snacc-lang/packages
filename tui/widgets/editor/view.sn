@@ -1,0 +1,78 @@
+use screen.frame
+use screen.rect
+use screen.rows
+use screen.style
+use std.lists
+use std.numbers
+use std.terminal.editing
+
+// One row of an editor: a part of a line, drawn from some cell on.
+
+Rect := rect.Rect
+Style := style.Style
+
+// A line of the text, and which of its rows.
+pub Spot := (line: int, row: int) {
+    pub < := (&self, other: &Self) -> bool {
+        self.line < other.line or (self.line == other.line and self.row < other.row)
+    }
+}
+// The bytes of a line from one place to another, and how they look.
+pub Mark := (from: int, to: int, style: Style)
+
+pub Row := (text: &str, from: int, to: int, room: Rect, left: int) {
+    // The text in pieces, as the marks say.
+    pub draw := (&self, frame: &mut frame.Frame, marks: &List(Mark)) {
+        text := self.text
+        (from, skipped) := rows.reach(text, self.from, self.to, self.left)
+        mut used := 0
+        mut at := from
+        // Half of a wide character that stands over the left edge.
+        if skipped < self.left and from < self.to {
+            at = editing.behind(text, from)
+            used = rows.cells(&text.slice(from, at)) - (self.left - skipped)
+        }
+        for one in marks {
+            a := rows.settled(text, numbers.clamp(one.from, at, numbers.max(self.to, at)))
+            b := rows.settled(text, numbers.clamp(one.to, at, numbers.max(self.to, at)))
+            a >= b => continue
+            used += self.put(frame, used, at, a, Style())
+            used += self.put(frame, used, a, b, one.style)
+            at = b
+        }
+        _ = self.put(frame, used, at, self.to, Style())
+    }
+    put := (&self, frame: &mut frame.Frame, x: int, a: int, b: int, style: Style) -> int {
+        room := &self.room
+        a >= b or x >= room.width => 0
+        frame.write(room.x + x, room.y, &rows.shown(&self.text.slice(a, b)), style, room.width - x)
+    }
+    // Shows that the bytes from `a` to `b` are selected. The end of a line has a cell, which is
+    // the place one behind the last byte.
+    pub shade := (&self, frame: &mut frame.Frame, a: int, b: int) {
+        (first, last) := (numbers.max(a, self.from), numbers.min(b, self.to))
+        a >= b or first > self.to or b <= self.from => return
+        more := { b > self.to => 1, 0 }
+        begins := numbers.clamp(self.cell(first), 0, self.room.width)
+        ends := numbers.clamp(self.cell(last) + more, begins, self.room.width)
+        look := frame.theme.chosen
+        frame.paint(&Rect(self.room.x + begins, self.room.y, ends - begins, 1), &look)
+    }
+    // How far from the left edge a place is.
+    pub cell := (&self, at: int) -> int {
+        rows.cells(&self.text.slice(self.from, numbers.clamp(at, self.from, self.to))) - self.left
+    }
+}
+
+pub no_marks := (_line: int, _text: &str) -> List(Mark) { [] }
+
+test "a row begins at any cell, also inside of a wide one" {
+    mut one := frame.Frame.new(4, 1)
+    bold := Style(bold = True)
+    row := Row(&"a語bcd", 0, 7, one.area(), 2)
+    row.draw(&mut one, &[Mark(4, 5, bold)])
+    one.str() == " bcd" and one.cell(1, 0).style == bold and one.cell(2, 0).style == Style()
+    row.shade(&mut one, 5, 8)
+    one.cell(2, 0).style.reverse and not one.cell(1, 0).style.reverse
+    row.cell(4) == 1
+}

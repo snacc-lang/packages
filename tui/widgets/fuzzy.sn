@@ -1,0 +1,162 @@
+use std.lists
+use std.numbers
+use std.strings
+
+// How well a text fits what somebody typed, who leaves letters out.
+
+// The higher the `score`, the better it fits. `places` are the bytes that were found.
+pub Match := (score: int, places: List((from: int, to: int)))
+
+// Each word of `wanted` has to be in the text with its letters in this order, where others can be
+// in between. Letters at the beginning of a word and behind each other count more. Without a
+// capital letter in a word, case does not matter. None when it does not fit.
+pub fuzzy := (wanted: &str, text: &str) -> Option(Match) {
+    mut score := 0
+    mut found := List.repeat(False, text.len())
+    for word in wanted.words() { score += one_word(&word, text, &mut found)? }
+    mut places: List((from: int, to: int)) = []
+    mut at := 0
+    while at < text.len() {
+        if not found[at] {
+            at += 1
+            continue
+        }
+        from := at
+        while at < text.len() and found[at] { at += 1 }
+        places.push((from, at))
+    }
+    Some(Match(score, places))
+}
+
+letter := 16
+// More for the beginning of a word, for a capital behind a small letter, and for one right behind
+// the last.
+start := 8
+hump := 6
+next := 8
+// Less for a gap, besides one for each letter of it.
+gap := 3
+// The best way through a text takes this many steps at most. In a longer one the first way counts.
+most := 1024 * 1024
+never := -0x4000_0000
+
+one_word := (wanted: &str, text: &str, found: &mut List(bool)) -> Option(int) {
+    exact := wanted.bytes().any((c) { c >= 'A' and c <= 'Z' })
+    same := (a: u8, b: u8) -> bool { { exact => a == b, low(a) == low(b) } }
+    // Most of a long list does not have the letters, and is told fast.
+    mut from := -1
+    mut end := 0
+    mut at := 0
+    for i in 0..text.len() {
+        if at < wanted.len() and same(text[i], wanted[at]) {
+            if at == 0 { from = i }
+            at += 1
+            end = i + 1
+        }
+    }
+    at < wanted.len() => None
+    if text.len() * wanted.len() > most {
+        // From its end back it is as short as it can be.
+        mut i := end - 1
+        mut score := 0
+        for n in (0..wanted.len()).rev() {
+            while not same(text[i], wanted[n]) { i -= 1 }
+            found[i] = True
+            score += letter + bonus(text, i)
+            i -= 1
+        }
+        return Some(score)
+    }
+    for i in end..text.len() { if same(text[i], wanted[wanted.len() - 1]) { end = i + 1 } }
+    Some(best(wanted, text, from, end, same, found))
+}
+// The best way through the text between two places, which is marked in `found`, and its score.
+best := (
+    wanted: &str
+    text: &str
+    from: int
+    to: int
+    same: (u8, u8) -> bool
+    found: &mut List(bool)
+) -> int {
+    width := to - from
+    // For each letter and place the score of the best way that ends there, and the place before.
+    mut scores := List.repeat(never, width * wanted.len())
+    mut before := List.repeat(-1, width * wanted.len())
+    for i in 0..wanted.len() {
+        // The best way for the letters before that ends further back than the last place.
+        mut far := never
+        mut far_at := -1
+        for j in i..width {
+            if i > 0 and j > 1 {
+                far -= 1
+                other := scores[(i - 1) * width + j - 2] - gap - 1
+                if other > far {
+                    far = other
+                    far_at = j - 2
+                }
+            }
+            not same(text[from + j], wanted[i]) => continue
+            worth := bonus(text, from + j)
+            here := i * width + j
+            if i == 0 {
+                scores[here] = letter + 2 * worth
+                continue
+            }
+            near := { j > 0 => scores[(i - 1) * width + j - 1] + numbers.max(worth, next), never }
+            if near >= far + worth {
+                scores[here] = numbers.max(near + letter, never)
+                before[here] = j - 1
+            } else {
+                scores[here] = numbers.max(far + worth + letter, never)
+                before[here] = far_at
+            }
+        }
+    }
+    last := (wanted.len() - 1) * width
+    mut at := 0
+    for j in 0..width { if scores[last + j] > scores[last + at] { at = j } }
+    score := scores[last + at]
+    for i in (0..wanted.len()).rev() {
+        found[from + at] = True
+        at = before[i * width + at]
+    }
+    score
+}
+bonus := (text: &str, at: int) -> int {
+    at == 0 => start
+    (last, c) := (text[at - 1], text[at])
+    not is_word(last) => start
+    c >= 'A' and c <= 'Z' and not (last >= 'A' and last <= 'Z') => hump
+    0
+}
+is_word := (c: u8) -> bool { c.is_letter() or c.is_digit() or c >= 0x80 }
+low := (c: u8) -> u8 { { c >= 'A' and c <= 'Z' => c + 32, c } }
+
+places := (wanted: str, text: str) -> Option(List(str)) {
+    fuzzy(&wanted, &text).map((it) { it.places.map((one) { text.slice(one.from, one.to) }) })
+}
+test "letters in their order, the best ones" {
+    places("fb", "foo bar") == Some(["f", "b"])
+    places("bar", "b a r bar") == Some(["bar"])
+    places("sf", "screen/frame.sn") == Some(["s", "f"])
+    fuzzy(&"sf", &"screen/frame.sn").expect("it fits").places == [(0, 1), (7, 8)]
+    places("fs", "MyFileSystem") == Some(["F", "S"])
+    places("ba", "foo") == None and places("", "foo") == Some([])
+    places("x", "") == None
+    // Words by themselves, in any order.
+    places("bar foo", "foo bar") == Some(["foo", "bar"])
+    places("é語", "caf\xC3\xA9 語") == Some(["é", "語"])
+    // A capital letter asks for one.
+    places("F", "foo") == None and places("f", "Foo") == Some(["F"])
+}
+test "what fits better has the higher score" {
+    score := (wanted: str, text: str) -> int { fuzzy(&wanted, &text).expect("it fits").score }
+    score("open", "Open file") > score("open", "oh, a pen")
+    score("of", "open file") > score("of", "sofa")
+    score("main", "main.sn") > score("main", "m a i n")
+}
+test "a text of any length is gone through" {
+    long := "{"ab".repeat(600_000)}c"
+    (places("bc", long), places("abc", long)) == (Some(["bc"]), Some(["abc"]))
+}

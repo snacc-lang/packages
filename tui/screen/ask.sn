@@ -1,0 +1,151 @@
+use screen.style
+use screen.theme
+use std.io
+use std.strings
+use std.terminal
+use std.time
+
+// What the terminal says of itself, asked before the first frame.
+
+Color := style.Color
+
+// The colors, and the keys that somebody typed while the answers were on their way.
+pub(screen) Answer := (colors: Option(theme.Colors), typed: List(terminal.Press))
+
+// The text, what is behind it, the six colors of the palette, and last the kind of terminal. Each
+// one answers the last, so what has not come by then is not known here.
+question := "\x1B]10;?\x1B\\\x1B]11;?\x1B\\\x1B]4;1;?;2;?;3;?;4;?;5;?;6;?\x1B\\\x1B[c"
+// A connection around the world answers within this. An answer that came later would be typed text.
+patience := time.second
+
+// Nobody else may have the terminal yet.
+pub(screen) ask(C: time.Clock) := (
+    input: &io.Input
+    output: &io.Output
+    clock: &C
+) -> Result(Answer, io.Error) {
+    mut own := terminal.raw(input, output)?
+    output.write(&question.bytes())?
+    end := clock.steady() + patience
+    mut heard := ""
+    while read(&heard) is None {
+        left := end - clock.steady()
+        left <= 0 => break
+        own.next(Some(left))? is {
+            Some(terminal.Bytes(more)) => heard = "{heard}{str.from(&more)}"
+            _ => ()
+        }
+    }
+    Ok(read(&heard).or(Answer(None, typed(&heard))))
+}
+// None while the last answer is not there.
+read := (heard: &str) -> Option(Answer) {
+    from := heard.find("\x1B[?")?
+    end := heard.find("c", from)?
+    mut rest := heard.slice(0, from)
+    mut own := heard.slice(end + 1, heard.len())
+    mut known: List((int, Color)) = []
+    while rest.find("\x1B]") is Some(at) {
+        Some((stop, behind)) := ended(&rest, at) else => break
+        said := rest.view(at + 2, stop)
+        if color(&said) is Some(one) { known.push(one) }
+        next := "{rest.view(0, at)}{rest.view(behind, rest.len())}"
+        rest = next
+    }
+    own = "{rest}{own}"
+    get := (number: int) -> Option(Color) {
+        for (n, one) in &known { n == number => return Some(one) }
+        None
+    }
+    colors := {
+        (get(-11), get(-10)) is (Some(back), Some(text)) => {
+            usual := theme.Colors(back, text)
+            Some(theme.Colors(
+                back
+                text
+                red = get(1).or(usual.red)
+                green = get(2).or(usual.green)
+                yellow = get(3).or(usual.yellow)
+                blue = get(4).or(usual.blue)
+                magenta = get(5).or(usual.magenta)
+                cyan = get(6).or(usual.cyan)
+            ))
+        }
+        None
+    }
+    Some(Answer(colors, typed(&own)))
+}
+// Where an answer ends that begins at a place, and what comes behind it.
+ended := (text: &str, from: int) -> Option((int, int)) {
+    short := text.find("\x07", from)
+    long := text.find("\x1B\\", from)
+    (short, long) is {
+        (Some(a), Some(b)) => Some({ a < b => (a, a + 1), (b, b + 2) })
+        (Some(a), None) => Some((a, a + 1))
+        (None, Some(b)) => Some((b, b + 2))
+        (None, None) => None
+    }
+}
+// `4;1;rgb:ffff/0000/0000`, and `10;..` and `11;..` as -10 and -11.
+color := (said: &str) -> Option((int, Color)) {
+    (front, value) := said.cut_last(";")?
+    number := {
+        front.strip_prefix("4;") is Some(n) => int.parse(n)?
+        -int.parse(front)?
+    }
+    parts := value.strip_prefix("rgb:")?.split("/")
+    parts.len() != 3 => None
+    Some((number, .Rgb(level(parts[0])?, level(parts[1])?, level(parts[2])?)))
+}
+// One to four digits, of which the largest is all of it.
+level := (digits: &str) -> Option(u8) {
+    digits.len() == 0 or digits.len() > 4 => None
+    mut value := 0
+    mut most := 0
+    for c in digits.bytes() {
+        value = value * 16 + c.digit(16)?
+        most = most * 16 + 15
+    }
+    Some(u8(value * 255 / most))
+}
+// The plain keys among what was typed early. Arrows and the like are passed over.
+typed := (text: &str) -> List(terminal.Press) {
+    mut out: List(terminal.Press) = []
+    mut skip := False
+    for one in text.chars() {
+        c := one[0]
+        if skip {
+            // A sequence ends with a letter, but for the one right behind the escape.
+            if c >= '@' and c != '[' and c != 'O' { skip = False }
+            continue
+        }
+        c is {
+            0x1B => skip = True
+            '\r' | '\n' => out.push(terminal.Press(terminal.Enter))
+            '\t' => out.push(terminal.Press(terminal.Tab))
+            0x7F | 0x08 => out.push(terminal.Press(terminal.Backspace))
+            1..=26 => {
+                out.push(terminal.Press(terminal.Char(str.from(&[c + 0x60])), ctrl = True))
+            }
+            _ => if c >= ' ' and one.is_utf8() { out.push(terminal.Press(terminal.Char(one))) }
+        }
+    }
+    out
+}
+
+test "what terminals answer" {
+    xterm :=
+        "\x1B]10;rgb:cdcd/d6d6/f4f4\x1B\\\x1B]11;rgb:1e1e/1e1e/2e2e\x1B\\\x1B]4;4;rgb:89/b4/fa\x07\x1B[?62;22c"
+    read(&xterm).map((it) { it.colors }) == Some(
+        Some(theme.Colors(.Rgb(30, 30, 46), .Rgb(205, 214, 244), blue = .Rgb(137, 180, 250)))
+    )
+    // Only what kind it is, with keys in between.
+    read(&"qa\x1B[?1;2c\x1B[A\r") == Some(Answer(None, [
+        terminal.Press(terminal.Char("q"))
+        terminal.Press(terminal.Char("a"))
+        terminal.Press(terminal.Enter)
+    ]))
+    read(&"\x1B]11;rgb:1e1e/1e1e/2e2e") == None
+    level("f") == Some(255) and level("0800") == Some(7) and level("x") == None
+    color("11;rgb:0/0") == None
+}

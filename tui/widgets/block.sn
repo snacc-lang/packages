@@ -1,79 +1,109 @@
 use screen.frame
+use screen.line
 use screen.rect
 use screen.style
 use std.lists
 use std.numbers
+use widgets.scroll
 
-// A box with a border and a title, and the bar that says how far something is scrolled.
+// Room with a title, set off by a border, a line or nothing.
 
 Frame := frame.Frame
 Rect := rect.Rect
 Style := style.Style
 wide := frame.width
 
-pub Border := Rounded | Plain | Thick | Double
+// `Top` is one line that the title stands in, and `Bare` the title alone.
+pub Border := Rounded | Plain | Thick | Double | Top | Bare
 
 pub Block := (
     title: str = ""
+    // What stands at the other end of the title, such as a number.
+    note: str = ""
     border: Border = .Rounded
-    // Of the lines, and of the title.
-    style: Style = Style()
-    heading: Style = Style(bold = True)
+    // Whether the keys go to what is inside.
+    focused: bool = False
+    // Whether it lies above the rest: what is below it is covered.
+    raised: bool = False
     // Blank columns between the border and what is inside.
     pad: int = 1
 ) {
-    // Draws the box, and gives the room inside of it.
+    // Draws it, and gives the room inside.
     pub draw := (&self, frame: &mut Frame, area: &Rect) -> Rect {
+        under := { self.raised => frame.theme.raised, Style() }
+        if self.raised { frame.fill(area, under) }
+        line := under.under(&{ self.focused => frame.theme.accent, frame.theme.faint })
+        self.border is Bare => {
+            self.head(frame, &area.row(0).inner(self.pad, 0), under, False)
+            taken := { self.title == "" and self.note == "" => 0, 1 }
+            Rect(area.x, area.y + taken, area.width, numbers.max(area.height - taken, 0)).inner(
+                self.pad
+                0
+            )
+        }
+        self.border is Top => {
+            frame.fill(&area.row(0), line, { frame.ascii => "-", "─" })
+            self.head(frame, &area.row(0).inner(self.pad, 0), under, True)
+            Rect(area.x, area.y + 1, area.width, numbers.max(area.height - 1, 0)).inner(self.pad, 0)
+        }
         area.width < 2 or area.height < 2 => area.inner(area.width, area.height)
         signs := self.signs(frame.ascii)
         (right, bottom) := (area.right() - 1, area.bottom() - 1)
         (across, down) := (area.width - 2, area.height - 2)
         for (i, y) in [area.y, bottom].enumerate() {
-            _ = frame.write(area.x, y, &signs[2 * i], self.style)
-            frame.fill(&Rect(area.x + 1, y, across, 1), self.style, signs[4].copy())
-            _ = frame.write(right, y, &signs[2 * i + 1], self.style)
+            _ = frame.write(area.x, y, &signs[2 * i], line)
+            frame.fill(&Rect(area.x + 1, y, across, 1), line, signs[4].copy())
+            _ = frame.write(right, y, &signs[2 * i + 1], line)
         }
         for x in [area.x, right] {
-            frame.fill(&Rect(x, area.y + 1, 1, down), self.style, signs[5].copy())
+            frame.fill(&Rect(x, area.y + 1, 1, down), line, signs[5].copy())
         }
-        room := area.width - 4
-        if self.title != "" and room > 0 {
-            used := numbers.min(wide(&self.title), room)
-            _ = frame.write(area.x + 1, area.y, " ", self.style)
-            _ = frame.write(area.x + 2, area.y, &self.title, self.heading, used)
-            _ = frame.write(area.x + 2 + used, area.y, " ", self.style)
-        }
+        self.head(frame, &area.row(0).inner(1, 0), under, True)
         area.inner(1, 1).inner(self.pad, 0)
+    }
+    // The title and the note. In a line they have a blank on both sides.
+    head := (&self, frame: &mut Frame, room: &Rect, under: Style, in_line: bool) {
+        look := {
+            self.focused => frame.theme.accent.under(&Style(bold = True))
+            frame.theme.strong
+        }
+        put := (to: &mut Frame, text: &str, x: int, most: int, style: Style) {
+            text == "" or most < 1 => return
+            used := numbers.min(wide(text), most)
+            if in_line { to.fill(&Rect(x - 1, room.y, used + 2, 1), under) }
+            line.Line.from(text.copy(), under.under(&style)).draw(to, &Rect(x, room.y, used, 1))
+        }
+        side := { in_line => 1, 0 }
+        space := room.width - 2 * side
+        put(frame, &self.title, room.x + side, space, look)
+        // It is left out where the title needs the room.
+        note := wide(&self.note)
+        if wide(&self.title) + 3 + note <= space {
+            put(frame, &self.note, room.right() - side - note, note, frame.theme.muted)
+        }
     }
     // The four corners, the line across and the line down.
     signs := (&self, ascii: bool) -> List(str) {
         ascii => ["+", "+", "+", "+", "-", "|"]
         &self.border is {
-            Rounded => ["╭", "╮", "╰", "╯", "─", "│"]
-            Plain => ["┌", "┐", "└", "┘", "─", "│"]
             Thick => ["┏", "┓", "┗", "┛", "━", "┃"]
             Double => ["╔", "╗", "╚", "╝", "═", "║"]
+            Plain => ["┌", "┐", "└", "┘", "─", "│"]
+            _ => ["╭", "╮", "╰", "╯", "─", "│"]
         }
     }
 }
 
-// A bar of one column at the right of `area`, which shows that `shown` of `total` rows are seen,
-// the first of them `top`. Nothing is drawn when all are.
-pub scrollbar := (
-    frame: &mut Frame
-    area: &Rect
-    top: int
-    total: int
-    style: Style = Style(dim = True)
-) {
-    rows := area.height
-    if rows <= 0 or area.width <= 0 or total <= rows { return }
-    size := numbers.max(rows * rows / total, 1)
-    at := numbers.clamp(top, 0, total - rows) * (rows - size) / (total - rows)
+// A bar in the last column of `area`, which shows that its rows are some of `total`, the first of
+// them `top`. Gives the room beside it, and all of it when no bar is needed.
+pub scrollbar := (frame: &mut Frame, area: &Rect, top: int, total: int) -> Rect {
+    (at, size) := scroll.thumb(top, total, area.height)
+    size == 0 or area.width < 2 => area.copy()
     sign := { frame.ascii => "#", "┃" }
     for i in 0..size {
-        _ = frame.write(area.x + area.width - 1, area.y + at + i, sign, style)
+        _ = frame.write(area.right() - 1, area.y + at + i, sign, frame.theme.faint)
     }
+    Rect(area.x, area.y, area.width - 1, area.height)
 }
 
 test "a box with a title, and one without room for it" {
@@ -82,24 +112,46 @@ test "a box with a title, and one without room for it" {
     one.str() == "╭ ab ────╮\n│        │\n╰────────╯"
     mut small := Frame.new(6, 2, ascii = True)
     _ = Block("long", pad = 0).draw(&mut small, &small.area())
-    small.str() == "+ lo +\n+----+"
+    small.str() == "+ l> +\n+----+"
     // Too small for a box.
     mut none := Frame.new(1, 1)
     _ = Block().draw(&mut none, &none.area())
     none.str() == ""
 }
+test "a note, and borders that are none" {
+    mut one := Frame.new(14, 3)
+    Block("ab", "12", .Top).draw(&mut one, &one.area()) == Rect(1, 1, 12, 2)
+    one.str() == "─ ab ──── 12 ─\n\n"
+    mut bare := Frame.new(14, 3)
+    Block("ab", "12", .Bare, pad = 0).draw(&mut bare, &bare.area()) == Rect(0, 1, 14, 2)
+    bare.str() == "ab          12\n\n"
+    Block(border = .Bare, pad = 0).draw(&mut bare, &bare.area()) == bare.area()
+    for width in 0..8 {
+        for border in [Border.Top, .Bare, .Rounded] {
+            mut few := Frame.new(width, 2)
+            _ = Block("語語", "12", border).draw(&mut few, &few.area())
+        }
+    }
+}
+test "what is raised covers what was there" {
+    mut one := Frame.new(6, 3)
+    one.fill(&one.area(), sign = "x")
+    one.theme.raised = Style(bg = style.blue)
+    _ = Block(raised = True).draw(&mut one, &Rect(1, 0, 4, 3))
+    one.str() == "x╭──╮x\nx│  │x\nx╰──╯x"
+    one.cell(1, 0).style.bg == style.blue and one.cell(0, 0).style.bg == .Default
+}
 test "where a scrollbar stands" {
     at := (top: int) -> str {
-        mut one := Frame.new(1, 4)
-        scrollbar(&mut one, &one.area(), top, 16)
+        mut one := Frame.new(2, 4)
+        _ = scrollbar(&mut one, &one.area(), top, 16)
         one.str()
     }
-    at(0) == "┃\n\n\n"
-    at(12) == "\n\n\n┃"
-    mut all := Frame.new(1, 4)
-    scrollbar(&mut all, &all.area(), 0, 4)
-    all.str() == "\n\n\n"
-    // An area without a column has no last one.
-    scrollbar(&mut all, &Rect(1, 0, 0, 4), 0, 9)
+    at(0) == " ┃\n\n\n"
+    at(12) == "\n\n\n ┃"
+    mut all := Frame.new(2, 4)
+    scrollbar(&mut all, &all.area(), 0, 4) == all.area()
+    // One column is for what is scrolled.
+    scrollbar(&mut all, &Rect(1, 0, 1, 4), 0, 9).width == 1
     all.str() == "\n\n\n"
 }

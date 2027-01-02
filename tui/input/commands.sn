@@ -1,0 +1,169 @@
+use screen.frame
+use screen.line
+use screen.rect
+use std.lists
+use std.numbers
+use std.strings
+use std.terminal
+use widgets.scroll
+
+// What a program can do now, and by which keys. The same list answers a key, fills the line of
+// keys at the bottom and the page of help, and can be searched.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Press := terminal.Press
+wide := frame.width
+
+// A character as a key, alone or with Ctrl or Alt held.
+pub letter := (text: str) -> Press { Press(terminal.Char(text)) }
+pub ctrl := (text: str) -> Press { Press(terminal.Char(text), ctrl = True) }
+pub alt := (text: str) -> Press { Press(terminal.Char(text), alt = True) }
+
+// `act` is what the program gets back, such as a variant of its own. One that is not `on` answers
+// no key and is not shown. One that is `quiet` is left out of the line of keys, and in the help.
+pub Command(T) := (
+    act: T
+    name: str
+    keys: List(Press) = []
+    group: str = ""
+    on: bool = True
+    quiet: bool = False
+)
+pub Commands(T) := (all: List(Command(T))) {
+    // What a key does now, where it does something.
+    pub find := (&self, press: &Press) -> Option(T) {
+        for one in &self.all {
+            one.on and one.keys.any((key) { key == press }) => return Some(one.act.copy())
+        }
+        None
+    }
+    // The keys and what they do, in the first row of `area`, as many as have room.
+    pub draw := (&self, frame: &mut Frame, area: &Rect) {
+        area.height <= 0 => return
+        mut used := 0
+        for one in &self.all {
+            not one.on or one.quiet or one.keys.len() == 0 => continue
+            key := label(&one.keys[0], frame.ascii)
+            between := { used == 0 => 0, 3 }
+            needed := between + wide(&key) + 1 + wide(&one.name)
+            used + needed > area.width => return
+            (strong, muted) := (frame.theme.strong, frame.theme.muted)
+            at := area.x + used + between
+            _ = frame.write(at, area.y, &key, strong)
+            _ = frame.write(at + wide(&key) + 1, area.y, &one.name, muted)
+            used += needed
+        }
+    }
+    // All keys by their groups, in as many columns as have room.
+    pub help := (&self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) {
+        groups := self.groups(frame)
+        across := numbers.clamp(area.width / 30, 1, numbers.max(groups.len(), 1))
+        // The next group goes into the column that is shortest.
+        mut columns: List(List(line.Line)) = List.generate(across, (_) -> List(line.Line) { [] })
+        for group in &groups {
+            mut best := 0
+            for i in 1..across { if columns[i].len() < columns[best].len() { best = i } }
+            if columns[best].len() > 0 { columns[best].push(line.Line([])) }
+            columns[best].extend(group)
+        }
+        height := columns.map((one) { one.len() }).max().or(0)
+        scroll.reveal(height, area)
+        mut whole := Frame.new(area.width, height, frame.ascii)
+        for (i, room) in whole.area().columns(&List.repeat(.Fill(1), across), 2).enumerate() {
+            for (y, one) in columns[i].enumerate() { one.draw(&mut whole, &room.row(y)) }
+        }
+        frame.paste(&whole, area, scroll.top)
+    }
+    // The lines of each group, its name first.
+    groups := (&self, frame: &Frame) -> List(List(line.Line)) {
+        mut names: List(str) = []
+        for one in &self.all {
+            if one.on and one.keys.len() > 0 and not names.has(&one.group) {
+                names.push(one.group.copy())
+            }
+        }
+        keyed := (one: &Command(T)) -> str {
+            one.keys.map((key) { label(key, frame.ascii) }).join(" ")
+        }
+        room := self.all.filter((one) { one.on }).map((one) { wide(&keyed(one)) }).max().or(0)
+        names.map((name) {
+            mut out: List(line.Line) = []
+            if name != "" { out.push(line.Line.from(name, frame.theme.strong)) }
+            for one in &self.all {
+                not one.on or one.keys.len() == 0 or one.group != name => continue
+                key := keyed(one)
+                gap := " ".repeat(room - wide(&key) + 2)
+                out.push(line.Line([
+                    line.Span(key, frame.theme.accent)
+                    line.Span(gap)
+                    line.Span(one.name, frame.theme.muted)
+                ]))
+            }
+            out
+        })
+    }
+}
+// A key as people know it: `↵`, `^p`, `F5`, and in words with `ascii`.
+pub label := (press: &Press, ascii: bool = False) -> str {
+    sign := (pretty: str, word: str) -> str { { ascii => word, pretty } }
+    name := &press.key is {
+        terminal.Char(" ") => "space"
+        terminal.Char(it) => it
+        terminal.Enter => sign("↵", "enter")
+        terminal.Tab => "tab"
+        terminal.Backspace => sign("⌫", "backspace")
+        terminal.Escape => "esc"
+        terminal.Up => sign("↑", "up")
+        terminal.Down => sign("↓", "down")
+        terminal.Left => sign("←", "left")
+        terminal.Right => sign("→", "right")
+        terminal.Home => "home"
+        terminal.End => "end"
+        terminal.PageUp => "pgup"
+        terminal.PageDown => "pgdn"
+        terminal.Insert => "ins"
+        terminal.Delete => "del"
+        terminal.Function(n) => "F{n}"
+        terminal.Paste(_) => "paste"
+    }
+    held := "{ press.ctrl => "^", "" }{ press.alt => "alt-", "" }"
+    "{held}{ press.shift => sign("⇧", "shift-"), "" }{name}"
+}
+
+Act := Open | Quit | Save
+test "one list answers keys, and says which there are" {
+    commands := Commands([
+        Command(Act.Open, "open", [Press(terminal.Enter), letter("o")])
+        Command(Act.Save, "save", [ctrl("s")], group = "file", on = False)
+        Command(Act.Quit, "quit", [letter("q")], group = "program")
+    ])
+    commands.find(&letter("o")) == Some(Open) and commands.find(&letter("x")) == None
+    commands.find(&ctrl("s")) == None
+    mut one := Frame.new(20, 1)
+    commands.draw(&mut one, &one.area())
+    one.str() == "↵ open   q quit"
+    one.cell(0, 0).style.bold and one.cell(2, 0).style.dim
+    // Those without room are left out.
+    mut small := Frame.new(14, 1)
+    commands.draw(&mut small, &small.area())
+    small.str() == "↵ open"
+    mut at := scroll.Scroll()
+    mut help := Frame.new(20, 4)
+    commands.help(&mut help, &help.area(), &mut at)
+    help.str() == "↵ o  open\n\nprogram\nq    quit"
+    mut large := Frame.new(62, 2, ascii = True)
+    commands.help(&mut large, &large.area(), &mut at)
+    large.str()
+        == "enter o  open                   program\n                                q        quit"
+}
+test "the name of a key" {
+    for (press, name) in [
+        (ctrl("p"), "^p")
+        (alt("x"), "alt-x")
+        (letter(" "), "space")
+        (Press(terminal.Tab, shift = True), "⇧tab")
+        (Press(terminal.Function(5)), "F5")
+    ] { label(&press) == name }
+    label(&Press(terminal.Tab, shift = True), ascii = True) == "shift-tab"
+}

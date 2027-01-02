@@ -1,0 +1,118 @@
+use screen.style
+use std.numbers
+
+// What each thing on a screen looks like, in one place. Widgets draw with the theme of their frame.
+
+Style := style.Style
+Color := style.Color
+
+// The colors of a terminal as its owner chose them, or those of a design.
+pub Colors := (
+    back: Color
+    text: Color
+    red: Color = .Rgb(205, 49, 49)
+    green: Color = .Rgb(13, 158, 98)
+    yellow: Color = .Rgb(196, 144, 16)
+    blue: Color = .Rgb(36, 114, 200)
+    magenta: Color = .Rgb(188, 63, 188)
+    cyan: Color = .Rgb(17, 140, 173)
+) {
+    // Whether the text is darker than what is behind it.
+    pub is_light := (&self) -> bool { brightness(&self.back) > brightness(&self.text) }
+}
+
+// A theme by itself uses only what each terminal has, dark or light: the colors of its palette,
+// dimmed text and the two sides swapped.
+pub Theme := (
+    // What is read first, and what only helps.
+    strong: Style = Style(bold = True)
+    muted: Style = Style(dim = True)
+    // Lines, guides, and what is not yet done.
+    faint: Style = Style(dim = True)
+    // What has the focus, and what can be followed or pressed.
+    accent: Style = Style(fg = style.blue)
+    // The selected row where the keys go, and where they do not.
+    chosen: Style = Style(fg = style.blue, reverse = True)
+    idle: Style = Style(bold = True)
+    // Behind what lies above the rest, such as a menu or a dialog.
+    raised: Style = Style()
+    good: Style = Style(fg = style.green)
+    warning: Style = Style(fg = style.yellow)
+    wrong: Style = Style(fg = style.red)
+    // What a search found.
+    found: Style = Style(fg = style.yellow, bold = True)
+    // Code within a text, and behind a block of it.
+    code: Style = Style(fg = style.cyan)
+    block: Style = Style()
+) {
+    // Shades between the real colors, so that it fits whatever they are.
+    pub from := (colors: &Colors) -> Theme {
+        back := &colors.back
+        toward := (color: &Color, share: int) -> Color { back.mixed(color, share) }
+        Theme(
+            muted = Style(fg = toward(&colors.text, 58))
+            faint = Style(fg = toward(&colors.text, 26))
+            accent = Style(fg = colors.blue)
+            chosen = Style(bg = toward(&colors.blue, 28), bold = True)
+            idle = Style(bg = toward(&colors.text, 10))
+            raised = Style(bg = toward(&colors.text, 5))
+            good = Style(fg = colors.green)
+            warning = Style(fg = colors.yellow)
+            wrong = Style(fg = colors.red)
+            found = Style(fg = colors.yellow, bold = True)
+            code = Style(fg = colors.cyan)
+            block = Style(bg = toward(&colors.text, 7))
+        )
+    }
+    // Without any color, for which bold, underline and reverse have to do.
+    pub plain := () -> Theme {
+        Theme(
+            accent = Style(bold = True)
+            chosen = Style(reverse = True)
+            good = Style()
+            warning = Style(bold = True)
+            wrong = Style(bold = True)
+            found = Style(bold = True, underline = True)
+            code = Style(bold = True)
+        )
+    }
+    // The styles of things beside each other that have to be told apart, such as the lines of a
+    // chart. They begin again after the sixth.
+    pub series := (&self, i: int) -> Style {
+        all := [
+            &self.accent
+            &self.warning
+            &self.good
+            &self.wrong
+            &self.code
+            &self.muted
+        ]
+        all[((i % all.len()) + all.len()) % all.len()]
+    }
+}
+// How bright a color looks, from 0 to 1000. One that nobody knows is dark.
+brightness := (color: &Color) -> int {
+    (r, g, b) := color.rgb().or((0, 0, 0))
+    (r * 299 + g * 587 + b * 114) / 255
+}
+
+test "a theme from the colors of a terminal" {
+    dark := Colors(.Rgb(0, 0, 0), .Rgb(200, 200, 200))
+    light := Colors(.Rgb(255, 255, 255), .Rgb(0, 0, 0))
+    not dark.is_light() and light.is_light()
+    Theme.from(&dark).muted.fg == .Rgb(116, 116, 116)
+    // Each shade can be told from what is behind it, on both.
+    for colors in [dark, light] {
+        made := Theme.from(&colors)
+        for one in [&made.muted.fg, &made.accent.fg, &made.good.fg, &made.wrong.fg] {
+            numbers.abs(brightness(one) - brightness(&colors.back)) > 300
+        }
+    }
+    Theme().series(7) == Theme().series(1) and Theme().series(-1) == Theme().muted
+}
+test "no color is needed" {
+    bare := Theme.plain()
+    for one in [bare.accent, bare.chosen, bare.idle, bare.wrong, bare.found, bare.code] {
+        one.fg == .Default and one.bg == .Default and one != Style()
+    }
+}

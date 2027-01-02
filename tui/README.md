@@ -1,6 +1,14 @@
 # tui
 
-Terminal interfaces for snacc: lists, inputs and live views.
+Terminal interfaces for snacc: lists, trees, tables, text, charts and a command line that explains itself.
+
+```text
+╭ ./src ─────────────╮╭ main.sn ─────────────────╮
+│  main.sn     14 B  ││ main := () { }           │
+│                    ││                          │
+╰────────────────────╯╰──────────────────────────╯
+ ↵ open   ⌫ back   q quit
+```
 
 `snacc package add https://github.com/snacc-lang/packages --dir tui` adds it.
 
@@ -35,14 +43,22 @@ Larger programs: [a todo list](examples/todo/main.sn), [a file browser](examples
 
 | | |
 |---|---|
-| `tui.open(&input, &output, &env, &clock, mouse = False)` | `Result(Screen, io.Error)`, which takes the whole screen. `io.Unsupported` without a terminal |
-| `frame()` | an empty `Frame` as large as the screen |
-| `show(frame)` | puts it on the screen |
-| `next(timeout = None)` | `Result(Option(Event), io.Error)`, `None` after that many nanoseconds |
+| `tui.open(&input, &output, &env, &clock, view, theme)` | `Result(Screen, io.Error)`, and `io.Unsupported` without a terminal |
+| `frame()`, `show(frame)` | an empty `Frame` as large as there is room, and what puts it on the screen |
+| `next(timeout = None)` | `Result(Option(Event), io.Error)`. `None` after that many nanoseconds, or when something in the picture moves: then draw again |
 | `every(period)`, `after(wait)`, `cancel(id)` | timers, by the number that the first two give |
+| `clip(text)` | puts a text into the clipboard, where the terminal allows it |
 | `redraw()` | writes all of the next frame, after something else wrote to the terminal |
 
-An `Event` is `Typed(press)`, a key or a paste as `std.terminal` has them, `Mouse(pointer)`, `Resized(width, height)` or `Timer(id)`. `Pointer`, `Button` and `Act` are those of `std.terminal`, and so is what ends the terminal. Ctrl-C is a key, so a program says itself how it ends.
+A `view` is `.Whole(mouse = False)`, or `.Below(rows)` for a program of some rows under the prompt, which stay there at its end. `print(line)` puts a line above those, such as what is done by now.
+
+An `Event` is `Typed(press)`, a key or a paste as `std.terminal` has them, `Mouse(pointer)`, `Resized(width, height)` or `Timer(id)`. Ctrl-C is a key, so a program says itself how it ends.
+
+## Colors
+
+`open` asks the terminal for its colors and makes a `Theme` of them, which fits a dark and a light one. It is `frame.theme`, and all widgets draw with it: `strong`, `muted`, `faint`, `accent`, `chosen`, `idle`, `raised`, `good`, `warning`, `wrong`, `found`, `code`, `block`, and `series(i)`. Your own is `tui.Theme(accent = ..)` or `tui.Theme.from(&tui.Colors(back, text, ..))`, given to `open`. With `NO_COLOR` bold, underline and reverse do the work, and without UTF-8 all signs are ASCII.
+
+A `Style` has `fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `strike` and `reverse`. A color is `tui.red` and its like, `.Index(n)` of 256 or `.Rgb(r, g, b)`. A terminal with fewer colors gets the nearest one.
 
 ## Drawing
 
@@ -50,111 +66,75 @@ An `Event` is `Typed(press)`, a key or a paste as `std.terminal` has them, `Mous
 |---|---|
 | `frame.write(x, y, text, style, most)` | a line from a place on, cut at the edge; gives its cells |
 | `frame.fill(&area, style, sign)`, `frame.paint(&area, &style)` | a character everywhere, or a style over what is there |
-| `frame.cursor` | `Option((x, y))`, where the cursor is shown |
+| `frame.link(&area, url)`, `frame.cursor` | a link, and where the cursor is shown |
+| `frame.paste(&other, &area, top)` | a part of a higher frame, to scroll anything |
+| `frame.again(wait)`, `frame.now` | asks for another picture, and its time: what moves is drawn with these two |
 | `area.rows(&sizes, gap)`, `area.columns(&sizes, gap)` | the parts of a `Rect` |
-| `area.inner(across, down)`, `area.middle(width, height)` | a margin, or the middle |
-| `area.right()`, `area.bottom()` | the first column and row behind it |
+| `area.inner(across, down)`, `area.middle(width, height)`, `area.row(i)` | a margin, the middle, one row |
+| `area.beside(&anchor, width, height)` | where a popup next to something has room |
 
-For a popup, `fill` an area from `middle` and draw into that: what is drawn last is on top.
-
-A size is `Fixed(cells)`, `Percent(of_a_hundred)`, `Fill(weight)` or `Least(cells)`. Cells that are asked for come first, in order. What is left is shared by weight, and a `Least` has a weight of 1.
-
-A `Style` has `fg`, `bg`, `bold`, `dim`, `italic`, `underline` and `reverse`. A color is `tui.red` and its like, `tui.named(ansi.Red)`, `.Index(n)` of 256 or `.Rgb(r, g, b)`. A terminal with fewer colors gets the nearest one, and with `NO_COLOR` none, while bold and reverse stay.
+A size is `Fixed(cells)`, `Percent(of_a_hundred)`, `Fill(weight)` or `Least(cells)`. What is asked for comes first, in order, and the rest is shared by weight. What is drawn last is on top, so a popup is `tui.Block(raised = True)` after all others.
 
 ## Widgets
 
-| | Is drawn by |
+What changes by keys is a value that your program keeps: it has `press(&press)` and `click(&pointer)`, which say whether that was for them, and lists take their length too.
+
+| | |
 |---|---|
-| `Block(title, border, style, heading, pad)` | `draw(&mut frame, &area)`, which gives the room inside |
-| `Text(text, style, align, wrap, top)` | `draw`, which gives the number of lines, or `scroll(&mut frame, &area, &mut scroll)` |
-| `spans(&mut frame, &area, row, &pieces)` | itself: pieces of several styles in one line |
-| `Menu(items, chosen, empty)` | `draw(&mut frame, &area, &mut selection)` |
-| `Table(columns, rows, chosen, heading, empty)` | the same. A `Column` has `name`, `size`, `side`, `cut` |
-| `Page.new(text, style, wrap)` | `draw(&mut frame, &area, &mut scroll)`. `push(line)` adds one, and `line(i)`, `len()`, `row(i)` and `height()` look at them |
-| `Field(text, at)` | `draw(&mut frame, &area, style, placeholder, focused)`, after `press(&press)` |
-| `Editor.new(text)` | `draw(&mut frame, &area, style, chosen, focused)`, after `press(&press)` or `click(&pointer)` |
-| `Gauge(part, whole, label, style, rest)` | `draw(&mut frame, &area)` |
-| `Keys([(key, what it does)], key, style)` | `draw(&mut frame, &area)`, and leaves out those without room |
-| `scrollbar(&mut frame, &area, top, total, style)` | itself, in the last column |
+| `Block(title, note, border, focused, raised, pad)` | a frame around something; `draw` gives the room inside |
+| `Line([Span(text, style, link)], end)`, `Text(text, ..)` | pieces of several styles, and a text that is wrapped |
+| `Menu(empty, focused)`, `Table(columns, order, empty, focused)` | `draw(&mut frame, &area, &mut selection, len, (i) { .. })` asks for each row that is seen |
+| `Selection`, `Scroll` | the row that is selected, and how far a text is scrolled |
+| `Tree.new()`, `Tabs.new()` | `draw(.., (key) { .. })` asks for the `Node`s below one that is open |
+| `Field()`, `Editor.new(text)` | a line, also a `secret` one, and a text with selection, undo, wrapping, numbers and marks for a language |
+| `Picker.new()` | a field that searches a list as one types, `fits(&wanted, &text)` being how |
+| `Page.new(text)`, `Markdown.new(text)` | long texts that are broken into rows once |
+| `Gauge(part, whole, label)`, `Spinner(label)`, `Toasts.new()` | what takes time, and what was done |
+| `Chart(series, low, high, from, to)`, `Spark(values)` | numbers over time |
+| `Canvas.new(&area)`, `pixels(&mut frame, &area, (x, y) { .. })` | lines of dots, and pictures in halves of cells |
+| `Commands([Command(act, name, keys, group, on, quiet)])` | `find(&press)` gives the act, `draw` the line of keys that work now and `help` a page of all |
+| `Focus.new(part)` | `lay(places)` says who can have the keys; Tab and a click move it |
 
-A `Selection` is the row that is selected and how far a list is scrolled. `press(&press, len)` moves it by the arrows, and `click(&pointer, len)` by the mouse, on the rows that were drawn last.
-
-A `Scroll` is the same without a selected row, for a text: `press(&press, len)`, and `wheel(&pointer, len)` for the mouse. Who draws rows of their own, such as the few that are seen of a million, calls `scroll.reveal(len, &area)` first and then draws from `scroll.top` on. `scroll.is_end(len)` says whether the last row is seen.
-
-**Long lists and texts** cost what is seen of them: `menu.draw_some(&mut frame, &area, &mut selection, len, (i) { .. })` asks for the `Span` of each row that is drawn, and the one of a `Table` for its list of them. A `Page` is a text that the program keeps, such as a log, and only a new width goes through all its lines. A `Text` and an `Editor` go through all of theirs for each picture.
-
-An `Editor` has several lines, wrapped, with the keys of a `Field`, and the arrows go by what is seen. With Shift they select, as a drag does. Ctrl-X cuts what is selected, Alt-X copies it and Ctrl-Y puts it in. Ctrl-Z takes the last change back and Alt-Z makes it again, as `undo()` and `redo()` do. `text` and `selected()` are what to read. Which of several fields gets the keys is the program's to keep, and `focused` shows it.
+None of them uses anything that your own could not.
 
 ## Text
 
-What stands in one cell is a character with its marks: `é` written in two parts, an emoji with a shade of skin, a joined emoji or a flag. Chinese, Japanese, Korean and most pictures take two cells, as `tui.width(text)` says. Control characters come as `�`. What only steers the layout, such as the marks that turn the direction of a text and blanks of no width, is left out. So a file name can be written as it is. Where terminals may differ in width, the cursor is placed anew and the rest of the row is written again, so it stands right. A terminal that turns Arabic and Hebrew around by itself still does that with the row.
+What stands in one cell is a character with its marks: `é` written in two parts, a joined emoji or a flag. Chinese, Japanese, Korean and most pictures take two cells, as `tui.width(text)` says. Control characters come as `�`, and marks that turn the direction of a text are left out, so a file name can be written as it is.
 
 ## Tests
 
-A `Frame` needs no terminal, and `str()` is the text on it. An event is a value that a test makes.
+A `Trial` runs a program without a terminal. What it needs are `update`, which says whether it goes on, and `view`.
 
 ```test
 use std.terminal
 use tui
 
 Counter := (count: int = 0) {
-    update := (&mut self, event: &tui.Event) {
-        if event is Typed(press) and press.key == terminal.Up { self.count += 1 }
+    update := (&mut self, event: &tui.Event) -> bool {
+        event is {
+            Typed(press) => { if press.key == terminal.Up { self.count += 1 } }
+            Mouse(pointer) => { if pointer.act is Click(_) { self.count = 0 } }
+            _ => ()
+        }
+        True
     }
-    view := (&self, frame: &mut tui.Frame) {
+    view := (&mut self, frame: &mut tui.Frame) {
         inside := tui.Block("count").draw(frame, &frame.area())
         _ = tui.Text("{self.count}", align = .End).draw(frame, &inside)
     }
 }
 
 test "up counts" {
-    mut counter := Counter()
-    counter.update(&.Typed(tui.Press(terminal.Up)))
-    mut frame := tui.Frame.new(11, 3)
-    counter.view(&mut frame)
-    frame.str() == "╭ count ──╮\n│       1 │\n╰─────────╯"
-}
-```
-
-Every other name:
-
-```test
-use std.ansi
-use std.layout
-use std.terminal
-use tui
-
-test "tui" {
-    mut frame := tui.Frame.new(30, 6, ascii = True)
-    parts := frame.area().rows(&[.Fixed(1), .Fill(1), .Fixed(1)])
-    tui.spans(&mut frame, &parts[0], 0, &[tui.Span("a "), tui.Span("b", tui.Style(bold = True))])
-    mut at := tui.Selection()
-    columns := [tui.Column("name"), tui.Column("size", .Fixed(4), layout.Right, layout.Whole)]
-    tui.Table(columns, [[tui.Span("x"), tui.Span("1")]]).draw(&mut frame, &parts[1], &mut at)
-    tui.Gauge(1, 1).draw(&mut frame, &parts[2])
-    tui.scrollbar(&mut frame, &parts[1], at.top, 100)
-    frame.cell(2, 0).style.bold
-    cyan := tui.Style(fg = tui.named(ansi.Cyan), bg = tui.black)
-    tui.Menu([tui.Span("y", cyan)]).draw(&mut frame, &tui.Rect(0, 5, 3, 1), &mut at)
-    at.click(&tui.Pointer(0, 5, .Click(.Primary)), 1)
-    frame.fill(&tui.Rect(0, 0, 30, 1), tui.Style(bg = .Rgb(0, 0, 0)), "-")
-    frame.paint(&frame.area(), &tui.Style(underline = True))
-    frame.str().view(0, 5) == "-----"
-    mut scroll := tui.Scroll()
-    tui.Text("a\nb\nc").scroll(&mut frame, &tui.Rect(0, 0, 9, 2), &mut scroll) == 3
-    tui.Keys([("q", "quit")]).draw(&mut frame, &parts[2])
-    tui.Menu([]).draw_some(&mut frame, &parts[1], &mut at, 1_000_000, (i) { tui.Span(i.str()) })
-    mut page := tui.Page.new("a\nb")
-    page.draw(&mut frame, &parts[1], &mut scroll)
-    mut editor := tui.Editor.new("one\ntwo")
-    _ = editor.press(&tui.Press(terminal.Char("x")))
-    editor.draw(&mut frame, &parts[1])
-    editor.undo() and editor.text == "one\ntwo" and tui.width("語") == 2
+    mut trial := tui.Trial(Counter(), 11, 3)
+    trial.key(terminal.Up)
+    trial.shows() == "╭ count ──╮\n│       1 │\n╰─────────╯"
+    trial.click("count")
+    trial.program.count == 0
 }
 ```
 
 ## Speed and systems
 
-At 200 by 60 on an aarch64 machine, a frame where every cell changes is filled in 41 µs and shown in 170 µs or less. [ratatui](https://ratatui.rs) 0.30 takes 93 and 305 there. With one changed cell it is 37 and 17 µs against 92 and 82. `sh bench/run.sh` measures yours.
+At 200 by 60 on a busy x86-64 machine, a frame where every cell changes is filled in 48 µs and shown in 361 µs. [ratatui](https://ratatui.rs) 0.30 takes 162 and 520 there. With one changed cell it is 47 and 22 µs against 158 and 117. `sh bench/run.sh` measures yours.
 
-A new size of the window comes as soon as the system says it, on all three. `snacc test` runs the tests, `snacc run tests` those that need a terminal. Only `std`, no `raw`.
+It runs on Linux, macOS and Windows. `snacc test` runs the tests, `snacc run tests` those that need a terminal. Only `std`, no `raw`.

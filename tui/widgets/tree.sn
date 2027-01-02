@@ -1,0 +1,161 @@
+use screen.frame
+use screen.line
+use screen.rect
+use std.lists
+use std.maps
+use std.strings
+use std.terminal
+use widgets.menu
+use widgets.selection
+
+// Rows below rows that can be opened and closed, such as directories.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Selection := selection.Selection
+
+// `key` tells it from all others, and `has` says whether something is below it.
+pub Node(K) := (key: K, line: line.Line, has: bool = False)
+
+Row(K) := (key: K, depth: int, has: bool)
+
+// The program keeps it between two pictures. `open` has the keys of those whose rows are seen.
+pub Tree(K: Eq) := (
+    at: Selection = Selection()
+    open: maps.Set(K) = maps.Set.new()
+    priv rows: List(Row(K)) = []
+) {
+    // With all closed.
+    pub new := () -> Tree(K) { Tree() }
+    // Draws what `below` gives for the top, `None`, and for each one that is open. Those are asked
+    // for in each picture, so what is slow to find is the program's to keep.
+    pub draw := (
+        &mut self
+        frame: &mut Frame
+        area: &Rect
+        below: (Option(&K)) -> List(Node(K))
+        focused: bool = True
+        empty: str = ""
+    ) {
+        here := self.key()
+        mut lines: List(line.Line) = []
+        self.rows = []
+        // What is left to show, the next one last.
+        mut left: List((int, Node(K))) = []
+        for one in below(None).reversed() { left.push((0, one)) }
+        while left.pop() is Some((depth, node)) {
+            is_open := node.has and self.open.has(&node.key)
+            if is_open {
+                for one in below(Some(&node.key)).reversed() { left.push((depth + 1, one)) }
+            }
+            mut shown := node.line.copy()
+            sign := { not node.has => "  ", mark(is_open, frame.ascii) }
+            guide := { frame.ascii => "  ", "│ " }.repeat(depth)
+            shown.all.insert(0, line.Span("{guide}{sign}", frame.theme.faint))
+            lines.push(shown)
+            self.rows.push(Row(node.key, depth, node.has))
+        }
+        // The same one stays selected, also where rows came in front of it.
+        if here is Some(key) and self.rows.find_by((row) { row.key == key }) is Some(at) {
+            self.at.at = at
+        }
+        menu.Menu(empty, focused).draw(frame, area, &mut self.at, lines.len(), (i) {
+            lines[i].copy()
+        })
+    }
+    // The key of the selected row.
+    pub key := (&self) -> Option(K) { self.rows.get(self.at.at).map((row) { row.key.copy() }) }
+    // Right opens and goes in, Left closes and goes out, and the others are those of a list.
+    // Whether it was one of them.
+    pub press := (&mut self, press: &terminal.Press) -> bool {
+        self.at.press(press, self.rows.len()) => True
+        press.ctrl or press.alt => False
+        Some(row) := self.rows.get(self.at.at) else => return False
+        (key, depth, has) := (row.key.copy(), row.depth, row.has)
+        &press.key is {
+            terminal.Right | terminal.Char("l") => {
+                if has and not self.open.has(&key) {
+                    self.open.add(&key)
+                } else if has {
+                    self.at.move(1, self.rows.len())
+                }
+            }
+            terminal.Left | terminal.Char("h") => {
+                if has and self.open.has(&key) {
+                    _ = self.open.remove(&key)
+                } else if depth > 0 {
+                    while self.rows[self.at.at].depth >= depth { self.at.at -= 1 }
+                }
+            }
+            _ => return False
+        }
+        True
+    }
+    // Opens the selected row or closes it. Whether something can be below it.
+    pub toggle := (&mut self) -> bool {
+        Some(row) := self.rows.get(self.at.at) else => return False
+        not row.has => False
+        key := row.key.copy()
+        if not self.open.remove(&key) { self.open.add(&key) }
+        True
+    }
+    // A click selects, and one on the sign of a row also opens or closes it. Whether the pointer
+    // was on the rows.
+    pub click := (&mut self, pointer: &terminal.Pointer) -> bool {
+        not self.at.click(pointer, self.rows.len()) => False
+        if pointer.act is Click(_) and self.at.row(pointer, self.rows.len()) is Some(at) {
+            from := self.at.rows.x + 1 + 2 * self.rows[at].depth
+            if pointer.x >= from and pointer.x < from + 2 { _ = self.toggle() }
+        }
+        True
+    }
+}
+mark := (is_open: bool, ascii: bool) -> str {
+    ascii => { is_open => "- ", "+ " }
+    { is_open => "▾ ", "▸ " }
+}
+
+below := (key: Option(&str)) -> List(Node(str)) {
+    of := (name: str, has: bool) -> Node(str) { Node(name, line.Line.from(name), has) }
+    key is {
+        None => [of("src", True), of("readme", False)]
+        Some("src") => [of("lib", True), of("main", False)]
+        Some("lib") => [of("a", False)]
+        _ => []
+    }
+}
+drawn := (tree: &mut Tree(str)) -> str {
+    mut one := Frame.new(14, 5)
+    tree.draw(&mut one, &one.area(), below)
+    one.str()
+}
+key := (of: terminal.Key) -> terminal.Press { terminal.Press(of) }
+test "a tree opens and closes" {
+    mut tree: Tree(str) = Tree()
+    drawn(&mut tree) == " ▸ src\n   readme\n\n\n"
+    tree.press(&key(terminal.Right))
+    drawn(&mut tree) == " ▾ src\n │ ▸ lib\n │   main\n   readme\n"
+    // In, and its own open.
+    tree.press(&key(terminal.Right)) and tree.press(&key(terminal.Right))
+    drawn(&mut tree) == " ▾ src\n │ ▾ lib\n │ │   a\n │   main\n   readme"
+    tree.press(&key(terminal.Down)) and tree.key() == Some("a")
+    // Out of a leaf to what it is in, which closes then.
+    tree.press(&key(terminal.Left)) and tree.key() == Some("lib")
+    tree.press(&key(terminal.Left))
+    drawn(&mut tree) == " ▾ src\n │ ▸ lib\n │   main\n   readme\n"
+    not tree.press(&key(terminal.Enter))
+}
+test "the same row stays selected, and a click on the sign opens" {
+    mut tree: Tree(str) = Tree()
+    _ = drawn(&mut tree)
+    tree.press(&key(terminal.End)) and tree.key() == Some("readme")
+    tree.open.add(&"src")
+    _ = drawn(&mut tree)
+    tree.key() == Some("readme") and tree.at.at == 3
+    tree.click(&terminal.Pointer(3, 1, .Click(.Primary))) and tree.open.has(&"lib")
+    _ = drawn(&mut tree)
+    tree.click(&terminal.Pointer(7, 1, .Click(.Primary))) and tree.open.has(&"lib")
+    not tree.click(&terminal.Pointer(20, 1, .Click(.Primary)))
+    mut none: Tree(str) = Tree()
+    not none.toggle() and not none.press(&key(terminal.Right)) and none.key() == None
+}

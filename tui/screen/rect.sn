@@ -15,7 +15,7 @@ pub Size :=
     Least(int)
 
 // The largest or the smallest number where a sum is past it.
-pub(screen) plus := (a: int, b: int) -> int {
+pub(screen, widgets) plus := (a: int, b: int) -> int {
     numbers.add(a, b).or({ b < 0 => int.min(), int.max() })
 }
 
@@ -59,6 +59,21 @@ pub Rect := (x: int, y: int, width: int, height: int) {
         right := numbers.min(self.right(), other.right())
         bottom := numbers.min(self.bottom(), other.bottom())
         Rect(x, y, numbers.max(plus(right, -x), 0), numbers.max(plus(bottom, -y), 0))
+    }
+    // One of its rows, counted from 0, and nothing outside of them.
+    pub row := (&self, at: int) -> Rect {
+        Rect(self.x, plus(self.y, at), self.width, 1).within(self)
+    }
+    // Room of at most this size for what belongs to `anchor`, such as its menu: below it, or above
+    // where there is more room, and always inside of this one.
+    pub beside := (&self, anchor: &Rect, width: int, height: int) -> Rect {
+        w := numbers.min(width, self.width)
+        below := numbers.max(self.bottom() - anchor.bottom(), 0)
+        above := numbers.max(anchor.y - self.y, 0)
+        is_below := below >= height or below >= above
+        h := numbers.clamp(height, 0, numbers.max({ is_below => below, above }, 0))
+        x := numbers.clamp(anchor.x, self.x, self.right() - w)
+        Rect(x, { is_below => self.bottom() - below, anchor.y - h }, w, h).within(self)
     }
     pub has := (&self, x: int, y: int) -> bool {
         x >= self.x and x < self.right() and y >= self.y and y < self.bottom()
@@ -122,4 +137,13 @@ test "no rectangle is too large" {
     all.inner(int.max(), 1).width == 0
     all.columns(&[Fill(int.max()), Fill(int.max())], gap = 2).map((r) { r.height }).len() == 2
     all.rows(&[Percent(int.max()), Fill(1)], gap = int.max()).map((r) { r.height }) == [0, 0]
+}
+
+test "a menu stands below what it is for, or above" {
+    all := Rect(0, 0, 20, 10)
+    all.beside(&Rect(2, 1, 4, 1), 8, 3) == Rect(2, 2, 8, 3)
+    all.beside(&Rect(18, 8, 2, 1), 8, 3) == Rect(12, 5, 8, 3)
+    // No side has enough room.
+    all.beside(&Rect(0, 4, 2, 1), 30, 30) == Rect(0, 5, 20, 5)
+    all.row(9) == Rect(0, 9, 20, 1) and all.row(10).height == 0 and all.row(-1).height == 0
 }

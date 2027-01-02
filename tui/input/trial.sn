@@ -1,0 +1,87 @@
+use input.event
+use screen.frame
+use screen.theme
+use std.lists
+use std.strings
+use std.terminal
+
+// A program without a terminal, for its tests: what is typed and clicked, and what is seen then.
+
+// What a program is made of: what an event changes, which says whether it goes on, and its
+// picture.
+pub Program := interface {
+    update: (&mut self, &event.Event) -> bool
+    view: (&mut self, &mut frame.Frame) -> ()
+}
+
+pub Trial(P: Program) := (
+    program: P
+    width: int = 80
+    height: int = 24
+    ascii: bool = False
+    theme: theme.Theme = theme.Theme()
+    // The time that its pictures have.
+    now: int = 0
+    // Whether the program still runs.
+    runs: bool = True
+) {
+    // The picture as it is now.
+    pub frame := (&mut self) -> frame.Frame {
+        mut out := frame.Frame.new(self.width, self.height, self.ascii)
+        out.theme = self.theme
+        out.now = self.now
+        self.program.view(&mut out)
+        out
+    }
+    pub shows := (&mut self) -> str { self.frame().str() }
+    // An event, with the picture drawn before it, as on a screen.
+    pub tell := (&mut self, event: &event.Event) {
+        _ = self.frame()
+        if self.runs { self.runs = self.program.update(event) }
+    }
+    pub press := (&mut self, press: terminal.Press) { self.tell(&.Typed(press)) }
+    pub key := (&mut self, key: terminal.Key) { self.press(terminal.Press(key)) }
+    // Each character as a key of its own.
+    pub write := (&mut self, text: &str) {
+        for one in text.chars() { self.key(terminal.Char(one)) }
+    }
+    // A click on the first place where this text is seen. It panics where it is not.
+    pub click := (&mut self, text: &str) {
+        picture := self.frame()
+        for (y, row) in picture.str().split("\n").enumerate() {
+            Some(at) := row.find(text) else => continue
+            x := frame.width(&row.slice(0, at))
+            self.tell(&.Mouse(terminal.Pointer(x, y, .Click(.Primary))))
+            self.tell(&.Mouse(terminal.Pointer(x, y, .Release(.Primary))))
+            return
+        }
+        panic("no {[text.copy()]} in\n{picture}")
+    }
+}
+
+Counter := (count: int = 0) {
+    update := (&mut self, event: &event.Event) -> bool {
+        event is {
+            Typed(press) => {
+                press.key == terminal.Char("q") => False
+                self.count += 1
+                True
+            }
+            Mouse(pointer) => {
+                if pointer.act is Click(_) and pointer.x >= 6 { self.count = 0 }
+                True
+            }
+            _ => True
+        }
+    }
+    view := (&mut self, frame: &mut frame.Frame) { _ = frame.write(0, 0, &"語 {self.count}  clear") }
+}
+test "keys and clicks" {
+    mut trial := Trial(Counter(), 20, 1)
+    trial.write("abc")
+    trial.shows() == "語 3  clear"
+    trial.click("clear")
+    trial.shows() == "語 0  clear" and trial.runs
+    trial.write("qa")
+    not trial.runs and trial.program.count == 0
+}

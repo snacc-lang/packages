@@ -3,6 +3,7 @@ use screen.rect
 use screen.style
 use std.lists
 use std.strings
+use widgets.block
 use widgets.scroll
 use widgets.text
 
@@ -43,9 +44,11 @@ pub Page := (
     // How many rows they take, to scroll by, and the first row of a line.
     pub height := (&self) -> int { self.count }
     pub row := (&self, line: int) -> int { self.starts[line] }
-    // Draws the rows from where `scroll` is, which it keeps inside them.
-    pub draw := (&mut self, frame: &mut Frame, area: &Rect, scroll: &mut scroll.Scroll) {
-        if area.width <= 0 { return }
+    // Draws the rows from where `scroll` is, which it keeps inside them. The last two columns are
+    // for the bar.
+    pub draw := (&mut self, frame: &mut Frame, whole: &Rect, scroll: &mut scroll.Scroll) {
+        area := Rect(whole.x, whole.y, whole.width - { whole.width > 8 => 2, 0 }, whole.height)
+        area.width <= 0 => return
         if area.width != self.width and self.wrap {
             // The line on top stays there.
             on_top := self.at(scroll.top)
@@ -57,7 +60,8 @@ pub Page := (
             }
             if scroll.top > 0 and on_top < self.lines.len() { scroll.top = self.starts[on_top] }
         }
-        scroll.reveal(self.count, area)
+        scroll.reveal(self.count, whole)
+        if whole.width > area.width { _ = block.scrollbar(frame, whole, scroll.top, self.count) }
         mut i := self.at(scroll.top)
         mut y := 0
         while y < area.height and i < self.lines.len() {
@@ -99,7 +103,7 @@ test "a page grows, keeps its place at a new width, and shows what `Text` does" 
     mut page := Page.new("one two\nthree four five\n\nsix")
     page.len() == 4 and page.line(3) == "six"
     mut at := scroll.Scroll()
-    for width in [9, 4, 1, 30, 6] {
+    for width in [8, 4, 1, 7, 6] {
         mut one := Frame.new(width, 5)
         page.draw(&mut one, &one.area(), &mut at)
         mut other := Frame.new(width, 5)
@@ -136,6 +140,6 @@ test "a line with line breaks has a row for each" {
         at.move(99, page.height())
         mut last := Frame.new(9, 2)
         page.draw(&mut last, &last.area(), &mut at)
-        last.str() == "3\n4"
+        last.str() == "3\n4       ┃"
     }
 }

@@ -1,28 +1,43 @@
+use input.commands
 use input.event
+use input.focus
+use input.trial
 use screen.frame
+use screen.line
 use screen.live
 use screen.rect
 use screen.style
+use screen.theme
 use std.package
 use std.terminal
 use widgets.block
+use widgets.canvas
+use widgets.chart
 use widgets.editor
+use widgets.editor.changes
+use widgets.editor.view
 use widgets.field
+use widgets.fuzzy
 use widgets.gauge
-use widgets.keys
+use widgets.markdown
 use widgets.menu
 use widgets.page
+use widgets.picker
 use widgets.scroll
 use widgets.selection
 use widgets.table
+use widgets.tabs
 use widgets.text
+use widgets.toasts
+use widgets.tree
 
-// Terminal interfaces: lists, inputs and live views, drawn a frame at a time.
+// Terminal interfaces: lists, inputs, charts and live views, drawn a frame at a time.
 
-about := package.About("snacc/tui", version = "0.2.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/tui", version = "0.3.0", snacc = "0.1", license = "Unlicense")
 
 pub open := live.open
 pub Screen := live.Screen
+pub View := live.View
 pub Event := event.Event
 // The keys and the mouse of `std.terminal`.
 pub Pointer := terminal.Pointer
@@ -31,16 +46,27 @@ pub Act := terminal.Act
 pub Key := terminal.Key
 pub Press := terminal.Press
 
+pub Command := commands.Command
+pub Commands := commands.Commands
+pub letter := commands.letter
+pub ctrl := commands.ctrl
+pub alt := commands.alt
+pub label := commands.label
+pub Focus := focus.Focus
+pub Program := trial.Program
+pub Trial := trial.Trial
+
 pub Frame := frame.Frame
 pub Cell := frame.Cell
 pub Rect := rect.Rect
 pub Size := rect.Size
 pub width := frame.width
 
+pub Theme := theme.Theme
+pub Colors := theme.Colors
 pub Style := style.Style
 pub Color := style.Color
 pub Depth := style.Depth
-pub named := style.named
 pub black := style.black
 pub red := style.red
 pub green := style.green
@@ -51,20 +77,37 @@ pub cyan := style.cyan
 pub white := style.white
 pub gray := style.gray
 
+pub Line := line.Line
+pub Span := line.Span
 pub Text := text.Text
-pub Span := text.Span
 pub Align := text.Align
-pub spans := text.spans
+pub Page := page.Page
+pub Markdown := markdown.Markdown
 pub Block := block.Block
 pub Border := block.Border
 pub scrollbar := block.scrollbar
 pub Selection := selection.Selection
 pub Scroll := scroll.Scroll
-pub Keys := keys.Keys
 pub Menu := menu.Menu
 pub Table := table.Table
 pub Column := table.Column
+pub Order := table.Order
+pub Tree := tree.Tree
+pub Node := tree.Node
+pub Tabs := tabs.Tabs
+pub Picker := picker.Picker
+pub Match := fuzzy.Match
+pub fits := fuzzy.fuzzy
 pub Field := field.Field
 pub Editor := editor.Editor
-pub Page := page.Page
+pub Place := changes.Place
+pub Mark := view.Mark
 pub Gauge := gauge.Gauge
+pub Spinner := gauge.Spinner
+pub Toasts := toasts.Toasts
+pub Mood := toasts.Mood
+pub Chart := chart.Chart
+pub Series := chart.Series
+pub Spark := chart.Spark
+pub Canvas := canvas.Canvas
+pub pixels := canvas.pixels

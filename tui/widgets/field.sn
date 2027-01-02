@@ -1,6 +1,5 @@
 use screen.frame
 use screen.rect
-use screen.style
 use std.layout
 use std.numbers
 use std.strings
@@ -12,7 +11,6 @@ use std.terminal.editing
 
 Frame := frame.Frame
 Rect := rect.Rect
-Style := style.Style
 wide := frame.width
 
 // `at` is the byte where the next character goes, and `cut` what was cut last.
@@ -63,31 +61,38 @@ pub Field := (text: str = "", at: int = 0, cut: str = "") {
         out
     }
     // Draws the first row of `area`, moved so that the cursor is seen. With `focused` the cursor of
-    // the terminal is put there.
+    // the terminal is put there, and a `secret` is drawn as signs that say nothing.
     pub draw := (
         &self
         frame: &mut Frame
         area: &Rect
-        style: Style = Style()
         placeholder: str = ""
         focused: bool = True
+        secret: bool = False
     ) {
-        if area.width <= 0 or area.height <= 0 { return }
-        before := wide(&self.text.slice(0, self.cursor()))
+        area.width <= 0 or area.height <= 0 => return
+        mut text := self.text.copy()
+        mut cursor := self.cursor()
+        if secret {
+            // One sign for each character, which says no more than how many there are.
+            sign := { frame.ascii => "*", "•" }
+            text = sign.repeat(self.text.count_chars())
+            cursor = self.text.slice(0, cursor).count_chars() * sign.len()
+        }
+        before := wide(&text.slice(0, cursor))
         // The cursor needs a cell of its own.
         gone := numbers.max(before - area.width + 1, 0)
-        if self.text == "" {
-            _ = frame.write(area.x, area.y, &placeholder, Style(dim = True), area.width)
+        if text == "" {
+            _ = frame.write(area.x, area.y, &placeholder, frame.theme.muted, area.width)
         } else {
             mut skipped := 0
             mut start := 0
-            while skipped < gone and start < self.text.len() {
-                to := layout.cluster(&self.text, start).end
-                skipped += wide(&self.text.slice(start, to))
+            while skipped < gone and start < text.len() {
+                to := layout.cluster(&text, start).end
+                skipped += wide(&text.slice(start, to))
                 start = to
             }
-            rest := self.text.view(start, self.text.len())
-            _ = frame.write(area.x, area.y, &rest, style, area.width)
+            _ = frame.write(area.x, area.y, &text.view(start, text.len()), most = area.width)
             if focused { frame.cursor = Some((area.x + before - skipped, area.y)) }
             return
         }
@@ -146,6 +151,11 @@ test "a long text moves with the cursor" {
     mut none := Frame.new(8, 1)
     Field().draw(&mut none, &none.area(), placeholder = "name")
     none.str() == "name" and none.cursor == Some((0, 0))
+}
+test "a secret is not seen" {
+    mut one := Frame.new(5, 1)
+    Field("a語e\xCC\x81", 4).draw(&mut one, &one.area(), secret = True)
+    one.str() == "••••" and one.cursor == Some((2, 0))
 }
 test "the program can put in a shorter text" {
     mut one := Field.new("hello")

@@ -1,15 +1,12 @@
 use screen.frame
 use screen.rect
-use screen.style
-use std.layout
 use std.numbers
-use std.strings
+use std.time
 
-// How much of a whole is done, as a bar.
+// How much of a whole is done, and that something goes on.
 
 Frame := frame.Frame
 Rect := rect.Rect
-Style := style.Style
 wide := frame.width
 
 pub Gauge := (
@@ -17,30 +14,75 @@ pub Gauge := (
     whole: int
     // Stands behind the bar.
     label: str = ""
-    style: Style = Style(fg = .Index(2))
-    // Of what is not yet done.
-    rest: Style = Style(dim = True)
 ) {
     // Draws the first row of `area`.
     pub draw := (&self, frame: &mut Frame, area: &Rect) {
-        if area.height <= 0 { return }
+        area.height <= 0 => return
         tail := { self.label == "" => 0, wide(&self.label) + 1 }
         room := numbers.max(area.width - tail, 0)
-        done := layout.bar(self.part, self.whole, room, ascii = frame.ascii)
-        used := frame.write(area.x, area.y, &done, self.style, room)
-        left := { frame.ascii => "-", "─" }.repeat(room - used)
-        _ = frame.write(area.x + used, area.y, &left, self.rest)
+        // In halves of a cell. A whole of 0 has nothing done.
+        whole := numbers.max(self.whole, 1)
+        part := numbers.clamp(self.part, 0, whole)
+        halves := int((f64(part) / f64(whole) * f64(2 * room)).floor())
+        (done, rest) := { frame.ascii => ("#", "-"), ("━", "─") }
+        full := Rect(area.x, area.y, halves / 2, 1)
+        frame.fill(&Rect(area.x, area.y, room, 1), frame.theme.faint, rest)
+        frame.fill(&full, frame.theme.accent, done)
+        if halves % 2 == 1 and not frame.ascii {
+            _ = frame.write(full.right(), area.y, "╸", frame.theme.accent)
+        }
         if tail > 0 {
-            _ = frame.write(area.x + room + 1, area.y, &self.label, most = area.width - room - 1)
+            _ = frame.write(
+                area.x + room + 1
+                area.y
+                &self.label
+                frame.theme.muted
+                area.width - room - 1
+            )
         }
     }
 }
 
+// Turns for as long as it is drawn.
+pub Spinner := (label: str = "") {
+    // Draws the first row of `area`, and asks for the next picture.
+    pub draw := (&self, frame: &mut Frame, area: &Rect) {
+        area.height <= 0 or area.width <= 0 => return
+        signs := {
+            frame.ascii => ["-", "\\", "|", "/"]
+            ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+        }
+        _ = frame.write(
+            area.x
+            area.y
+            &signs[(frame.now / step) % signs.len()]
+            frame.theme.accent
+        )
+        _ = frame.write(area.x + 2, area.y, &self.label, frame.theme.muted, area.width - 2)
+        frame.again(step - frame.now % step)
+    }
+}
+step := 80 * time.millisecond
+
 test "a bar and what stands behind it" {
-    mut one := Frame.new(8, 1)
-    Gauge(1, 2, "50%").draw(&mut one, &one.area())
-    one.str() == "██── 50%"
+    mut one := Frame.new(9, 1)
+    Gauge(5, 8, "5/8").draw(&mut one, &one.area())
+    one.str() == "━━━── 5/8"
+    Gauge(6, 8, "6/8").draw(&mut one, &one.area())
+    one.str() == "━━━╸─ 6/8"
     mut plain := Frame.new(4, 1, ascii = True)
     Gauge(1, 4).draw(&mut plain, &plain.area())
     plain.str() == "#---"
+    for (part, whole) in [(0, 0), (-5, 3), (int.max(), int.max()), (int.max(), 1)] {
+        Gauge(part, whole).draw(&mut plain, &plain.area())
+    }
+    plain.str() == "####"
+}
+test "a spinner turns with the time" {
+    mut one := Frame.new(9, 1)
+    Spinner("wait").draw(&mut one, &one.area())
+    one.str() == "⠋ wait"
+    one.now = 11 * step + 1
+    Spinner().draw(&mut one, &one.area())
+    one.str() == "⠙ wait"
 }

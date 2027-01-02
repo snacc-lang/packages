@@ -1,0 +1,148 @@
+use screen.frame
+use screen.rect
+use screen.style
+use std.lists
+use std.numbers
+use std.strings
+
+// Drawing in dots finer than cells: lines of charts, maps, and pictures.
+
+Frame := frame.Frame
+Rect := rect.Rect
+Style := style.Style
+
+// Two dots across and four down in each cell, in one look per cell, the last that drew there.
+pub Canvas := (
+    // In dots.
+    width: int
+    height: int
+    priv cells: List(u8)
+    priv looks: List(Style)
+) {
+    // An empty one for an area.
+    pub new := (area: &Rect) -> Canvas {
+        (across, down) := (numbers.max(area.width, 0), numbers.max(area.height, 0))
+        Canvas(
+            2 * across
+            4 * down
+            List.repeat(0, across * down)
+            List.repeat(Style(), across * down)
+        )
+    }
+    // Both count from 0 at the top left. Outside there is nothing to draw on.
+    pub dot := (&mut self, x: int, y: int, style: Style = Style()) {
+        x < 0 or y < 0 or x >= self.width or y >= self.height => return
+        at := (y / 4) * (self.width / 2) + x / 2
+        self.cells[at] = bits.or(self.cells[at], dots[(y % 4) * 2 + x % 2])
+        self.looks[at] = style
+    }
+    pub line := (&mut self, x: int, y: int, to_x: int, to_y: int, style: Style = Style()) {
+        // Only what is on the canvas is walked, however far away the ends are.
+        Some((a, b, c, d)) := self.clipped(x, y, to_x, to_y) else => return
+        steps := numbers.max(numbers.max(numbers.abs(c - a), numbers.abs(d - b)), 1)
+        for i in 0..=steps {
+            self.dot(a + rounded((c - a) * i, steps), b + rounded((d - b) * i, steps), style)
+        }
+    }
+    clipped := (&self, x: int, y: int, to_x: int, to_y: int) -> Option((int, int, int, int)) {
+        self.width == 0 or self.height == 0 => None
+        (from_x, from_y) := (f64(x), f64(y))
+        (dx, dy) := (f64(to_x) - from_x, f64(to_y) - from_y)
+        mut begin: f64 = 0
+        mut end: f64 = 1
+        for (step, room) in [
+            (-dx, from_x)
+            (dx, f64(self.width - 1) - from_x)
+            (-dy, from_y)
+            (dy, f64(self.height - 1) - from_y)
+        ] {
+            if step == 0 {
+                room < 0 => return None
+                continue
+            }
+            part := room / step
+            if step < 0 { begin = numbers.max(begin, part) } else { end = numbers.min(end, part) }
+        }
+        begin > end => None
+        at := (from: f64, by: f64, part: f64) -> int { int((from + by * part).round()) }
+        Some(
+            (at(from_x, dx, begin), at(from_y, dy, begin), at(from_x, dx, end), at(from_y, dy, end))
+        )
+    }
+    // Draws the cells that have a dot, over what is there.
+    pub draw := (&self, frame: &mut Frame, area: &Rect) {
+        across := self.width / 2
+        for y in 0..numbers.min(self.height / 4, area.height) {
+            for x in 0..numbers.min(across, area.width) {
+                cell := self.cells[y * across + x]
+                cell == 0 => continue
+                sign := {
+                    frame.ascii => plain(cell)
+                    str.from_rune(0x2800 + int(cell)).or(" ")
+                }
+                _ = frame.write(area.x + x, area.y + y, &sign, self.looks[y * across + x], 1)
+            }
+        }
+    }
+}
+// The bits of the dots in a character of braille, row by row.
+dots: List(u8) = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80]
+plain := (cell: u8) -> str {
+    (top, bottom) := (bits.and(cell, 0x1B) != 0, bits.and(cell, 0xE4) != 0)
+    { top and bottom => ":", top => "'", "." }
+}
+rounded := (a: int, by: int) -> int {
+    { a < 0 => (2 * a - by) / (2 * by), (2 * a + by) / (2 * by) }
+}
+
+// Draws a picture of two dots in each cell, one above the other, which are as wide as high in most
+// terminals. `dot` gives the color of each, of `area.width` across and twice `area.height` down.
+// Without colors it is drawn in signs, the brighter the denser.
+pub pixels := (frame: &mut Frame, area: &Rect, dot: (x: int, y: int) -> style.Color) {
+    for y in 0..area.height {
+        for x in 0..area.width {
+            (top, bottom) := (dot(x, 2 * y), dot(x, 2 * y + 1))
+            if frame.ascii or not frame.colored {
+                light := (shade(&top) + shade(&bottom)) / 2
+                at := numbers.min(light * ramp.len() / 256, ramp.len() - 1)
+                _ = frame.write(area.x + x, area.y + y, &ramp.slice(at, at + 1))
+            } else {
+                _ = frame.write(area.x + x, area.y + y, "▀", Style(top, bottom), 1)
+            }
+        }
+    }
+}
+ramp := " .:-=+*#%@"
+shade := (color: &style.Color) -> int {
+    (r, g, b) := color.rgb().or((0, 0, 0))
+    (r * 299 + g * 587 + b * 114) / 1000
+}
+
+test "lines of dots" {
+    mut one := Canvas.new(&Rect(0, 0, 3, 2))
+    one.line(0, 7, 5, 0)
+    mut frame := Frame.new(3, 2)
+    one.draw(&mut frame, &frame.area())
+    frame.str() == " ⢀⠎\n⡰⠁"
+}
+test "a line from far away costs no more than what is seen" {
+    mut one := Canvas.new(&Rect(0, 0, 3, 1))
+    one.line(-1_000_000_000, 1, 1_000_000_000, 1)
+    one.line(0, -1_000_000_000, 0, -5)
+    one.dot(9, 9)
+    mut frame := Frame.new(3, 1, ascii = True)
+    one.draw(&mut frame, &frame.area())
+    frame.str() == "'''"
+    mut none := Canvas.new(&Rect(0, 0, 0, 3))
+    none.line(0, 0, 9, 9)
+}
+test "a picture in halves of cells, and in signs" {
+    mut one := Frame.new(2, 1)
+    (white, black) := (style.Color.Rgb(255, 255, 255), style.Color.Rgb(0, 0, 0))
+    dot := (x: int, y: int) -> style.Color { { x + y == 1 => white, black } }
+    pixels(&mut one, &one.area(), dot)
+    one.str() == "▀▀" and one.cell(0, 0).style == Style(black, white)
+    one.colored = False
+    pixels(&mut one, &one.area(), (x, _) { { x == 0 => black, white } })
+    one.str() == " @"
+}

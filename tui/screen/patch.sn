@@ -1,18 +1,45 @@
 use screen.frame
 use screen.hostile
+use screen.rect
 use screen.style
 use std.layout
+use std.numbers
 use std.random
 
 // What to write so that a terminal that shows one frame shows the next. Only what differs is
 // written.
 
+// What the terminal understands.
+pub(screen) Means := (depth: style.Depth, links: bool = False)
+
+// How the cursor gets to a place of the frame: by its row and column on the screen, or from the row
+// of the frame where it stands now, for one that begins somewhere below a prompt.
+pub(screen) Way := Absolute | Below(int) {
+    pub(screen) go := (&mut self, out: &mut List(u8), x: int, y: int) {
+        &mut self is {
+            Absolute => out.push_str("\x1B[{y + 1};{x + 1}H")
+            Below(row) => {
+                if y < row { out.push_str("\x1B[{row - y}A") }
+                if y > row { out.push_str("\x1B[{y - row}B") }
+                out.push_str("\x1B[{x + 1}G")
+                row = y
+            }
+        }
+    }
+}
+
 // Both frames have the same size. Empty when nothing differs.
-pub patch := (old: &frame.Frame, new: &frame.Frame, depth: &style.Depth) -> List(u8) {
+pub(screen) patch := (
+    old: &frame.Frame
+    new: &frame.Frame
+    means: &Means
+    way: &mut Way
+) -> List(u8) {
     mut out: List(u8) = []
     // Where the terminal will write next, and how it is set to look.
     mut at: Option((int, int)) = None
     mut look: Option(u64) = None
+    mut linked: Option(str) = None
     for y in 0..new.height {
         new.is_row_of(old, y) => continue
         // Whether the terminal may have drawn one before wider than its cells, over those behind
@@ -31,32 +58,56 @@ pub patch := (old: &frame.Frame, new: &frame.Frame, depth: &style.Depth) -> List
             }
             doubtful := new.is_doubtful(here)
             spilled = spilled or doubtful or old.is_doubtful(here)
-            if at != Some((x, y)) { out.push_str("\x1B[{y + 1};{x + 1}H") }
+            if at != Some((x, y)) { way.go(&mut out, x, y) }
             wanted := new.look(here)
             if look != Some(wanted) {
-                out.push_str(&style.Style.unpacked(wanted).codes(depth))
+                out.push_str(&style.Style.unpacked(wanted).codes(&means.depth))
                 look = Some(wanted)
             }
             // Terminals differ in how wide they draw what is made of several characters. So its
             // cells are emptied first, and the place of the cursor is said anew afterwards.
             if doubtful and cells > 1 {
                 for _ in 0..cells { out.push(' ') }
-                out.push_str("\x1B[{y + 1};{x + 1}H")
+                way.go(&mut out, x, y)
+            }
+            if means.links {
+                target := new.target(here)
+                if target != linked {
+                    out.push_str("\x1B]8;;{target.or(&"")}\x1B\\")
+                    linked = target
+                }
             }
             new.spell(&mut out, here)
             x += cells
             at = { doubtful => None, Some((x, y)) }
         }
     }
+    if linked is Some(_) { out.push_str("\x1B]8;;\x1B\\") }
     if look is Some(_) { out.push_str("\x1B[0m") }
     out
+}
+// How many rows a terminal that became narrower has made of those of a frame up to `row`, since it
+// breaks each line that is too long now.
+pub(screen) broken := (shown: &frame.Frame, row: int, width: int) -> int {
+    mut out := 0
+    for y in 0..numbers.min(row, shown.height) {
+        mut used := shown.width
+        while used > 1 and shown.cell(used - 1, y) == frame.Cell() { used -= 1 }
+        out += numbers.max(numbers.div_ceil(used, numbers.max(width, 1)), 1)
+    }
+    out
+}
+full := Means(.Full, links = True)
+changed := (old: &frame.Frame, new: &frame.Frame) -> str {
+    mut way := Way.Absolute
+    str.from(&patch(old, new, &full, &mut way))
 }
 shown := (old: &str, new: &str) -> str {
     mut one := frame.Frame.new(8, 1)
     mut two := frame.Frame.new(8, 1)
     _ = one.write(0, 0, old)
     _ = two.write(0, 0, new)
-    str.from(&patch(&one, &two, &style.Depth.Full))
+    changed(&one, &two)
 }
 test "only what differs is written" {
     shown("abc", "abc") == ""
@@ -80,6 +131,31 @@ test "after what terminals draw differently the place is said again, and the res
     shown("", "e\xCC\x81x") == "\x1B[1;1H\x1B[0me\xCC\x81\x1B[1;2Hx      \x1B[0m"
     shown("⌚x", "⌚y") == "\x1B[1;3H\x1B[0my\x1B[0m"
 }
+test "a link is written when it comes, changes or goes" {
+    linked := (url: str) -> frame.Frame {
+        mut out := frame.Frame.new(3, 1)
+        _ = out.write(0, 0, "ab")
+        if url != "" { out.link(&rect.Rect(0, 0, 1, 1), &url) }
+        out
+    }
+    changed(&linked(""), &linked("u")) == "\x1B[1;1H\x1B[0m\x1B]8;;u\x1B\\a\x1B]8;;\x1B\\\x1B[0m"
+    changed(&linked("u"), &linked("v")) == "\x1B[1;1H\x1B[0m\x1B]8;;v\x1B\\a\x1B]8;;\x1B\\\x1B[0m"
+    changed(&linked("u"), &linked("")) == "\x1B[1;1H\x1B[0ma\x1B[0m"
+    changed(&linked("u"), &linked("u")) == ""
+}
+test "below a prompt the cursor goes from row to row" {
+    mut way := Way.Below(2)
+    mut two := frame.Frame.new(4, 3)
+    _ = two.write(0, 0, "a")
+    _ = two.write(3, 2, "b")
+    out := patch(&frame.Frame.new(4, 3), &two, &full, &mut way)
+    str.from(&out) == "\x1B[2A\x1B[1G\x1B[0ma\x1B[2B\x1B[4Gb\x1B[0m"
+    way is Below(2)
+    mut wide := frame.Frame.new(10, 3)
+    _ = wide.write(0, 0, "ten cells.")
+    _ = wide.write(0, 1, "short")
+    broken(&wide, 2, 4) == 5 and broken(&wide, 2, 10) == 2
+}
 test "hostile text gives no command and moves nothing" {
     for seed in 0..600 {
         mut dice := random.Rng.new(u64(seed))
@@ -88,12 +164,12 @@ test "hostile text gives no command and moves nothing" {
         mut old := frame.Frame.new(width, height)
         for _ in 0..3 {
             new := hostile.drawn(&mut dice, width, height)
-            shows.play(&str.from(&patch(&old, &new, &style.Depth.Full)))
+            shows.play(&changed(&old, &new))
             for at in 0..width * height {
                 mut wanted: List(u8) = []
                 new.spell(&mut wanted, at)
                 text := str.from(&wanted)
-                if text == "" or not hostile.is_sure(&text, layout.width(&text)) { continue }
+                text == "" or not hostile.is_sure(&text, layout.width(&text)) => continue
                 shows.cells[at] == text
             }
             old = new
