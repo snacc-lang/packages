@@ -121,7 +121,7 @@ test "what was added to a message that is signed once" {
 signer := () -> Option(dkim.Signer) {
     seed := base64.parse("nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A=").ok()?
     key := dkim.SigningKey.Ed25519(ed25519.PrivateKey.from(&seed)?)
-    key.record() != Some(record) => None
+    key.record() != record => None
     dkim.Signer.new("a.org", "one", key).ok()
 }
 test "signed, and read again" {

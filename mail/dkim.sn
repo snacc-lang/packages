@@ -31,12 +31,11 @@ pub SigningKey := Rsa(rsa.PrivateKey) | Ed25519(ed25519.PrivateKey) {
         }
         Err(wrong("there is no Ed25519 key in it, and no RSA key of 2048 bits or more"))
     }
-    // What stands in DNS for it, at `SELECTOR._domainkey.DOMAIN`. None for RSA, whose public half
-    // `std` does not write: `openssl pkey -pubout -outform der | base64 -w0` gives its `p`.
-    pub record := (&self) -> Option(str) {
+    // What stands in DNS for it, at `SELECTOR._domainkey.DOMAIN`.
+    pub record := (&self) -> str {
         self is {
-            Rsa(_) => None
-            Ed25519(key) => Some("v=DKIM1; k=ed25519; p={base64.print(&key.public().bytes())}")
+            Rsa(key) => "v=DKIM1; k=rsa; p={base64.print(&key.public().der())}"
+            Ed25519(key) => "v=DKIM1; k=ed25519; p={base64.print(&key.public().bytes())}"
         }
     }
     name := (&self) -> str { self is { Rsa(_) => "rsa-sha256", Ed25519(_) => "ed25519-sha256" } }
@@ -289,8 +288,9 @@ verifies := (
     text == "" => Err(Revoked)
     Ok(bytes) := base64.parse(&text) else => return Err(Key("`p` is no base64"))
     if kind == "rsa" {
-        Ok(key) := rsa.PublicKey.from_der(&bytes) else =>
-            return Err(Key("`p` is no RSA key of 2048 to 8192 bits"))
+        // Whoever checks has to take 1024 bits, RFC 8301, 3.2: old servers still sign with them.
+        Ok(key) := rsa.WeakKey.from_der(&bytes) else =>
+            return Err(Key("`p` is no RSA key of 1024 to 8192 bits"))
         Some(one) := rsa.Signature.from(signature) else => return Ok(False)
         return Ok(key.verifies_pkcs1(told, &one, rsa.Hash.Sha256))
     }
@@ -338,6 +338,26 @@ read := (value: &str, at: &headers.Span) -> Result(Signature, SignatureError) {
     Ok(Signature(domain, selector, names, all, at.copy()))
 }
 
+test "an old key of 1024 bits checks, and one of 768 does not" {
+    record := (key: &str) -> str { "v=DKIM1; k=rsa; p={key}" }
+    old := [
+        "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC7xRVVeP3JydfNxNlv63UCUoyK84lEtaKfpItVsLQRL8Ce"
+        "fQB1kEqVcxjRKup+1WC2MK1SCcGBTJwjdoUWc2zXiYuZTtqj9ARrTx123KZdr7+SU50RfYTOvDcPRTI/cBvX"
+        "tk0yUBk8FeW6Kf1y7gJqwL0fxjq+ikky4kd5LSyljQIDAQAB"
+    ].join("")
+    signature := base64.parse(&[
+        "lCO7PR8vZxVV0mcORJXqtHalU+XNc71Z2Icq8cG/opmEg/9p2F5dTW4OFhR7h0KhlANySa3Y+Ux1m8X2buqy"
+        "VptZWQ3zbU/eHn9xoHKZdxVaTIdhmJIkHa77Rlg+5ESV+sA5OXVUNw6K0UK8Er4UzENiBndrzxQmEcs+yj0d"
+        "XX0="
+    ].join(""))?
+    verifies(&record(&old), "rsa-sha256", &"hello".bytes(), &signature, True) == Ok(True)
+    verifies(&record(&old), "rsa-sha256", &"hallo".bytes(), &signature, True) == Ok(False)
+    short := [
+        "MHwwDQYJKoZIhvcNAQEBBQADawAwaAJhAMpfyQPyni9V0r5wHVuptdCg30UlroQUBujPdCORq7Lz3q+KLliJ"
+        "i+vMjDHVdJYeu1/sWTmxLPX5+1mpa7TwApgOo4lObjDhlePWL9IVL2IEd4Lgt0QJ5IohlQvq2GNm2QIDAQAB"
+    ].join("")
+    verifies(&record(&short), "rsa-sha256", &"hello".bytes(), &signature, True) is Err(Key(_))
+}
 test "the value of `b` counts as nothing, wherever it stands" {
     text := "DKIM-Signature: v=1; b=ab\r\n cd ; bh=x; d=y\r\n"
     str.from(&unended(&text, &canon.Simple)) == "DKIM-Signature: v=1; b=; bh=x; d=y"

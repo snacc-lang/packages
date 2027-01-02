@@ -47,7 +47,7 @@ now := 1_800_000_000 * time.second
 
 test "both kinds of key on one message" {
     rsa := mail.SigningKey.parse(&key)?
-    rsa.record() == None and "{rsa}" == "SigningKey"
+    rsa.record() == record and "{rsa}" == "SigningKey"
     signer := mail.Signer.new("a.org", "old", rsa)?
     ann := mail.Address.parse("ann@a.org")?
     it := mail.Message(ann.copy(), to = [ann], text = Some("hi"))

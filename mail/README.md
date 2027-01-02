@@ -106,7 +106,7 @@ signed := (sys: &System, it: &mail.Outgoing) -> Result(mail.Outgoing) {
 }
 ```
 
-The public half stands in DNS at `may._domainkey.example.org`. `key.record()` is its text for Ed25519, and for RSA it is `v=DKIM1; k=rsa; p=` with what `openssl pkey -in dkim.pem -pubout -outform der | base64 -w0` prints. Not everybody checks Ed25519 yet, so sign with RSA, or with both, one after the other.
+The public half stands in DNS at `may._domainkey.example.org`. `key.record()` is its text. Not everybody checks Ed25519 yet, so sign with RSA, or with both, one after the other.
 
 `mail.signatures(&bytes)` are those of a message that came, and `signature.check(&bytes, &record, now)` says whether one holds. Two things are up to you: to get the TXT record at `signature.place()`, and to compare `signature.domain` with the domain of `From`, since everybody can sign for a domain of their own. Believe only the headers that `signature.covers(name)`.
 
