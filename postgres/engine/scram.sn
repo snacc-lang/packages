@@ -48,6 +48,7 @@ pub Scram := (
         answer: &List(u8)
         rounds: (least: int, most: int)
     ) -> Result(List(u8), errors.Error) {
+        password == "" => Err(errors.Auth("the server asks for a password, and it is empty"))
         text := str.from(answer)
         parts := text.split(",")
         parts.len() < 3 => Err(wrong("its first message is cut short"))
@@ -94,11 +95,11 @@ pub Scram := (
 wrong := (why: str) -> errors.Error { errors.Auth("SCRAM: {why}") }
 
 mac := (key: &Secret(List(u8)), bytes: &List(u8)) -> hmac.Code(32) {
-    hmac.of(sha2.Sha256.new, key.reveal(), bytes)
+    hmac.of(sha2.Sha256.new, key, bytes)
 }
 // RFC 8018, with one block, which is as long as the hash. Every list of it is wiped when it goes.
 pbkdf2 := (password: &Secret(List(u8)), salt: &List(u8), rounds: int) -> Secret(List(u8)) {
-    base := hmac.Hasher.new(sha2.Sha256.new, password.reveal())
+    base := hmac.Hasher.new(sha2.Sha256.new, password)
     mut step := base.again()
     step.push(salt)
     step.push(&[0, 0, 0, 1])
