@@ -141,7 +141,7 @@ pub connections := (sys: &System) -> Result {
         side is {
             Serves => {
                 serve(ctf.over(door.accept()?))?
-                identity := tls.Identity.from(&chain, &key).ok_or("no identity")?
+                identity := tls.Identity.from(&chain, &key.bytes())?
                 server := tls.Server(&identity, &sys.random, &sys.clock)
                 serve(ctf.over(server.accept(door.accept()?)?))
             }
