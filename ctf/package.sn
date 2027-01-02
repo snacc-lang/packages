@@ -16,7 +16,7 @@ use tube
 // For who plays capture the flag: talks with programs and services, builds payloads, and reads ELF
 // files.
 
-about := package.About("snacc/ctf", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/ctf", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 // Talking.
 pub Tube := tube.Tube

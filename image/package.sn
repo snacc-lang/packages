@@ -19,7 +19,7 @@ use std.time
 
 // Pictures in memory, and PNG, JPEG, GIF, QOI, BMP and PPM.
 
-about := package.About("snacc/image", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/image", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 pub Picture := picture.Picture
 pub Pixel := pixels.Pixel

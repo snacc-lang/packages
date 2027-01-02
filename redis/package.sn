@@ -28,7 +28,7 @@ use std.package
 // Redis and Valkey over their own protocol: connections with TLS, typed commands, pools,
 // pipelines, transactions, channels and streams.
 
-about := package.About("snacc/redis", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/redis", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 // Connecting.
 pub Client := client.Client

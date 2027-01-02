@@ -10,7 +10,7 @@ use wire
 // The IANA time zone database inside of a program, for systems that have none, like Windows. It
 // carries the text that the database is published as, and works out a zone when it is asked for.
 
-about := package.About("snacc/tzdata", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/tzdata", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 // The release of the database, like `2026f`.
 pub version := () -> str {

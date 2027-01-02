@@ -13,7 +13,7 @@ use tree
 
 // XML 1.0 with namespaces: events from a stream, a tree, and records by their types.
 
-about := package.About("snacc/xml", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/xml", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 // The name of an element, an attribute or a variant, as in every format.
 pub Key := record.Key

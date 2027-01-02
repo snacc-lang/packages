@@ -17,7 +17,7 @@ written := use std.secret.text
 
 // One-time passwords: HOTP (RFC 4226), TOTP (RFC 6238) and the `otpauth://` address.
 
-about := package.About("snacc/otp", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/otp", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 // The hash. Most apps know only `Sha1`, which is sound inside HMAC.
 pub Algorithm := Sha1 | Sha256 | Sha512 {

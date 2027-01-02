@@ -5,7 +5,7 @@ use std.package
 // Signatures on secp256k1, the curve of Bitcoin: ECDSA as Bitcoin and Ethereum have it, and those
 // of BIP 340. The number of a private key is one for both, and nothing else is.
 
-about := package.About("snacc/secp256k1", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/secp256k1", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 // Signs with ECDSA and SHA-256.
 pub PrivateKey := ecdsa.PrivateKey

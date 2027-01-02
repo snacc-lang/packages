@@ -7,7 +7,7 @@ use std.testing
 
 // Base58 as Bitcoin writes it, and Base58Check.
 
-about := package.About("snacc/base58", version = "0.1.0", snacc = "0.1", license = "Unlicense")
+about := package.About("snacc/base58", version = "0.2.0", snacc = "0.1", license = "Unlicense")
 
 // The 58 characters and their order. Bitcoin's are those of IPFS and Solana too.
 pub Alphabet := Bitcoin | Ripple | Flickr {
