@@ -1,0 +1,70 @@
+use measure
+use sqlite
+
+// The same work as `rust/`, with `rusqlite`, on the SQLite of the system and a database in memory.
+// `sh bench/run.sh sqlite` runs both.
+
+Row := (id: int, name: str, score: f64, seen: Option(int))
+
+count := 10_000
+
+filled := () -> sqlite.Database {
+    db := sqlite.memory().expect("a database")
+    db.run("create table item(id integer primary key, name text not null, score real, seen int)")
+        .expect("a table")
+    insert(&db)
+    db
+}
+insert := (db: &sqlite.Database) {
+    mut tx := db.begin().expect("a transaction")
+    for i in 0..count {
+        seen := { i % 2 == 0 => Some(i * 100_000), None }
+        _ = db.exec("insert into item values(?, ?, ?, ?)", (i, "item number", f64(i) + 0.5, seen))
+            .expect("a row")
+    }
+    tx.commit().expect("it commits")
+}
+
+main := (sys: System) {
+    run := measure.Runner.new(&sys)
+    db := filled()
+    run.case("insert.10k", () {
+        db.run("delete from item").expect("it is empty")
+        insert(&db)
+        count
+    })
+    run.case("all.records", () {
+        rows: Result(List(Row), sqlite.Error) = db.all("select * from item")
+        { rows } is { Ok(all) => all.len(), Err(why) => panic(why.str()) }
+    })
+    run.case("all.ints", () {
+        rows: Result(List(int), sqlite.Error) = db.all("select id from item")
+        { rows } is { Ok(all) => all.len(), Err(why) => panic(why.str()) }
+    })
+    run.case("rows.tuples", () {
+        none := ()
+        rows: Result(sqlite.Rows((int, str, f64)), sqlite.Error) = db.rows(
+            "select id, name, score from item"
+            none
+        )
+        mut sum := 0
+        { rows } is {
+            Ok(all) => {
+                for row in all {
+                    (id, _, _) := row.expect("a row")
+                    sum += id
+                }
+            }
+            Err(why) => panic(why.str())
+        }
+        sum
+    })
+    run.case("one.10k", () {
+        mut sum := 0
+        for i in 0..count {
+            got: Result(int, sqlite.Error) = db.one("select id from item where id = ?", i)
+            sum += got.expect("the row")
+        }
+        sum
+    })
+}

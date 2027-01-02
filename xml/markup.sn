@@ -174,7 +174,7 @@ pub characters := (
     Ok(())
 }
 // The first `&` or `>` from `from` on, or `to`.
-special := (src: &List(u8), from: int, to: int) -> int {
+pub special := (src: &List(u8), from: int, to: int) -> int {
     mut at := from
     while at + 32 <= to {
         block: Simd(u8, 32) = Simd.load(src, at)

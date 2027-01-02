@@ -7,12 +7,16 @@ pub Sample := interface {
     depth: () -> int
 }
 u8 {
+    @Inline(Always)
     pub deep := (&self) -> u16 { u16(self) * 257 }
+    @Inline(Always)
     pub of_deep := (v: u16) -> u8 { u8.truncate((u32(v) * 255 + 32895) / 65_536) }
     pub depth := () -> int { 8 }
 }
 u16 {
+    @Inline(Always)
     pub deep := (&self) -> u16 { self }
+    @Inline(Always)
     pub of_deep := (v: u16) -> u16 { v }
     pub depth := () -> int { 16 }
 }
@@ -34,40 +38,49 @@ pub Pixel := interface {
 }
 
 // How bright a color looks, by the weights of JPEG, so that gray stays as it is.
+@Inline(Always)
 pub luma := (c: &Rgba(u16)) -> u16 {
     u16((u32(c.r) * 19_595 + u32(c.g) * 38_470 + u32(c.b) * 7_471 + 32_768) / 65_536)
 }
 
 pub Gray(T: Sample) := (v: T) {
+    @Inline(Always)
     pub rgba := (&self) -> Rgba(u16) {
         v := self.v.deep()
         Rgba(v, v, v, 65_535)
     }
+    @Inline(Always)
     pub of := (c: Rgba(u16)) -> Gray(T) { Gray(T.of_deep(luma(&c))) }
     pub layout := () -> Layout { Layout(False, False, T.depth()) }
 }
 
 pub GrayAlpha(T: Sample) := (v: T, a: T) {
+    @Inline(Always)
     pub rgba := (&self) -> Rgba(u16) {
         v := self.v.deep()
         Rgba(v, v, v, self.a.deep())
     }
+    @Inline(Always)
     pub of := (c: Rgba(u16)) -> GrayAlpha(T) { GrayAlpha(T.of_deep(luma(&c)), T.of_deep(c.a)) }
     pub layout := () -> Layout { Layout(False, True, T.depth()) }
 }
 
 pub Rgb(T: Sample) := (r: T, g: T, b: T) {
+    @Inline(Always)
     pub rgba := (&self) -> Rgba(u16) {
         Rgba(self.r.deep(), self.g.deep(), self.b.deep(), 65_535)
     }
+    @Inline(Always)
     pub of := (c: Rgba(u16)) -> Rgb(T) { Rgb(T.of_deep(c.r), T.of_deep(c.g), T.of_deep(c.b)) }
     pub layout := () -> Layout { Layout(True, False, T.depth()) }
 }
 
 pub Rgba(T: Sample) := (r: T, g: T, b: T, a: T) {
+    @Inline(Always)
     pub rgba := (&self) -> Rgba(u16) {
         Rgba(self.r.deep(), self.g.deep(), self.b.deep(), self.a.deep())
     }
+    @Inline(Always)
     pub of := (c: Rgba(u16)) -> Rgba(T) {
         Rgba(T.of_deep(c.r), T.of_deep(c.g), T.of_deep(c.b), T.of_deep(c.a))
     }

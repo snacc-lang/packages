@@ -1,0 +1,16 @@
+[package]
+name = "mail-peer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+peer = { path = "../../../bench/peer" }
+mail-parser = "0.11"
+mail-builder = "0.4"
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[workspace]

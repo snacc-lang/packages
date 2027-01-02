@@ -1,0 +1,52 @@
+use mail
+use measure
+use std.strings
+use std.testing
+
+// The same work as `rust/`: reading with `mail-parser` and writing with `mail-builder`.
+// `sh bench/run.sh mail` runs both.
+
+// A message with a text, a page and a file of `size` bytes.
+made := (size: int) -> List(u8) {
+    mut body: List(u8) = []
+    for i in 0..size { body.push(u8.truncate(i * 31 + i / 251)) }
+    ann := mail.Address.from("ann@example.org", name = "Ann Müller").expect("an address")
+    it := mail.Message(
+        ann
+        to = mail.Address.parse_all("Bob <bob@example.com>, eve@example.com").expect("addresses")
+        subject = "Grüße from the quarterly report, with a subject long enough to be folded"
+        text = Some("A line of the text, with an umlaut: ü.\r\n".repeat(40))
+        html = Some("<p>A line of the page, with an umlaut: ü.</p>\r\n".repeat(40))
+        files = [mail.File("report.bin", body)]
+    )
+    out := it.outgoing(&testing.entropy(1), &testing.clock(0)).expect("a message")
+    out.bytes().copy()
+}
+headers := () -> List(u8) {
+    mut out := "".bytes()
+    for i in 0..200 {
+        out.push_str(
+            &"Received: from host{i}.example.org (host{i} [192.0.2.1])\r\n\tby mx.example.com; Tue, 1 Jul 2026 10:52:37 +0200\r\n"
+        )
+    }
+    out.push_str(
+        &"Subject: =?utf-8?q?Gr=C3=BC=C3=9Fe?= =?utf-8?b?5pel5pys?=\r\nFrom: Ann <ann@example.org>\r\n\r\nhi\r\n"
+    )
+    out
+}
+
+main := (sys: System) {
+    run := measure.Runner.new(&sys)
+    small := run.bytes("small.eml", made(1_000))
+    large := run.bytes("large.eml", made(1_000_000))
+    many := run.bytes("headers.eml", headers())
+    parse := (bytes: &List(u8)) -> int {
+        got := mail.parse(bytes).expect("a message")
+        got.files().len() + got.subject.len()
+    }
+    run.case("parse.small", () { parse(&small) })
+    run.case("parse.large", () { parse(&large) })
+    run.case("parse.headers", () { parse(&many) })
+    run.case("write.small", () { { made(1_000).len() > 1_000 => 1, 0 } })
+    run.case("write.large", () { { made(1_000_000).len() > 1_000_000 => 1, 0 } })
+}

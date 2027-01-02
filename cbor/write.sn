@@ -31,11 +31,11 @@ nulls := "Option(Option(T)) has one null for two cases"
 pub write(T) := (value: &T, out: &mut Writer) {
     if T is bool { wire.put(&mut out.bytes, &Head.Flag(value)), return }
     if T is Integer {
-        head := int.from(value) is {
-            Some(n) => Head.Signed(n)
-            None => Head.Unsigned(u64.truncate(value))
+        // Not by way of a `Head`, which costs as much again as the bytes do.
+        int.from(value) is {
+            Some(n) and n < 0 => wire.lead(&mut out.bytes, 1, u64(-1 - n))
+            _ => wire.lead(&mut out.bytes, 0, u64.truncate(value))
         }
-        wire.put(&mut out.bytes, &head)
         return
     }
     if T is f32 { wire.put(&mut out.bytes, &Head.Single(value)), return }

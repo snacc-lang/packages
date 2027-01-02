@@ -71,8 +71,7 @@ pub start := (src: &List(u8), at: &mut int) -> Result(Start, problem.Problem) {
     if more >= 24 and more < 28 {
         size := bits.shl(1, more - 24)
         if size > src.len() - at { return Err(cut()) }
-        n = 0
-        for i in 0..size { n = n * 256 + u64(src[at + i]) }
+        n = wide(src, at, size)
         at += size
     }
     more >= 28 and (more < 31 or major < 2 or major == 6) => Err(bad(first))
@@ -81,6 +80,24 @@ pub start := (src: &List(u8), at: &mut int) -> Result(Start, problem.Problem) {
         problem.Expected("a simple value from 32 to 255", n.str())
     )
     Ok(Start(major, more, n))
+}
+// The 1, 2, 4 or 8 bytes at `at` as a number.
+wide := (src: &List(u8), at: int, size: int) -> u64 {
+    size is {
+        1 => u64(src[at])
+        2 => {
+            two: u16 = binary.read(src, at, .Big)
+            u64(two)
+        }
+        4 => {
+            four: u32 = binary.read(src, at, .Big)
+            u64(four)
+        }
+        _ => {
+            eight: u64 = binary.read(src, at, .Big)
+            eight
+        }
+    }
 }
 // The head at `at`.
 pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
@@ -143,7 +160,7 @@ chunks := (src: &List(u8), at: &mut int, major: int) -> Result(List(u8), problem
     Ok(out)
 }
 // The major type and its number, as short as it goes.
-lead := (out: &mut List(u8), major: int, n: u64) { lead_as(out, major, n, least(n)) }
+pub lead := (out: &mut List(u8), major: int, n: u64) { lead_as(out, major, n, least(n)) }
 // The least `more` of a start that holds `n`. Below 24 it is the number itself.
 pub least := (n: u64) -> int {
     n < 24 => int(n)

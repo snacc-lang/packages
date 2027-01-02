@@ -10,10 +10,13 @@ use std.numbers
 // A mask says which bits of a pixel are one channel.
 Channel := (mask: u32, shift: int, most: int) {
     // The channel of a pixel as 8 bits.
+    @Inline(Always)
     of := (&self, pixel: u32) -> u8 {
         self.most == 0 => 0
-        value := int(bits.shr(bits.and(pixel, self.mask), self.shift))
-        u8.truncate((value * 255 + self.most / 2) / self.most)
+        value := bits.shr(bits.and(pixel, self.mask), self.shift)
+        // Nearly every mask is a byte, which is the value itself.
+        self.most == 255 => u8.truncate(value)
+        u8.truncate((int(value) * 255 + self.most / 2) / self.most)
     }
 }
 
@@ -179,9 +182,23 @@ pub read := (src: &List(u8), limits: &Limits) -> Result(Sheet, Error) {
     if not plain { indices = unpacked(src, &file)? }
     mut out: List(u8) = []
     out.reserve(width * height * channels)
+    // Blue, green and red as bytes, what nearly every file of 24 bits has.
+    bgr := file.depth == 24
+        and file.masks[0].mask == 0x00FF_0000
+        and file.masks[1].mask == 0x0000_FF00
+        and file.masks[2].mask == 0x0000_00FF
     for y in 0..height {
         line := { file.downward => y, height - 1 - y }
         row := file.start + line * stride
+        if bgr {
+            for x in 0..width {
+                at := row + x * 3
+                out.push(src[at + 2])
+                out.push(src[at + 1])
+                out.push(src[at])
+            }
+            continue
+        }
         for x in 0..width {
             if file.depth <= 8 {
                 mut index := 0

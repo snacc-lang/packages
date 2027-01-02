@@ -80,7 +80,9 @@ Bits := (out: List(u8), held: int, have: int) {
 // Packs values below `2^size`. The table of what was seen is a hash table of `key, code`.
 pub pack := (src: &List(u8), size: int) -> List(u8) {
     clear := bits.shl(1, size)
-    room := 8191
+    // Twice as many as there are codes at most, and a power of two, so that no place needs a
+    // division.
+    room := 8192
     mut keys: List(int) = List.repeat(-1, room)
     mut codes: List(int) = List.repeat(0, room)
     mut writer := Bits([], 0, 0)
@@ -92,7 +94,7 @@ pub pack := (src: &List(u8), size: int) -> List(u8) {
         for i in 1..src.len() {
             value := int(src[i])
             key := seen * 256 + value
-            mut slot := key % room
+            mut slot := bits.shr(key *% 0x9E37_79B1, 19) % room
             while keys[slot] >= 0 and keys[slot] != key { slot = (slot + 1) % room }
             if keys[slot] == key {
                 seen = codes[slot]

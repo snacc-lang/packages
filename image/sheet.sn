@@ -98,19 +98,23 @@ direct(P) := (
     out: &mut List(P)
 ) -> bool {
     layout.depth != 8 => False
+    step := layout.channels()
     P is {
+        // Alpha that the pixel has no room for is left out, as `of` does it.
         Rgb(u8) => {
-            if not layout.color or layout.alpha { return False }
+            if not layout.color { return False }
             for i in 0..count {
-                at := from + i * 3
+                at := from + i * step
                 out.push(Rgb(data[at], data[at + 1], data[at + 2]))
             }
         }
         Rgba(u8) => {
-            if not layout.color or not layout.alpha { return False }
+            if not layout.color { return False }
+            alpha := layout.alpha
             for i in 0..count {
-                at := from + i * 4
-                out.push(Rgba(data[at], data[at + 1], data[at + 2], data[at + 3]))
+                at := from + i * step
+                a := { alpha => data[at + 3], 255 }
+                out.push(Rgba(data[at], data[at + 1], data[at + 2], a))
             }
         }
         Gray(u8) => {

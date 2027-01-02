@@ -1,0 +1,85 @@
+use measure
+use std.strings
+use xml
+
+// The same work as `rust/`, with `quick-xml` for events and records and `roxmltree` for a tree.
+// `sh bench/run.sh xml` runs both.
+
+@xml.Key("feed")
+Feed := (entry: List(Entry))
+@xml.Key("entry")
+Entry := (
+    @xml.Place.Attr id: int
+    title: str
+    link: str
+    summary: str
+    score: f64
+)
+
+// A feed as a server gives it.
+feed := (count: int) -> str {
+    mut out: List(u8) = []
+    out.push_str(&"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed>\n")
+    for i in 0..count {
+        out.push_str(&"  <entry id=\"{i}\">\n    <title>Item number {i} &amp; more</title>\n")
+        out.push_str(&"    <link>https://example.com/items/{i}?a=1</link>\n")
+        out.push_str(&"    <summary>the quick brown fox jumps over the lazy dog, twice and ")
+        out.push_str(&"then once more for good measure</summary>\n")
+        out.push_str(&"    <score>{i}.5</score>\n  </entry>\n")
+    }
+    out.push_str(&"</feed>\n")
+    str.from(&out)
+}
+// Mostly markup: short elements with attributes, and namespaces.
+dense := (count: int) -> str {
+    mut out: List(u8) = []
+    out.push_str(&"<s:svg xmlns:s=\"urn:svg\" xmlns=\"urn:other\">")
+    for i in 0..count {
+        out.push_str(&"<s:rect x=\"{i}\" y=\"2\" width=\"3\" height=\"4\" fill=\"#fff\"/>")
+    }
+    out.push_str(&"</s:svg>")
+    str.from(&out)
+}
+
+// How many elements there are, by the events alone.
+events := (src: &str) -> int {
+    mut from := xml.scan(src.copy())
+    mut count := 0
+    while from.next() is Some(got) {
+        Ok(event) := got else => panic("it is XML")
+        if event is Start(_) { count += 1 }
+    }
+    count
+}
+tree := (src: &str) -> xml.Element {
+    got: Result(xml.Element, xml.Error) = xml.parse(src.copy())
+    { got } is { Ok(root) => root, Err(error) => panic(error.str()) }
+}
+records := (src: &str) -> Feed {
+    got: Result(Feed, xml.Error) = xml.parse(src.copy())
+    { got } is { Ok(all) => all, Err(error) => panic(error.str()) }
+}
+
+main := (sys: System) {
+    run := measure.Runner.new(&sys)
+    small := run.input("small.xml", feed(1))
+    large := run.input("feed.xml", feed(2000))
+    marks := run.input("dense.xml", dense(10_000))
+    run.case("events.small", () { events(&small) })
+    run.case("events.feed", () { events(&large) })
+    run.case("events.dense", () { events(&marks) })
+    run.case("tree.feed", () { tree(&large).elements().len() })
+    run.case("tree.dense", () { tree(&marks).elements().len() })
+    run.case("records.small", () { records(&small).entry.len() })
+    run.case("records.feed", () { records(&large).entry.len() })
+    all := records(&large)
+    run.case("print.records", () {
+        Ok(text) := xml.print(&all) else => panic("it prints")
+        text.len() / 1000
+    })
+    root := tree(&marks)
+    run.case("print.tree", () {
+        Ok(text) := xml.print(&root) else => panic("it prints")
+        text.len() / 1000
+    })
+}

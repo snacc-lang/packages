@@ -2,13 +2,16 @@ use picture.Picture
 use pixels.(Pixel, Rgba)
 use std.lists
 use std.maps
+use std.numbers
 use std.sort
 
 // Median cut: the box of colors that spreads the most is halved until there are enough boxes, and
 // each becomes the mean of what is in it.
 
-Entry := (color: Rgba(u16), count: int)
+// A color, how many pixels have it, and its number in the order of the picture.
+Entry := (color: Rgba(u16), count: int, place: int)
 
+@Inline(Always)
 channel := (c: &Rgba(u16), which: int) -> u16 {
     which is {
         0 => c.r
@@ -20,16 +23,18 @@ channel := (c: &Rgba(u16), which: int) -> u16 {
 
 // The channel of `from..to` that spreads the most, and how far.
 widest := (all: &List(Entry), from: int, to: int) -> (which: int, spread: int) {
+    mut low: Array(u16, 4) = .repeat(65_535)
+    mut high: Array(u16, 4) = .repeat(0)
+    for i in from..to {
+        for which in 0..4 {
+            v := channel(&all[i].color, which)
+            low[which] = numbers.min(low[which], v)
+            high[which] = numbers.max(high[which], v)
+        }
+    }
     mut best := (which = 0, spread = 0)
     for which in 0..4 {
-        mut low: u16 = 65_535
-        mut high: u16 = 0
-        for i in from..to {
-            v := channel(&all[i].color, which)
-            if v < low { low = v }
-            if v > high { high = v }
-        }
-        spread := int(high) - int(low)
+        spread := int(high[which]) - int(low[which])
         if spread > best.spread { best = (which = which, spread = spread) }
     }
     best
@@ -55,25 +60,35 @@ pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
     if most < 1 { panic("cannot quantize to {most} colors") }
     mut seen: maps.Map(u64, int) = maps.Map.new()
     mut all: List(Entry) = []
+    // The number of the color of each pixel.
+    mut places: List(int) = []
+    places.reserve(from.pixels.len())
     for pixel in &from.pixels {
         c := pixel.rgba()
         id := key(&c)
         seen.find(&id) is {
-            Some(at) => all[seen.values()[at]].count += 1
+            Some(at) => {
+                place := seen.values()[at]
+                all[place].count += 1
+                places.push(place)
+            }
             None => {
-                seen.set(id, all.len())
-                all.push(Entry(c, 1))
+                place := all.len()
+                seen.set(id, place)
+                places.push(place)
+                all.push(Entry(c, 1, place))
             }
         }
     }
     all.len() <= most => Picture(from.width, from.height, from.pixels.copy())
     mut boxes: List((from: int, to: int)) = [(from = 0, to = all.len())]
+    // Of each box, so that only the two that a cut makes are gone through again.
+    mut spreads := [widest(&all, 0, all.len())]
     while boxes.len() < most {
         mut pick := -1
         mut split := (which = 0, spread = 0)
-        for i in 0..boxes.len() {
-            found := widest(&all, boxes[i].from, boxes[i].to)
-            if found.spread > split.spread { pick = i, split = found }
+        for i in 0..spreads.len() {
+            if spreads[i].spread > split.spread { pick = i, split = spreads[i].copy() }
         }
         pick < 0 => break
         range := boxes[pick].copy()
@@ -90,19 +105,19 @@ pub quantized(P: Pixel) := (from: &Picture(P), most: int) -> Picture(P) {
             before * 2 >= total => break
         }
         for i in 0..part.len() { all[range.from + i] = part[i].copy() }
-        boxes[pick] = (from = range.from, to = range.from + cut)
-        boxes.push((from = range.from + cut, to = range.to))
+        middle := range.from + cut
+        boxes[pick] = (from = range.from, to = middle)
+        boxes.push((from = middle, to = range.to))
+        spreads[pick] = widest(&all, range.from, middle)
+        spreads.push(widest(&all, middle, range.to))
     }
-    mut chosen: maps.Map(u64, Rgba(u16)) = maps.Map.new()
+    mut chosen: List(Rgba(u16)) = List.repeat(Rgba(0, 0, 0, 0), all.len())
     for range in &boxes {
         color := mean(&all, range.from, range.to)
-        for i in range.from..range.to { chosen.set(key(&all[i].color), color.copy()) }
+        for i in range.from..range.to { chosen[all[i].place] = color.copy() }
     }
     mut out: List(P) = []
     out.reserve(from.pixels.len())
-    for pixel in &from.pixels {
-        c := pixel.rgba()
-        out.push(P.of(chosen.get(&key(&c)).expect("every color was counted")))
-    }
+    for place in &places { out.push(P.of(chosen[place].copy())) }
     Picture(from.width, from.height, out)
 }

@@ -235,8 +235,8 @@ pub held := (oid: u32, bytes: &List(u8), from: int, to: int) -> int {
     plain := head + to - from
     oid == oids.numeric => plain + numeric.spread(bytes, from, to)
     oid == oids.json or oid == oids.jsonb => plain + node * items(bytes, from, to)
-    Some(element) := oids.element(oid) else => plain
     to - from < 20 => plain
+    Some(element) := oids.element(oid) else => plain
     mut at := from + 20
     mut out := plain
     while to - at >= 4 {

@@ -1,0 +1,11 @@
+# What the Rust side of each `PACKAGE/bench` shares: reading what the program in snacc wrote, measuring
+# the same work and printing both.
+[package]
+name = "peer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+
+[workspace]

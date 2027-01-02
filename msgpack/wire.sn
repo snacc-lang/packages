@@ -113,8 +113,21 @@ pub head := (src: &List(u8), at: &mut int) -> Result(Head, problem.Problem) {
 }
 wide := (src: &List(u8), at: &mut int, size: int) -> Result(u64, problem.Problem) {
     size > src.len() - at => Err(cut())
-    mut n: u64 = 0
-    for i in 0..size { n = n * 256 + u64(src[at + i]) }
+    n := size is {
+        1 => u64(src[at])
+        2 => {
+            two: u16 = binary.read(src, at, .Big)
+            u64(two)
+        }
+        4 => {
+            four: u32 = binary.read(src, at, .Big)
+            u64(four)
+        }
+        _ => {
+            eight: u64 = binary.read(src, at, .Big)
+            eight
+        }
+    }
     at += size
     Ok(n)
 }
@@ -132,7 +145,8 @@ extension := (src: &List(u8), at: &mut int, n: int) -> Result(Head, problem.Prob
     kind := i8.truncate(wide(src, at, 1)?)
     Ok(Ext(kind, taken(src, at, n)?))
 }
-unsigned := (out: &mut List(u8), n: u64) {
+// An integer from 0 on, as short as it goes.
+pub unsigned := (out: &mut List(u8), n: u64) {
     if n < 0x80 {
         out.push(u8(n))
     } else if n < 0x100 {
@@ -149,7 +163,8 @@ unsigned := (out: &mut List(u8), n: u64) {
         binary.push(out, n, binary.Big)
     }
 }
-negative := (out: &mut List(u8), n: int) {
+// One below 0.
+pub negative := (out: &mut List(u8), n: int) {
     if n >= -32 {
         out.push(u8.truncate(n))
     } else if n >= -128 {

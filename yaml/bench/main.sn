@@ -1,0 +1,83 @@
+use measure
+use std.strings
+use yaml
+
+// The same work as `rust/`, with `serde-saphyr` for types and `saphyr` for any value.
+// `sh bench/run.sh yaml` runs both.
+
+Record := (
+    id: int
+    name: str
+    active: bool
+    score: f64
+    tags: List(str)
+    owner: Owner
+)
+Owner := (login: str, since: int)
+
+// A list of mappings in block style, as a configuration file has them.
+records := (count: int) -> str {
+    mut out: List(u8) = []
+    for i in 0..count {
+        out.push_str(
+            &"- id: {i}\n  name: item number {i}\n  active: {i % 3 == 0}\n  score: {i}.5\n"
+        )
+        out.push_str(&"  tags:\n    - red\n    - \"two words\"\n")
+        out.push_str(&"  owner: \{login: user{i % 17}, since: {2000 + i % 25}\}\n")
+    }
+    str.from(&out)
+}
+// Long texts: a block, a quoted one with escapes and a plain one over lines.
+texts := (count: int) -> str {
+    mut out: List(u8) = []
+    line := "the quick brown fox jumps over the lazy dog and keeps on running"
+    for i in 0..count {
+        out.push_str(&"block{i}: |\n")
+        for _ in 0..8 { out.push_str(&"  {line}\n") }
+        out.push_str(&"quoted{i}: \"{line}\\t{line} \\u00e9\\n\"\n")
+        out.push_str(&"plain{i}: {line}\n  {line}\n")
+    }
+    str.from(&out)
+}
+// One large mapping between brackets, which is JSON.
+flow := (count: int) -> str {
+    mut parts: List(str) = []
+    for i in 0..count { parts.push("\"key{i}\": [{i}, true, null, \"value {i}\", {i}.25]") }
+    "\{{parts.join(", ")}\}"
+}
+
+values := (src: &str) -> int {
+    Ok(found) := yaml.parse(src) else => panic("it is YAML")
+    got: yaml.Value = found
+    got is {
+        Array(all) => all.len()
+        Object(all) => all.len()
+        _ => 0
+    }
+}
+typed := (src: &str) -> List(Record) {
+    got: Result(List(Record), yaml.Error) = yaml.parse(src)
+    { got } is { Ok(all) => all, Err(error) => panic(error.str()) }
+}
+
+main := (sys: System) {
+    run := measure.Runner.new(&sys)
+    small := run.input("small.yaml", records(3))
+    large := run.input("records.yaml", records(1000))
+    long := run.input("texts.yaml", texts(100))
+    json := run.input("flow.yaml", flow(1000))
+    run.case("typed.small", () { typed(&small).len() })
+    run.case("typed.records", () { typed(&large).len() })
+    run.case("value.records", () { values(&large) })
+    run.case("value.texts", () { values(&long) })
+    run.case("value.flow", () { values(&json) })
+    all := typed(&large)
+    run.case("print.records", () {
+        Ok(text) := yaml.print(&all) else => panic("it prints")
+        typed(&text).len()
+    })
+    run.case("set.records", () {
+        Ok(text) := yaml.set(&large, "/500/name", &"other") else => panic("it is there")
+        typed(&text).len()
+    })
+}

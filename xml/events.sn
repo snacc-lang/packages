@@ -202,7 +202,12 @@ Reader(R: io.Reader) {
         Ok(True)
     }
     // Whether `count` bytes are there from `at` on, once more have been read as needed.
+    @Inline(Always)
     have := (&mut self, count: int) -> Result(bool, errors.Error) {
+        self.window.held.len() - self.window.at >= count => Ok(True)
+        self.read_to(count)
+    }
+    read_to := (&mut self, count: int) -> Result(bool, errors.Error) {
         while self.window.held.len() - self.window.at < count {
             not self.more()? => return Ok(False)
         }
@@ -344,6 +349,8 @@ Reader(R: io.Reader) {
     text := (&mut self) -> Result(Option(str), errors.Error) {
         start := self.window.gone + self.window.at
         mut out: List(u8) = []
+        // Most texts are one run without a reference, and are cut out of the window as they stand.
+        self.plain()? is Some(text) => Ok(Some(text))
         while self.have(1)? {
             if self.window.held[self.window.at] != '<' {
                 end := self.end(Piece.Text, 0)?
@@ -381,6 +388,20 @@ Reader(R: io.Reader) {
         }
         out.len() == 0 => Ok(None)
         Ok(Some(str.from(&out)))
+    }
+    // Takes the text at `at`, if all of it is there without a reference, a `>` or a CDATA section.
+    plain := (&mut self) -> Result(Option(str), errors.Error) {
+        Some(stop) := bytes.find(&self.window.held, "<", self.window.at) else => return Ok(None)
+        from := self.window.at
+        stop == from or markup.special(&self.window.held, from, stop) != stop => Ok(None)
+        self.from is Some(_) and stop + 1 - from > self.limits.size => Ok(None)
+        self.window.at = stop
+        if self.looks("<![CDATA[")? {
+            self.window.at = from
+            return Ok(None)
+        }
+        // Looking may have read more, which moves nothing that is held.
+        Ok(Some(chars.cut(&self.window.held, from, stop)))
     }
     comment := (&mut self) -> Result(Event, errors.Error) {
         end := self.end(Piece.Until("-->"), 4)?

@@ -15,7 +15,7 @@ use std.strings
 
 // What happens to the statement of SQLite when this is dropped. One that was lent to `Rows` stays
 // with the `Statement` that it came from.
-pub(engine) Release := Kept | Lent(&Statement)
+pub(engine) Release := Kept(int) | Lent(&Statement)
 
 // PERSISTENT: it will be around for a while.
 persistent: u32 = 1
@@ -33,10 +33,10 @@ pub Statement := priv (
     pub drop := (&mut self) {
         // One that is lent stays as it is: other rows of the same statement may be read by now.
         self.release is {
-            Kept => {
+            Kept(slot) => {
                 _ = linked.reset(self.stmt)
                 _ = linked.clear(self.stmt)
-                self.db.give(self.stmt, linked.sql(self.stmt).address)
+                self.db.give(self.stmt, slot)
             }
             Lent(_) => ()
         }
@@ -230,7 +230,8 @@ prepared := (
 }
 pub(engine) new := (db: &database.Database, sql: str) -> Result(Statement, errors.Error) {
     refuse_zero(sql)?
-    db.take(sql) is Some(kept) => Ok(Statement(db, kept, sql, Kept))
+    slot := database.slot_of(&sql)
+    db.take(&sql, slot) is Some(kept) => Ok(Statement(db, kept, sql, Kept(slot)))
     (stmt, next) := prepared(db, sql, 0, persistent)?
     stmt.at == 0 => Err(errors.Parameter("there is no statement in the SQL", sql))
     mut at := next
@@ -245,7 +246,7 @@ pub(engine) new := (db: &database.Database, sql: str) -> Result(Statement, error
         why := "more than one statement: `run` takes a script, and everything else takes one"
         return Err(errors.Parameter(why, sql))
     }
-    Ok(Statement(db, stmt, sql, Kept))
+    Ok(Statement(db, stmt, sql, Kept(slot)))
 }
 
 test "a statement is kept, and read row by row" {

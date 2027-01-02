@@ -1,0 +1,60 @@
+use std.bench
+use std.fs
+use std.numbers
+use std.package
+use std.sort
+use std.strings
+use std.time
+
+// Measures one case at a time and prints its name, the least and the middle time of one round in
+// picoseconds, and what came out. The peer in `../peer` reads these lines and the same inputs.
+
+about := package.About("snacc/measure", version = "0.1.0", snacc = "0.1")
+
+// `DIR [ONLY [ROUNDS]]`: where the inputs go, which cases, and for a profile how often each runs
+// without the clock.
+pub Runner := (sys: &System, dir: str, only: str = "", rounds: int = 0) {
+    pub new := (sys: &System) -> Runner {
+        args := sys.args()
+        mut out := Runner(sys, args[0].copy())
+        if args.len() > 1 { out.only = args[1].copy() }
+        if args.len() > 2 { out.rounds = int.parse(&args[2]).expect("a number of rounds") }
+        out
+    }
+    // Writes what the peer reads too, and gives it back.
+    pub input := (&self, name: &str, text: str) -> str {
+        fs.write_str(&self.sys.fs, "{self.dir}/{name}", &text).expect("the input is written")
+        text
+    }
+    // The same for bytes.
+    pub bytes := (&self, name: &str, bytes: List(u8)) -> List(u8) {
+        self.sys.fs.write("{self.dir}/{name}", &bytes).expect("the input is written")
+        bytes
+    }
+    // `run` does the work once and gives a number that the peer has to get too.
+    pub case := (&self, name: str, run: () -> int) {
+        not name.has(self.only) => return
+        answer := run()
+        if self.rounds > 0 {
+            for _ in 0..self.rounds { bench.keep(run()) }
+            self.sys.stdout.print("{name} 0 0 {answer}")
+            return
+        }
+        mut rounds := 1
+        mut took := self.timed(rounds, run)
+        while took < 200 * time.microsecond {
+            rounds *= 2
+            took = self.timed(rounds, run)
+        }
+        samples := numbers.clamp(100 * time.millisecond / took, 7, 20_000)
+        mut all: List(int) = []
+        for _ in 0..samples { all.push(self.timed(rounds, run) * 1000 / rounds) }
+        all.sort()
+        self.sys.stdout.print("{name} {all[0]} {all[all.len() / 2]} {answer}")
+    }
+    timed := (&self, rounds: int, run: () -> int) -> int {
+        began := self.sys.clock.steady()
+        for _ in 0..rounds { bench.keep(run()) }
+        self.sys.clock.steady() - began
+    }
+}

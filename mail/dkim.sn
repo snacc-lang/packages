@@ -345,11 +345,13 @@ test "an old key of 1024 bits checks, and one of 768 does not" {
         "fQB1kEqVcxjRKup+1WC2MK1SCcGBTJwjdoUWc2zXiYuZTtqj9ARrTx123KZdr7+SU50RfYTOvDcPRTI/cBvX"
         "tk0yUBk8FeW6Kf1y7gJqwL0fxjq+ikky4kd5LSyljQIDAQAB"
     ].join("")
-    signature := base64.parse(&[
-        "lCO7PR8vZxVV0mcORJXqtHalU+XNc71Z2Icq8cG/opmEg/9p2F5dTW4OFhR7h0KhlANySa3Y+Ux1m8X2buqy"
-        "VptZWQ3zbU/eHn9xoHKZdxVaTIdhmJIkHa77Rlg+5ESV+sA5OXVUNw6K0UK8Er4UzENiBndrzxQmEcs+yj0d"
-        "XX0="
-    ].join(""))?
+    signature := base64.parse(
+        &[
+            "lCO7PR8vZxVV0mcORJXqtHalU+XNc71Z2Icq8cG/opmEg/9p2F5dTW4OFhR7h0KhlANySa3Y+Ux1m8X2buqy"
+            "VptZWQ3zbU/eHn9xoHKZdxVaTIdhmJIkHa77Rlg+5ESV+sA5OXVUNw6K0UK8Er4UzENiBndrzxQmEcs+yj0d"
+            "XX0="
+        ].join("")
+    )?
     verifies(&record(&old), "rsa-sha256", &"hello".bytes(), &signature, True) == Ok(True)
     verifies(&record(&old), "rsa-sha256", &"hallo".bytes(), &signature, True) == Ok(False)
     short := [

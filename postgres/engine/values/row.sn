@@ -12,14 +12,16 @@ use std.strings
 // by their names.
 
 // For each field of `R` the column that it is read from, or -1 for one that has none and needs
-// none. Worked out once for the rows of one statement.
-pub Plan(R) := (columns: List(int))
+// none; and for each column whether its values travel in binary. Worked out once for the rows of
+// one statement, since finding a type by its number costs more than reading a value.
+pub Plan(R) := (columns: List(int), binary: List(bool))
 
 pub plan(R) := (columns: &List(statements.Column)) -> Result(Plan(R), str) {
     count := columns.len()
+    binary: List(bool) = columns.map((one) { oids.is_binary(one.oid) })
     if @{ form: shape.Shape(R) = shape.Shape.of(), form.single } {
         count != 1 => return Err("{R.name} is read from one column, and the statement has {count}")
-        return Ok(Plan([0]))
+        return Ok(Plan([0], binary))
     }
     mut out: List(int) = []
     for v in @R.variants {
@@ -59,7 +61,7 @@ pub plan(R) := (columns: &List(statements.Column)) -> Result(Plan(R), str) {
             }
         }
     }
-    Ok(Plan(out))
+    Ok(Plan(out, binary))
 }
 
 // The values of a `DataRow`, as places in `bytes`; NULL begins below 0.
@@ -69,11 +71,12 @@ column(T) := (
     bytes: &List(u8)
     cells: &Cells
     columns: &List(statements.Column)
+    binary: &List(bool)
     at: int
 ) -> Result(T, str) {
     (from, to) := cells[at]
     one := &columns[at]
-    cell := decode.Cell(bytes, from, to, one.oid, oids.is_binary(one.oid))
+    cell := decode.Cell(bytes, from, to, one.oid, binary[at])
     cell.get().map_err((why) {
         said := "column `{one.name}` is {oids.name(one.oid)}, and is read as {T.name}"
         why == "" => said
@@ -91,7 +94,7 @@ Plan(R) {
         @{
             form: shape.Shape(R) = shape.Shape.of()
             form.single
-        } => column(bytes, cells, columns, 0)
+        } => column(bytes, cells, columns, &self.binary, 0)
         for v in @R.variants {
             mut number := 0
             return Ok(v.new(for f in @v.fields {
@@ -102,7 +105,7 @@ Plan(R) {
                         Some(it) => it
                         None => panic("the plan has no column for {R.name}")
                     }
-                    column(bytes, cells, columns, at)?
+                    column(bytes, cells, columns, &self.binary, at)?
                 }
             }))
         }

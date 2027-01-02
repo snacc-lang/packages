@@ -37,8 +37,8 @@ blob := (stmt: handles.Stmt, i: int, of: &List(u8)) -> i32 {
     of.len() == 0 => linked.bind_zeros(stmt, i32(i), 0)
     linked.bind_blob(stmt, i32(i), bytes.items(of), u64(of.len()), copied)
 }
-// One value at parameter `i`; `what` names it for the message.
-one(T) := (stmt: handles.Stmt, i: int, of: &T, what: str, sql: &str) -> Result((), errors.Error) {
+// One value at parameter `i`, or why not; the caller names it, so that a name is only made then.
+one(T) := (stmt: handles.Stmt, i: int, of: &T) -> Result((), str) {
     code := {
         T is value.Zeros => int(linked.bind_zeros(stmt, i32(i), u64(of.len)))
         // Bound from where it is, without a copy of ours.
@@ -47,28 +47,34 @@ one(T) := (stmt: handles.Stmt, i: int, of: &T, what: str, sql: &str) -> Result((
         // A `Value` on the way would take memory for nothing.
         T is f64 and of == of => int(linked.bind_real(stmt, i32(i), of))
         {
-            made := value.value(of).map_err((why) {
-                errors.Parameter("{what}: {why}", sql.copy())
-            })?
+            made := value.value(of)?
             set(stmt, i, &made)
         }
     }
-    code != 0 => Err(errors.Parameter("{what}: SQLite code {code}", sql.copy()))
+    code != 0 => Err("SQLite code {code}")
     Ok(())
+}
+// The only parameter.
+single(T) := (stmt: handles.Stmt, of: &T, sql: &str) -> Result((), errors.Error) {
+    one(stmt, 1, of).map_err((why) { errors.Parameter("the parameter: {why}", sql.copy()) })
+}
+// The parameter at a place.
+placed(T) := (stmt: handles.Stmt, i: int, of: &T, sql: &str) -> Result((), errors.Error) {
+    one(stmt, i, of).map_err((why) { errors.Parameter("parameter {i}: {why}", sql.copy()) })
 }
 // Every parameter of the statement gets a value, and every value a parameter.
 pub(engine) all(P) := (stmt: handles.Stmt, params: &P, sql: &str) -> Result((), errors.Error) {
     wanted := int(linked.parameters(stmt))
     P is &I => all(stmt, &params, sql)
-    if P is List(u8) { counted(1, wanted, sql)?, return one(stmt, 1, params, "the parameter", sql) }
+    if P is List(u8) { counted(1, wanted, sql)?, return single(stmt, params, sql) }
     if P is List(I) {
         counted(params.len(), wanted, sql)?
-        for (i, it) in params.enumerate() { one(stmt, i + 1, it, "parameter {i + 1}", sql)? }
+        for (i, it) in params.enumerate() { placed(stmt, i + 1, it, sql)? }
         return Ok(())
     }
     if @{ form: shape.Shape(P) = shape.Shape.of(), form.single } {
         counted(1, wanted, sql)?
-        return one(stmt, 1, params, "the parameter", sql)
+        return single(stmt, params, sql)
     }
     for v in @P.variants {
         if @{
@@ -88,7 +94,9 @@ pub(engine) all(P) := (stmt: handles.Stmt, params: &P, sql: &str) -> Result((), 
                 mut n := 0
                 for f in @v.fields {
                     if @record.name(f.attr(), f.name) == name {
-                        one(stmt, i, &params.@f, word.copy(), sql)?
+                        one(stmt, i, &params.@f).map_err((why) {
+                            errors.Parameter("{word}: {why}", sql.copy())
+                        })?
                         used[n] = True
                         found = True
                     }
@@ -113,7 +121,7 @@ pub(engine) all(P) := (stmt: handles.Stmt, params: &P, sql: &str) -> Result((), 
             mut i := 0
             for f in @v.fields {
                 i += 1
-                one(stmt, i, &params.@f, "parameter {i}", sql)?
+                placed(stmt, i, &params.@f, sql)?
             }
         }
     }

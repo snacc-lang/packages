@@ -65,20 +65,19 @@ pub Database := priv (
     }
     pub(engine) serial := (&self) -> int { raw.fetch_add(self.slot(slots), 1) }
 
-    // The statement that was kept for this SQL, which nobody else has while it is taken.
-    pub(engine) take := (&self, sql: &str) -> Option(handles.Stmt) {
-        at := self.slot(slot_of(bytes.of(sql), sql.len()))
+    // The statement that was kept for this SQL, which nobody else has while it is taken. `slot`
+    // is `slot_of` the SQL.
+    pub(engine) take := (&self, sql: &str, slot: int) -> Option(handles.Stmt) {
+        at := self.slot(slot)
         kept := raw.fetch_add(at, 0)
         kept == 0 or raw.compare_swap(at, kept, 0) != kept => None
         is_for(handles.Stmt(kept), sql) => Some(handles.Stmt(kept))
-        self.give(handles.Stmt(kept), linked.sql(handles.Stmt(kept)).address)
+        self.give(handles.Stmt(kept), slot)
         None
     }
-    // Keeps a statement for its SQL, which is at `text`, and ends the one that had the slot.
-    pub(engine) give := (&self, stmt: handles.Stmt, text: int) {
-        mut len := 0
-        while raw.byte(text + len) != 0 { len += 1 }
-        at := self.slot(slot_of(text, len))
+    // Keeps a statement in a slot, and ends the one that had it.
+    pub(engine) give := (&self, stmt: handles.Stmt, slot: int) {
+        at := self.slot(slot)
         old := raw.fetch_add(at, 0)
         if raw.compare_swap(at, old, stmt.at) != old {
             _ = linked.finalize(stmt)
@@ -185,8 +184,9 @@ is_for := (stmt: handles.Stmt, sql: &str) -> bool {
     True
 }
 // The slot of a text, by FNV-1a. `;` and blanks at the end are not counted.
-slot_of := (text: int, len: int) -> int {
-    mut end := len
+pub(engine) slot_of := (sql: &str) -> int {
+    text := bytes.of(sql)
+    mut end := sql.len()
     while end > 0 and raw.byte(text + end - 1) is ' ' | '\n' | '\t' | '\r' | ';' { end -= 1 }
     mut out: u64 = 0xCBF2_9CE4_8422_2325
     for i in 0..end { out = bits.xor(out, u64(raw.byte(text + i))) *% 0x100_0000_01B3 }

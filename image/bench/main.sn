@@ -1,0 +1,100 @@
+use image
+use measure
+
+// The same work as `rust/`, with `png`, `zune-jpeg`, `jpeg-encoder`, `qoi`, `gif` and
+// `fast_image_resize`. `sh bench/run.sh image` runs both.
+
+Rgb := image.Rgb(u8)
+Rgba := image.Rgba(u8)
+Picture := image.Picture(Rgb)
+
+// Something like a photo: slow slopes, edges and grain.
+photo := (width: int, height: int) -> Picture {
+    mut out: List(Rgb) = []
+    out.reserve(width * height)
+    mut seed: u64 = 1
+    for y in 0..height {
+        for x in 0..width {
+            seed = seed *% 6_364_136_223_846_793_005 +% 1
+            grain := int(bits.shr(seed, 61))
+            edge := { (x / 64 + y / 64) % 2 == 0 => 40, 0 }
+            r := x * 200 / width + grain + edge
+            g := y * 200 / height + grain
+            b := (x + y) * 100 / (width + height) + grain + edge * 2
+            out.push(image.Rgb(u8.truncate(r), u8.truncate(g), u8.truncate(b)))
+        }
+    }
+    image.Picture(width, height, out)
+}
+// Large flat areas, as a screenshot has them.
+screen := (width: int, height: int) -> Picture {
+    mut out: List(Rgb) = []
+    out.reserve(width * height)
+    for y in 0..height {
+        for x in 0..width {
+            shade: u8 = { (x / 200 + y / 24) % 5 == 0 => 40, 245 }
+            out.push(image.Rgb(shade, shade, { y < 60 => 120, shade }))
+        }
+    }
+    image.Picture(width, height, out)
+}
+
+printed := (of: &Picture, as: image.Format) -> List(u8) {
+    image.print(of, as) is { Ok(bytes) => bytes, Err(why) => panic(why.str()) }
+}
+parsed := (src: &List(u8)) -> int {
+    got: Result(Picture, image.Error) = image.parse(src)
+    got is {
+        Ok(one) => one.width * one.height
+        Err(why) => panic(why.str())
+    }
+}
+
+main := (sys: System) {
+    run := measure.Runner.new(&sys)
+    big := photo(1024, 768)
+    flat := screen(1024, 768)
+    mut raw: List(u8) = []
+    for p in &big.pixels {
+        raw.push(p.r)
+        raw.push(p.g)
+        raw.push(p.b)
+    }
+    _ = run.bytes("photo.rgb", raw)
+    mut plain: List(u8) = []
+    for p in &flat.pixels {
+        plain.push(p.r)
+        plain.push(p.g)
+        plain.push(p.b)
+    }
+    _ = run.bytes("screen.rgb", plain)
+    png := run.bytes("photo.png", printed(&big, .Png()))
+    flat_png := run.bytes("screen.png", printed(&flat, .Png()))
+    jpg := run.bytes("photo.jpg", printed(&big, .Jpeg()))
+    qoi := run.bytes("photo.qoi", printed(&big, .Qoi))
+    bmp := run.bytes("photo.bmp", printed(&big, .Bmp))
+    few := big.quantized(256)
+    gif := run.bytes("photo.gif", printed(&few, .Gif))
+    run.case("png.parse.photo", () { parsed(&png) })
+    run.case("png.parse.screen", () { parsed(&flat_png) })
+    run.case("jpeg.parse", () { parsed(&jpg) })
+    run.case("qoi.parse", () { parsed(&qoi) })
+    run.case("bmp.parse", () { parsed(&bmp) })
+    run.case("gif.parse", () { parsed(&gif) })
+    // Only whether it came out: each packs in its own way.
+    run.case("png.print.photo", () { { printed(&big, .Png()).len() > 0 => 1, 0 } })
+    run.case("png.print.screen", () { { printed(&flat, .Png()).len() > 0 => 1, 0 } })
+    run.case("jpeg.print", () { { printed(&big, .Jpeg()).len() > 0 => 1, 0 } })
+    run.case("qoi.print", () { printed(&big, .Qoi).len() })
+    run.case("gif.print", () { { printed(&few, .Gif).len() > 0 => 1, 0 } })
+    run.case("bmp.print", () { printed(&big, .Bmp).len() })
+    run.case("resize.half", () { big.resized(512, 384, curve = .Linear).pixels.len() })
+    run.case("resize.thumb", () { big.resized(128, 96, curve = .Linear).pixels.len() })
+    run.case("resize.linear-light", () { big.resized(512, 384).pixels.len() })
+    run.case("quantize", () { big.quantized(256).pixels.len() })
+    run.case("convert.rgba", () {
+        out: image.Picture(Rgba) = big.converted()
+        out.pixels.len()
+    })
+    run.case("turn", () { big.turned(1).pixels.len() })
+}

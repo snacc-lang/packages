@@ -1,0 +1,69 @@
+use cbor
+use measure
+use std.strings
+
+// The same work as `rust/`, with `ciborium`. `sh bench/run.sh cbor` runs both.
+
+Record := (
+    id: int
+    name: str
+    active: bool
+    score: f64
+    tags: List(str)
+    blob: List(u8)
+    seen: Option(int)
+)
+
+records := (count: int) -> List(Record) {
+    mut out: List(Record) = []
+    for i in 0..count {
+        tags := ["red", "a longer tag with words"]
+        blob := List.repeat(u8(i % 251), 32)
+        seen := { i % 2 == 0 => Some(i * 100_000), None }
+        out.push(Record(i - 3, "item number {i}", i % 3 == 0, f64(i) + 0.5, tags, blob, seen))
+    }
+    out
+}
+printed(T) := (value: &T) -> List(u8) {
+    cbor.print(value) is { Ok(bytes) => bytes, Err(why) => panic(why.str()) }
+}
+parsed := (src: &List(u8)) -> List(Record) {
+    got: Result(List(Record), cbor.Error) = cbor.parse(src)
+    { got } is { Ok(all) => all, Err(why) => panic(why.str()) }
+}
+values := (src: &List(u8)) -> int {
+    got: Result(cbor.Value, cbor.Error) = cbor.parse(src)
+    got is Ok(Array(all)) => all.len()
+    panic("a list")
+}
+
+main := (sys: System) {
+    run := measure.Runner.new(&sys)
+    few := records(1)
+    many := records(1000)
+    mut numbers: List(int) = []
+    for i in 0..100_000 { numbers.push((i * 2_654_435_761) % 1_000_000 - 500_000) }
+    octets := List.repeat(u8(7), 1_000_000)
+    small := run.bytes("small.bin", printed(&few))
+    large := run.bytes("records.bin", printed(&many))
+    ints := run.bytes("ints.bin", printed(&numbers))
+    blob := run.bytes("blob.bin", printed(&octets))
+    run.case("print.small", () { printed(&few).len() })
+    run.case("print.records", () { printed(&many).len() })
+    run.case("print.ints", () { printed(&numbers).len() })
+    run.case("print.blob", () { printed(&octets).len() })
+    run.case("parse.small", () { parsed(&small).len() })
+    run.case("parse.records", () { parsed(&large).len() })
+    run.case("parse.ints", () {
+        got: Result(List(int), cbor.Error) = cbor.parse(&ints)
+        got is Ok(all) => all.len()
+        panic("numbers")
+    })
+    run.case("parse.blob", () {
+        got: Result(List(u8), cbor.Error) = cbor.parse(&blob)
+        got is Ok(all) => all.len()
+        panic("bytes")
+    })
+    run.case("value.records", () { values(&large) })
+    run.case("value.ints", () { values(&ints) })
+}
