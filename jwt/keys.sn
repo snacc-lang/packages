@@ -82,9 +82,9 @@ pub Signer :=
     }
     pub(package) signature := (&self, bytes: &List(u8), source: &random.Source) -> List(u8) {
         self is {
-            Hs256(key) => hmac.of(sha2.Sha256.new, key.content.reveal(), bytes).bytes()
-            Hs384(key) => hmac.of(sha2.Sha384.new, key.content.reveal(), bytes).bytes()
-            Hs512(key) => hmac.of(sha2.Sha512.new, key.content.reveal(), bytes).bytes()
+            Hs256(key) => hmac.of(sha2.Sha256.new, &key.content, bytes).bytes()
+            Hs384(key) => hmac.of(sha2.Sha384.new, &key.content, bytes).bytes()
+            Hs512(key) => hmac.of(sha2.Sha512.new, &key.content, bytes).bytes()
             Es256(key) => key.sign(bytes, source).bytes()
             Es384(key) => key.sign(bytes, source).bytes()
             Es512(key) => key.sign(bytes, source).bytes()
@@ -138,13 +138,13 @@ pub Verifier :=
     pub(package) verifies := (&self, bytes: &List(u8), signature: &List(u8)) -> bool {
         self is {
             Hs256(key) => {
-                same(&hmac.of(sha2.Sha256.new, key.content.reveal(), bytes).bytes(), signature)
+                same(&hmac.of(sha2.Sha256.new, &key.content, bytes).bytes(), signature)
             }
             Hs384(key) => {
-                same(&hmac.of(sha2.Sha384.new, key.content.reveal(), bytes).bytes(), signature)
+                same(&hmac.of(sha2.Sha384.new, &key.content, bytes).bytes(), signature)
             }
             Hs512(key) => {
-                same(&hmac.of(sha2.Sha512.new, key.content.reveal(), bytes).bytes(), signature)
+                same(&hmac.of(sha2.Sha512.new, &key.content, bytes).bytes(), signature)
             }
             Es256(key) => {
                 ecdsa.Signature256.from(signature) is Some(it) and key.verifies(bytes, &it)

@@ -273,7 +273,7 @@ Parts := (
                     hidden(&self.dq, "dq")?
                     hidden(&self.qi, "qi")?
                 ])
-                Some(key) := rsa.PrivateKey.from_der(numbers.reveal()) else => return Err(
+                Ok(key) := rsa.PrivateKey.from_der(numbers.reveal()) else => return Err(
                     Member("d", "and the other numbers do not belong together")
                 )
                 Ok(size is {

@@ -26,7 +26,7 @@ small := () -> jwt.Signer { jwt.Signer.Hs256(secret(1)) }
 signed := (header: &str, payload: &str) -> str {
     text :=
         "{base64.print(&header.bytes(), url = True)}.{base64.print(&payload.bytes(), url = True)}"
-    mac := hmac.of(sha2.Sha256.new, &List.repeat(1, 64), &text.bytes()).bytes()
+    mac := hmac.of(sha2.Sha256.new, &Secret.from(List.repeat(u8(1), 64)), &text.bytes()).bytes()
     "{text}.{base64.print(&mac, url = True)}"
 }
 why := (token: &str, checks: &jwt.Checks) -> str {

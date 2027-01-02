@@ -30,20 +30,14 @@ With RSA the keys come from files, as `openssl` writes them. `genpkey -algorithm
 
 ```
 use jwt
-use std.crypto.pem
 use std.crypto.rsa
 use std.fs
 
 signer := (sys: &System) -> Result(jwt.Signer) {
-    blocks := pem.parse(&fs.read_str(&sys.fs, "key.pem")?)?
-    block := blocks.get(0).ok_or("key.pem has no PEM block")?
-    key := rsa.PrivateKey.from_der(&block.bytes).ok_or("key.pem has no RSA key to sign with")?
-    Ok(jwt.Signer.Rs256(key))
+    Ok(jwt.Signer.Rs256(rsa.PrivateKey.from_pem(&sys.fs.read("key.pem")?).context("key.pem")?))
 }
 verifier := (sys: &System) -> Result(jwt.Verifier) {
-    blocks := pem.parse(&fs.read_str(&sys.fs, "public.pem")?)?
-    block := blocks.get(0).ok_or("public.pem has no PEM block")?
-    key := rsa.PublicKey.from_der(&block.bytes).ok_or("public.pem has no RSA key")?
+    key := rsa.PublicKey.from_pem(&fs.read_str(&sys.fs, "public.pem")?).context("public.pem")?
     Ok(jwt.Verifier.Rs256(key))
 }
 ```
